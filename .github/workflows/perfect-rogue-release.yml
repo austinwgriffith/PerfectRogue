@@ -160,11 +160,14 @@ jobs:
           body: |
             Windows, Linux, and macOS builds of Perfect Rogue.
 
+            - Fixed Windows update downloads failing checksum verification in Windows PowerShell.
             - Civilians, co-op partners, and kill and KO targets now support model pools. Kill and Pacify objectives name the selected model.
             - Disarmed Pacify targets stay surrendered for the rest of the mission.
             - Player Game Options can hide throwables from quick select. The option is enabled by default.
 
             HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
+
+            If an older Windows build reports "Download or verification failed", download the Windows ZIP manually. To repair the updater in an existing install, replace the `PerfectRogueUpdate.ps1` beside the executable with the copy from this ZIP, then retry the in-game update.
 
             Place your own Perfect Dark NTSC 1.1 ROM in the data folder as `pd.ntsc-final.z64`. GoldenEye content requires a compatible GoldenEye 007 ROM in the same folder.
           files: releases/*

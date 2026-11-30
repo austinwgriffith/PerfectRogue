@@ -86,11 +86,25 @@ try {
         $base = "https://github.com/$repo/releases/download/build-$Build"
         $archive = Join-Path $Work $asset
         $checksums = (Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -UseBasicParsing -TimeoutSec 25).Content
+        if ($checksums -is [byte[]]) {
+            $checksums = [Text.Encoding]::UTF8.GetString($checksums)
+        }
         $pattern = '(?im)^([a-f0-9]{64})[ \t]+\*?' + [regex]::Escape($asset) + '\r?$'
         $entries = [regex]::Matches($checksums, $pattern)
         if ($entries.Count -ne 1) { throw 'The Windows package checksum is missing or ambiguous.' }
         Invoke-WebRequest -Uri "$base/$asset" -UseBasicParsing -TimeoutSec 300 -OutFile $archive
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $entries[0].Groups[1].Value) {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [IO.File]::OpenRead($archive)
+            try {
+                $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+            } finally {
+                $stream.Dispose()
+            }
+        } finally {
+            $sha256.Dispose()
+        }
+        if ($hash -ne $entries[0].Groups[1].Value) {
             throw 'The update download did not match its SHA-256 checksum.'
         }
 
