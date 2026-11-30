@@ -45,6 +45,7 @@ struct menudialogdef g_CiControlPlayer2MenuDialog;
 struct menudialogdef g_CinemaMenuDialog;
 #ifndef PLATFORM_N64
 extern struct menudialogdef g_ExtendedMenuDialog;
+extern struct menudialogdef g_RogueUpdateDialog;
 #endif
 
 char *menuTextCurrentStageName(struct menuitem *item)
@@ -5030,6 +5031,14 @@ struct menuitem g_MainMenuMenuItems[] = {
 		(void *)&g_ChangeAgentMenuDialog,
 	},
 #ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Check for updates",
+		0,
+		(void *)&g_RogueUpdateDialog,
+	},
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,

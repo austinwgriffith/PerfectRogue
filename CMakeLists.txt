@@ -215,6 +215,11 @@ endif()
 
 message(STATUS "Version: ${VERSION_ROMID}, hash ${VERSION_HASH}, branch ${VERSION_BRANCH}")
 
+set(PD_ROGUE_RELEASE_BUILD "0" CACHE STRING "GitHub release build number (0 for local builds)")
+if(NOT PD_ROGUE_RELEASE_BUILD MATCHES "^(0|[1-9][0-9]*)$" OR PD_ROGUE_RELEASE_BUILD GREATER 999999999)
+  message(FATAL_ERROR "PD_ROGUE_RELEASE_BUILD must be a non-negative build number")
+endif()
+
 configure_file("${CMAKE_SOURCE_DIR}/port/include/versioninfo.h.in" "${CMAKE_BINARY_DIR}/port/include/versioninfo.h" @ONLY)
 
 set(ASSET_DIR "src/assets/${ROMID}")
@@ -471,11 +476,15 @@ endif()
 # the port's extra data) into it, so it always plays the latest build. It holds
 # no source. Set PD_SHIP_DIR to another folder, or to an empty string to skip.
 if(WIN32)
+  configure_file("${CMAKE_SOURCE_DIR}/dist/windows/PerfectRogueUpdate.ps1"
+    "${CMAKE_BINARY_DIR}/PerfectRogueUpdate.ps1" COPYONLY)
   set(PD_SHIP_DIR "${CMAKE_SOURCE_DIR}/../PerfectRouge-Beta" CACHE PATH "Game folder each build is copied to (empty: none)")
   if(PD_SHIP_DIR AND EXISTS "${PD_SHIP_DIR}")
     add_custom_command(TARGET pd POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:pd>" "${PD_SHIP_DIR}/"
-      COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/port/data" "${PD_SHIP_DIR}/data"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/PerfectRogueUpdate.ps1" "${PD_SHIP_DIR}/"
+      COMMAND ${CMAKE_COMMAND} "-DDEST=${PD_SHIP_DIR}/data" -P "${CMAKE_SOURCE_DIR}/cmake/CopyReleaseData.cmake"
+      COMMAND ${CMAKE_COMMAND} "-DDEST=${PD_SHIP_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CopyReleaseFonts.cmake"
       COMMENT "Copying the exe and port/data to ${PD_SHIP_DIR}"
     )
   elseif(PD_SHIP_DIR)

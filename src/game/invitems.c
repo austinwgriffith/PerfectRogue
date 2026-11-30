@@ -6232,6 +6232,8 @@ struct weapon invitem_tester = {
 	WEAPONFLAG_00000004 | WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_DUALFLIP | WEAPONFLAG_00000040 | WEAPONFLAG_00000400 | WEAPONFLAG_00002000 | WEAPONFLAG_00008000,
 };
 
+struct weapon invitem_psychosisknife;
+
 struct weapon *g_Weapons[] = {
 	&invitem_nothing,
 	&invitem_unarmed,
@@ -6330,4 +6332,5 @@ struct weapon *g_Weapons[] = {
 	&invitem_hammer,
 	&invitem_suicidepill,
 	&invitem_targetlocator,
+	&invitem_psychosisknife,
 };

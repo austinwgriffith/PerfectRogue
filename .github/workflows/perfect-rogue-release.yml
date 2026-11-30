@@ -21,18 +21,20 @@ jobs:
             git make zip mingw-w64-x86_64-toolchain mingw-w64-x86_64-python
             mingw-w64-x86_64-SDL2 mingw-w64-x86_64-zlib mingw-w64-x86_64-cmake
       - uses: actions/checkout@v4
+      - name: Check source checkout for personal content
+        run: python3 tools/check_release_checkout.py
       - name: Build
         run: |
-          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= .
+          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= -DPD_ROGUE_RELEASE_BUILD=${{ github.run_number }} .
           cmake --build build -j 4
       - name: Package
         run: |
           mkdir -p package/data
-          cp build/pd.x86_64.exe package/
+          cp build/pd.x86_64.exe build/PerfectRogueUpdate.ps1 package/
           export PD_MINGW_BIN="$(cygpath -w "$MINGW_PREFIX/bin")"
           python tools/package_windows_deps.py package
-          cp -r port/data/. package/data/
-          cp -r texture-packs package/
+          cmake -DDEST=package/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=package -P cmake/CopyReleaseFonts.cmake
           cp README.md PLAYER_GUIDE.txt LICENSE package/
           printf 'Place your own Perfect Dark NTSC 1.1 ROM here as pd.ntsc-final.z64.\n' > package/data/PUT_YOUR_ROM_HERE.txt
           (cd package && zip -qr ../PerfectRogue-Windows-x86_64.zip .)
@@ -58,6 +60,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check source checkout for personal content
+        run: python3 tools/check_release_checkout.py
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -73,19 +77,19 @@ jobs:
       - name: Build Linux
         if: runner.os == 'Linux'
         run: |
-          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= .
+          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= -DPD_ROGUE_RELEASE_BUILD=${{ github.run_number }} .
           cmake --build build -j 4
       - name: Build macOS
         if: runner.os == 'macOS'
         run: |
-          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} .
+          cmake -G 'Unix Makefiles' -B build -DPD_SHIP_DIR:PATH= -DPD_ROGUE_RELEASE_BUILD=${{ github.run_number }} -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} .
           cmake --build build -j 4
       - name: Package
         run: |
           mkdir -p package/data
           cp build/pd.${{ matrix.arch }} package/
-          cp -r port/data/. package/data/
-          cp -r texture-packs package/
+          cmake -DDEST=package/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=package -P cmake/CopyReleaseFonts.cmake
           cp README.md PLAYER_GUIDE.txt LICENSE package/
           printf 'Place your own Perfect Dark NTSC 1.1 ROM here as pd.ntsc-final.z64.\n' > package/data/PUT_YOUR_ROM_HERE.txt
           if [ "$RUNNER_OS" = macOS ]; then

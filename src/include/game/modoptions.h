@@ -5,6 +5,8 @@
 #include <ultra64.h>
 #include "types.h"
 extern s32 g_RandomGuardModels[4]; // default, reinforcement, punishment, returning
+#define MOD_RANDOM_MODEL_POOL_SIZE 272
+extern char g_RandomGuardPools[4][MOD_RANDOM_MODEL_POOL_SIZE];
 extern s32 g_RandomAllyModel; // co-op partners: 0 Velvet Dark, n the guard look n - 1
 // Civilian (slot 0), Kill target (1), KO target (2): 0 is the mode's own look,
 // n is look n - 1 of the guard list
@@ -21,12 +23,15 @@ s32 modRandomModelId(s32 index);
 s32 modRandomModelIndex(s32 id);
 s32 modRandomModelMax(void);
 const char *modRandomModelName(s32 model);
-s32 modRandomGuardBody(s32 role);
-s32 modRandomGuardHead(s32 role);
+bool modRandomGuardModelPicked(s32 role, s32 id);
+void modRandomToggleGuardModel(s32 role, s32 id);
+void modRandomGuardLook(s32 role, s32 *body, s32 *head);
+void modRandomGuardLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head);
 bool modRandomBodyTakesFemaleHead(s32 bodynum); // a female body with a head socket
+s32 modRandomStockFemaleHeadCount(void);
+s32 modRandomStockFemaleHeadAt(s32 index);
 s32 modRandomFemaleHeadCount(void); // stock female faces + the head bank
 s32 modRandomFemaleHead(s32 pick);  // pick in [0, count)
-s32 modRandomGuardPackedHead(s32 role);
 void modRandomApplyModelPreset(s32 preset);
 s32 modRandomModelPreset(void);
 

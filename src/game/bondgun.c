@@ -125,7 +125,7 @@ struct gunfirevis {
 };
 
 static const u8 g_QuickWeapons[] = {
-	WEAPON_GRENADE, WEAPON_NBOMB, WEAPON_TIMEDMINE, WEAPON_PROXIMITYMINE, WEAPON_REMOTEMINE, WEAPON_COMBATKNIFE
+	WEAPON_GRENADE, WEAPON_NBOMB, WEAPON_TIMEDMINE, WEAPON_PROXIMITYMINE, WEAPON_REMOTEMINE, WEAPON_COMBATKNIFE, WEAPON_PSYCHOSIS_KNIFE
 };
 
 /** The function a quick throw uses: a knife's throw is its secondary (the primary is the slash). */
@@ -1896,6 +1896,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 				case WEAPON_NONE:
 				case WEAPON_UNARMED:
 				case WEAPON_COMBATKNIFE:
+				case WEAPON_PSYCHOSIS_KNIFE:
 				case WEAPON_LASER:
 				case WEAPON_GRENADE:
 				case WEAPON_TIMEDMINE:
@@ -4689,7 +4690,7 @@ struct defaultobj *bgunCreateThrownProjectile2(struct chrdata *chr, struct gset 
 		return false;
 	}
 
-	if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+	if (WEAPON_IS_KNIFE(gset->weaponnum)) {
 		guRotateF(mtx.m, 90.0f / (RANDOMFRAC() + 12.1f),
 				arg4->m[1][0], arg4->m[1][1], arg4->m[1][2]);
 	} else {
@@ -4803,7 +4804,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 
 	mtx4LoadIdentity(&sp1f4);
 
-	if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+	if (WEAPON_IS_KNIFE(gset->weaponnum)) {
 		mtx4LoadZRotation(4.711639f, &sp1f4);
 		mtx4LoadXRotation(3.1410925f, &sp190);
 		mtx4MultMtx4InPlace(&sp190, &sp1f4);
@@ -4854,7 +4855,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 		// nothing under it, a point far down the line of sight), not sent
 		// parallel to the view.
 		const bool quickaim = gset != &hand->gset;
-		const bool knife = gset->weaponnum == WEAPON_COMBATKNIFE;
+		const bool knife = WEAPON_IS_KNIFE(gset->weaponnum);
 		struct hand *aimhand = quickaim ? &g_Vars.currentplayer->hands[HAND_RIGHT] : hand;
 		bool haveaim = aimhand->hasdotinfo;
 
@@ -4966,7 +4967,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 	}
 
 	// Add player movement to velocity (not to a knife: it goes where the crosshair is)
-	if (g_Vars.lvupdate240 > 0 && gset->weaponnum != WEAPON_COMBATKNIFE) {
+	if (g_Vars.lvupdate240 > 0 && !WEAPON_IS_KNIFE(gset->weaponnum)) {
 		velocity.x += (playerprop->pos.x - prevpos->x + extrapos->x) / g_Vars.lvupdate60freal;
 		velocity.y += (playerprop->pos.y - prevpos->y + extrapos->y) / g_Vars.lvupdate60freal;
 		velocity.z += (playerprop->pos.z - prevpos->z + extrapos->z) / g_Vars.lvupdate60freal;
@@ -4999,7 +5000,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 			obj->projectile->flags |= PROJECTILEFLAG_LAUNCHING;
 			// A knife leaves from where it was spawned (on the view line), not from
 			// the hand's muzzle, or its first step starts off to the left
-			if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+			if (WEAPON_IS_KNIFE(gset->weaponnum)) {
 				obj->projectile->nextsteppos = spawnpos;
 			} else {
 				obj->projectile->nextsteppos = muzzlepos;
@@ -5009,7 +5010,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 				obj->projectile->unk08c = 1.0f;
 			}
 
-			if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+			if (WEAPON_IS_KNIFE(gset->weaponnum)) {
 				// In theory, weapon can be uninitialised here,
 				// but in practice it's always set.
 				weapon->base.projectile->flags |= PROJECTILEFLAG_00000002 | PROJECTILEFLAG_POWERED; // powered: no gravity, a straight throw
@@ -6357,7 +6358,7 @@ void bgunEquipWeapon2(s32 handnum, s32 weaponnum)
 			g_Vars.currentplayer->gunctrl.dualwielding = true;
 		}
 	} else {
-		if (weaponnum > WEAPON_TARGETLOCATOR) {
+		if (weaponnum > WEAPON_PSYCHOSIS_KNIFE) {
 			weaponnum = WEAPON_UNARMED;
 		}
 
@@ -11462,7 +11463,7 @@ static Gfx *bgunQuickRender(Gfx *gdl)
 	// and follows the same arc.
 	// (A knife leaves from the gun's base, as a vanilla knife throw does from
 	// hand->posmtx: bgunQuickThrow() falls back to that without a pose.)
-	struct modelnode *hold = id == WEAPON_COMBATKNIFE ? NULL : modelGetPart(def, MODELPART_GUN_HOLDPOS);
+	struct modelnode *hold = WEAPON_IS_KNIFE(id) ? NULL : modelGetPart(def, MODELPART_GUN_HOLDPOS);
 	if (hold) {
 		s32 index = modelFindNodeMtxIndex(hold, 0);
 		if (index >= 0 && index < def->nummatrices) {
@@ -11488,7 +11489,13 @@ static Gfx *bgunQuickRender(Gfx *gdl)
 				if (index >= 0 && index < def->nummatrices) mtx00015f04(0, &gun.matrices[index]);
 			}
 		}
+		if (id == WEAPON_PSYCHOSIS_KNIFE) {
+			gSPSetExtraGeometryModeEXT(rd.gdl++, G_KNIFE_TIP_HELD_EXT);
+		}
 		modelRender(&rd, &gun);
+		if (id == WEAPON_PSYCHOSIS_KNIFE) {
+			gSPClearExtraGeometryModeEXT(rd.gdl++, G_KNIFE_TIP_HELD_EXT);
+		}
 	}
 	if (hands) {
 		modelInit(&glove, hands, gfxAllocate(hands->rwdatalen * sizeof(u32)), false);
@@ -11739,7 +11746,17 @@ void bgunRender(Gfx **gdlptr)
 			}
 
 			// Render the gun
+#ifndef PLATFORM_N64
+			if (hand->gset.weaponnum == WEAPON_PSYCHOSIS_KNIFE) {
+				gSPSetExtraGeometryModeEXT(renderdata.gdl++, G_KNIFE_TIP_HELD_EXT);
+			}
+#endif
 			modelRender(&renderdata, &hand->gunmodel);
+#ifndef PLATFORM_N64
+			if (hand->gset.weaponnum == WEAPON_PSYCHOSIS_KNIFE) {
+				gSPClearExtraGeometryModeEXT(renderdata.gdl++, G_KNIFE_TIP_HELD_EXT);
+			}
+#endif
 
 			// Render the hand
 			if (player->gunctrl.handmodeldef && renderhand) {
@@ -11854,8 +11871,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 
 			if (chrGetShield(chr) > 0) {
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_COMBATKNIFE
-					|| gset->weaponnum == WEAPON_COMBATKNIFE // duplicate
+			} else if (WEAPON_IS_KNIFE(gset->weaponnum)
 					|| gset->weaponnum == WEAPON_BOLT) {
 				soundnum = SFX_05F6;
 				overridden = true;
@@ -11908,7 +11924,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 
 				overridden = true;
 			} else {
-				if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+				if (WEAPON_IS_KNIFE(gset->weaponnum) || gset->weaponnum == WEAPON_BOLT) {
 					soundnum = SFX_HIT_METAL_8079;
 					overridden = true;
 				} else {
@@ -11998,8 +12014,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 			if (chrGetShield(chr) > 0) {
 				sndStart(var80095200, SFX_SHIELD_DAMAGE, handle, -1, -1, -1, -1, -1);
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_COMBATKNIFE
-					|| gset->weaponnum == WEAPON_COMBATKNIFE // duplicate
+			} else if (WEAPON_IS_KNIFE(gset->weaponnum)
 					|| gset->weaponnum == WEAPON_BOLT) {
 				sndStart(var80095200, SFX_05F6, handle, -1, -1, -1, -1, -1);
 				soundnum = SFX_05F6;
@@ -12047,7 +12062,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 					overridden = true;
 				}
 			} else {
-				if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+				if (WEAPON_IS_KNIFE(gset->weaponnum) || gset->weaponnum == WEAPON_BOLT) {
 					soundnum = SFX_HIT_METAL_8079;
 					sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 					overridden = true;
@@ -12146,7 +12161,7 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 				sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 				overridden = true;
 			}
-		} else if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+		} else if (WEAPON_IS_KNIFE(gset->weaponnum) || gset->weaponnum == WEAPON_BOLT) {
 			// Knives and bolts make a metal sound
 			soundnum = SFX_HIT_METAL_8079;
 			sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
@@ -12240,7 +12255,7 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 				sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 				overridden = true;
 			}
-		} else if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+		} else if (WEAPON_IS_KNIFE(gset->weaponnum) || gset->weaponnum == WEAPON_BOLT) {
 			// Knives and bolts make a metal sound
 			soundnum = SFX_HIT_METAL_8079;
 			sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
@@ -12340,6 +12355,8 @@ s32 bgunConsiderToggleGunFunction(s32 usedowntime, bool trigpressed, bool fromac
 	bool docontinue;
 #endif
 	switch (bgunGetWeaponNum(HAND_RIGHT)) {
+	case WEAPON_PSYCHOSIS_KNIFE:
+		return USETIMER_STOP;
 	case WEAPON_SNIPERRIFLE:
 		if (extcontrols && usedowntime < 0) {
 			return USETIMER_CONTINUE;
@@ -12471,6 +12488,10 @@ void bgun0f0a8c50(void)
 
 bool bgunIsUsingSecondaryFunction(void)
 {
+	if (bgunGetWeaponNum(HAND_RIGHT) == WEAPON_PSYCHOSIS_KNIFE) {
+		return false;
+	}
+
 	struct player *player = g_Vars.currentplayer;
 	s32 weaponnum = player->gunctrl.weaponnum;
 
@@ -12938,6 +12959,7 @@ struct ammotype g_AmmoTypes[] = {
 	{ 1,            0, 0  }, // AMMOTYPE_TOKEN
 	{ 200,          0, 0  }, // AMMOTYPE_1F
 	{ 10,           0, 0  }, // AMMOTYPE_ECM_MINE
+	{ 3,            0, 0  }, // AMMOTYPE_PSYCHOSIS_KNIFE
 };
 
 void bgunSetAmmoQuantity(s32 ammotype, s32 quantity)

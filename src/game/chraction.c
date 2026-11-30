@@ -9,6 +9,7 @@
 #include "guardvoice.h"
 #include "game/modcareer.h"
 #include "game/modrandom.h"
+#include "game/modspawnedit.h"
 #include "game/modheads.h"
 #include "constants.h"
 #include "prcompat.h"
@@ -4758,6 +4759,23 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	}
 #endif
 
+	// Apply the Psychosis Gun's status without entering the damage, poison,
+	// disarm or knockout paths (including Knife Expert's damage override).
+	if (gset && gset->weaponnum == WEAPON_PSYCHOSIS_KNIFE) {
+		if (vprop && vprop->type == PROPTYPE_CHR && !chrIsDead(chr)
+				&& !(chr->chrflags & CHRCFLAG_INVINCIBLE)
+				&& race != RACE_DRCAROLL && race != RACE_ROBOT
+				&& hitpart != HITPART_GUN && hitpart != HITPART_HAT
+				&& !(chr->hidden & CHRHFLAG_PSYCHOSISED)) {
+			chr->hidden |= CHRHFLAG_PSYCHOSISED;
+			// Gauntlet tactics can leave a guard on the idle list, which
+			// never checks the psychosis flag on its own.
+			chr->ailist = ailistFindById(GAILIST_INIT_PSYCHOSIS);
+			chr->aioffset = 0;
+		}
+		return;
+	}
+
 	if (gset == NULL) {
 		gset = &gset2;
 	}
@@ -5384,10 +5402,9 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				}
 
 #ifndef PLATFORM_N64
-				// Perfect Random: a guard whose gun is shot out of its hand
-				// very likely gives up
-				if (droppedgun && hitpart == HITPART_GUN && modRandomIsOn()) {
-					modRandomOnGunShotOut(chr);
+				// Gauntlet lets disarmed guards use the original recovery AI.
+				if (droppedgun && modRandomIsOn()) {
+					modRandomOnDisarmed(chr, hitpart == HITPART_GUN);
 				}
 #endif
 			}
@@ -8243,6 +8260,15 @@ bool chrTryStartAlarm(struct chrdata *chr, s32 pad_id)
 bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 {
 	bool done = false;
+
+#ifndef PLATFORM_N64
+	// MOD: Area 51: Infiltration's guards do not throw grenades in Perfect
+	// Random (or the Spawn Customizer) unless the Gauntlet gave them to them
+	if (g_Vars.stagenum == STAGE_INFILTRATION && (modRandomIsOn() || modSpawnEditIsOn())
+			&& !modCareerChrIsGrenadier(chr)) {
+		return false;
+	}
+#endif
 
 	if (CHRRACE(chr) == RACE_HUMAN &&
 			chr->grenadeprob > (rngRandom() % 255) &&
@@ -13239,6 +13265,13 @@ struct prop *chrOpenDoor(struct chrdata *chr, struct coord *rangepos)
 		doorprop = cdGetObstacleProp();
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: a door locked in the Spawn Customizer is not one a guard opens
+	if (doorprop && modSpawnDoorLocked(doorprop->door)) {
+		return NULL;
+	}
+#endif
+
 	if (doorprop) {
 		struct doorobj *door = doorprop->door;
 
@@ -13298,6 +13331,10 @@ struct prop *chrOpenDoor(struct chrdata *chr, struct coord *rangepos)
 void modRandomOpenDoorFor(struct chrdata *chr, struct prop *doorprop)
 {
 	struct doorobj *door = doorprop->door;
+
+	if (modSpawnDoorLocked(door)) {
+		return; // locked in the Spawn Customizer
+	}
 
 	chrGoPosClearRestartTtl(chr);
 	doorsChooseSwingDirection(chr->prop, door);
@@ -16352,6 +16389,8 @@ struct prop *chrSpawnAtCoord(s32 bodynum, s32 headnum, struct coord *pos, RoomNu
 		if (headnum < 0) {
 			headnum = bodyChooseHead(bodynum);
 		}
+		headnum = modHeadsFilterNpc(bodynum, headnum,
+				(u32)g_Vars.lvframenum ^ (u32)(s32)pos->x ^ ((u32)(s32)pos->z << 16));
 
 		pos2.x = pos->x;
 		pos2.y = pos->y;

@@ -275,6 +275,7 @@
 #define AMMOTYPE_TOKEN        0x1e
 #define AMMOTYPE_1F           0x1f
 #define AMMOTYPE_ECM_MINE     0x20
+#define AMMOTYPE_PSYCHOSIS_KNIFE 0x21
 
 // Active menu slots
 #define AMSLOTFLAG_CURRENT 0x02 // black, eg. current equipped weapon
@@ -1743,6 +1744,10 @@
 #define MENUMODELPARAMS_GET_MP_HEADNUM(params)                (((params) >> 16) & 0xff)
 #define MENUMODELPARAMS_GET_MP_BODYNUM(params)                (((params) >> 24) & 0xff)
 #define MENUMODELPARAMS_GET_FILENUM(params)                   ((params) & 0xffff)
+// A standalone head selected by master ID, including texture-bank heads
+// that share a ROM file with their stock counterpart.
+#define MENUMODELPARAMS_SET_HEAD(head) (0x40010000u | (head))
+#define MENUMODELPARAMS_IS_HEAD(params) (((params) & 0xffff0000u) == 0x40010000u)
 #define MENUMODELPARAMS_SET_FILENUM(filenum)                  (filenum)
 #define MENUMODELPARAMS_SET_MP_HEADBODY(mpheadnum, mpbodynum) (0xffff | ((mpheadnum) << 16) | ((mpbodynum) << 24))
 
@@ -4516,8 +4521,11 @@ enum weaponnum {
 	/*0x5b*/ WEAPON_MPSHIELD,
 	/*0x5c*/ WEAPON_DISABLED,
 	/*0x5d*/ WEAPON_SUICIDEPILL,
-	/*0x5e*/ WEAPON_TARGETLOCATOR
+	/*0x5e*/ WEAPON_TARGETLOCATOR,
+	WEAPON_PSYCHOSIS_KNIFE
 };
+
+#define WEAPON_IS_KNIFE(id) ((id) == WEAPON_COMBATKNIFE || (id) == WEAPON_PSYCHOSIS_KNIFE)
 
 #define WEAPON_MPLOCATION00 240
 #define WEAPON_MPLOCATION01 241

@@ -8,7 +8,10 @@
 #include "constants.h"
 #include "prcompat.h"
 #include "game/bg.h"
+#include "game/camera.h"
+#include "game/env.h"
 #include "game/bondgun.h"
+#include "game/bondmove.h"
 #include "game/chraction.h"
 #include "game/chr.h"
 #include "game/game_0b0fd0.h"
@@ -51,6 +54,7 @@
 #include "lib/main.h"
 #include "lib/memp.h"
 #include "lib/model.h"
+#include "lib/mtx.h"
 #include "lib/rng.h"
 #include "lib/snd.h"
 #include "lib/str.h"
@@ -278,6 +282,7 @@ bool modRandomAlienWarActive(void)
 #define MODRANDOM_STREAM_TARGET   10 // which guard becomes which named target
 #define MODRANDOM_STREAM_ALLY     11 // how many guards become buddy allies
 #define MODRANDOM_STREAM_FEMALE   12 // female model assigned to each guard
+#define MODRANDOM_STREAM_GUARDLOOK 14
 #define MODRANDOM_STREAM_STARTGUN 13 // the player's one starting gun
 #define MODRANDOM_MAX_ALLIES       3
 #define MODRANDOM_BASE_CIVILIANS   3
@@ -364,6 +369,8 @@ struct modrandomintrocmd {
 };
 
 #define MODRANDOM_MAXOBJECTIVES 6  // generated per mission (a gauntlet's last mission asks for five)
+// Separate deferred objectives from stage AI's byte-sized IDs and dynamic IDs (5000+).
+#define MODRANDOM_OBJECTIVE_CHR_BASE 4000
 #define MODRANDOM_OBJBLOCK      64 // bytes an objective's commands get, 16 aligned
 #define MODRANDOM_MAXTRIES      16 // key placements tried before giving up on the roll
 #define MODRANDOM_TEXTLEN       64
@@ -520,6 +527,7 @@ static s32 g_ModRandomCivilianWaypoints;
 extern struct prop *chrGiveWeaponWithAutoModel(struct chrdata *chr, s32 weaponnum, u32 flags);
 static void modRandomEventReset(void);
 static u8 g_ModRandomSurrendered[1024]; // by chrnum: gave up, and stays so
+static struct model *g_ModRandomDisarmed[1024]; // Gauntlet guards using the original lost-gun AI
 static bool g_ModRandomPurgeOn;   // Purge the innocent is running
 static bool g_ModRandomExplosiveOn; // Explosive exit is running
 static s32 g_ModRandomExplosiveStart60;
@@ -707,6 +715,13 @@ static bool modRandomChrKnockedOut(struct chrdata *chr)
 static bool modRandomTargetGone(const struct modrandomtarget *target, const struct chrdata *chr)
 {
 	return target->spawned && (!chr || !chr->prop || !chr->model);
+}
+
+bool modRandomIsActiveTargetChr(struct chrdata *chr)
+{
+	if (!g_ModRandomTargets || g_ModRandomRunOver || g_ModRandomAlienWarActive
+			|| g_ModRandomCleared >= g_ModRandomNumTargets || !modRandomSequential()) return false;
+	return g_ModRandomTargets[g_ModRandomCleared].spawned && chr->chrnum == g_ModRandomTargets[g_ModRandomCleared].chrnum;
 }
 
 s32 modRandomTargetStatus(s32 chrnum)
@@ -2383,8 +2398,12 @@ void modRandomPrepareArenaSetup(void)
 		guards[count].chrindex = -1;
 		guards[count].chrnum = 1000 + count;
 		guards[count].padnum = padnum;
-		guards[count].bodynum = modRandomGuardBody(0);
-		guards[count].headnum = modRandomGuardPackedHead(0);
+		struct modrandomstream lookrng;
+		s32 body, head;
+		modRandomOpen(&lookrng, MODRANDOM_STREAM_GUARDLOOK, count);
+		modRandomGuardLookFromRoll(0, modRandomNext(&lookrng), &body, &head);
+		guards[count].bodynum = body;
+		guards[count].headnum = modHeadsPack(head);
 		guards[count].ailistnum = GAILIST_UNALERTED;
 		guards[count].hearscale = 1000;
 		guards[count].viewdist = 100;
@@ -2989,8 +3008,12 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 				chr->headnum = modHeadsPack(modRandomFemaleHead(modRandomBelow(&facerng, modRandomFemaleHeadCount())));
 			}
 			if (modRandomHasReinforcements()) {
-				chr->bodynum = modRandomGuardBody(0);
-				chr->headnum = modRandomGuardPackedHead(0);
+				struct modrandomstream lookrng;
+				s32 body, head;
+				modRandomOpen(&lookrng, MODRANDOM_STREAM_GUARDLOOK, i);
+				modRandomGuardLookFromRoll(0, modRandomNext(&lookrng), &body, &head);
+				chr->bodynum = body;
+				chr->headnum = modHeadsPack(head);
 			}
 		} else if (modRandomGetVersion() >= 10 && hostile) {
 			struct modrandomstream femalerng;
@@ -3199,7 +3222,7 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 					? ARRAYCOUNT(g_ModRandomFemaleProfiles)
 					: ARRAYCOUNT(g_ModRandomTargetProfiles));
 
-		g_ModRandomTargets[i].chrnum = chr->chrnum;
+		g_ModRandomTargets[i].chrnum = modRandomSequential() ? MODRANDOM_OBJECTIVE_CHR_BASE + i : chr->chrnum;
 		g_ModRandomTargets[i].spawned = false;
 		g_ModRandomTargets[i].complete = false;
 		g_ModRandomTargets[i].armed = false;
@@ -3960,6 +3983,12 @@ static s32 modRandomSpawnAllies(s32 count)
 }
 
 // Round NPCs need a walkable floor. Keep the player's start clear.
+// How near the player a round NPC may materialise, and why the last spawn was refused.
+// A kill/pacify target on a spot the user marked in the Spawn Customizer may stand
+// close to the start the user paired it with, so the target's spawn lowers the first.
+static f32 g_ModRandomNpcPlayerClear = 200.0f;
+static const char *g_ModRandomNpcWhy = "";
+
 static struct prop *modRandomSpawnRoundNpc(s32 padnum, s32 body, s32 head, u8 team)
 {
 	struct pad pad;
@@ -3969,8 +3998,19 @@ static struct prop *modRandomSpawnRoundNpc(s32 padnum, s32 body, s32 head, u8 te
 	f32 ground, dx, dz;
 	struct prop *prop;
 	s32 i;
-	if (padnum == g_ModRandomSpawnPad || !modRandomPadGround(padnum, &pad, &ground, &flags)
-			|| (flags & GEOFLAG_DIE) || pad.pos.y < ground - 5 || pad.pos.y > ground + 120) return NULL;
+	g_ModRandomNpcWhy = "";
+	if (padnum == g_ModRandomSpawnPad) {
+		g_ModRandomNpcWhy = "it is the player's start pad";
+		return NULL;
+	}
+	if (!modRandomPadGround(padnum, &pad, &ground, &flags)) {
+		g_ModRandomNpcWhy = "no floor under it";
+		return NULL;
+	}
+	if ((flags & GEOFLAG_DIE) || pad.pos.y < ground - 5 || pad.pos.y > ground + 120) {
+		g_ModRandomNpcWhy = (flags & GEOFLAG_DIE) ? "the floor kills" : "it is not standing on the floor";
+		return NULL;
+	}
 	pos = pad.pos;
 	pos.y = ground + MODRANDOM_SETTLEHEIGHT;
 	// Do not materialize inside the player or another living character.
@@ -3981,7 +4021,10 @@ static struct prop *modRandomSpawnRoundNpc(s32 padnum, s32 body, s32 head, u8 te
 		dx = chr->prop->pos.x - pos.x;
 		dz = chr->prop->pos.z - pos.z;
 		if (fabsf(chr->prop->pos.y - pos.y) < 160
-				&& dx * dx + dz * dz < (chr->prop->type == PROPTYPE_PLAYER ? 40000 : 6400)) return NULL;
+				&& dx * dx + dz * dz < (chr->prop->type == PROPTYPE_PLAYER ? g_ModRandomNpcPlayerClear * g_ModRandomNpcPlayerClear : 6400)) {
+			g_ModRandomNpcWhy = chr->prop->type == PROPTYPE_PLAYER ? "the player stands too close" : "another character stands on it";
+			return NULL;
+		}
 	}
 	rooms[0] = pad.room;
 	rooms[1] = -1;
@@ -4680,6 +4723,8 @@ static s32 modRandomReturnPad(s32 index)
  */
 static struct prop *modRandomSpawnReturningGuard(s32 sitepad, u8 team)
 {
+	s32 body, head;
+	modRandomGuardLook(3, &body, &head);
 #ifndef PLATFORM_N64
 	const s32 total = modSpawnConfigCount(MODSPAWN_GUARANTEED) + modSpawnConfigCount(MODSPAWN_GUARD);
 
@@ -4690,7 +4735,7 @@ static struct prop *modRandomSpawnReturningGuard(s32 sitepad, u8 team)
 
 		for (k = 0; k < total && !prop; k++) {
 			prop = modRandomSpawnRoundNpc(modRandomReturnPad((nextreturn + k) % total),
-					modRandomGuardBody(3), modRandomGuardHead(3), team);
+					body, head, team);
 		}
 
 		nextreturn = (nextreturn + k) % total;
@@ -4698,7 +4743,7 @@ static struct prop *modRandomSpawnReturningGuard(s32 sitepad, u8 team)
 	}
 #endif
 
-	return modRandomSpawnRoundNpc(sitepad, modRandomGuardBody(3), modRandomGuardHead(3), team);
+	return modRandomSpawnRoundNpc(sitepad, body, head, team);
 }
 
 #ifndef PLATFORM_N64
@@ -4946,6 +4991,24 @@ static void modRandomFacePlayerWhileWaiting(struct modrandomtarget *target, stru
 	chrSetLookAngle(chr, angle);
 }
 
+#ifndef PLATFORM_N64
+/** Why a spot the user marked as an Objective was not used, once for each spot and objective. */
+static void modRandomLogAuthoredReject(s32 padnum, const char *why)
+{
+	static u32 seen[64];
+	static s32 numseen;
+	const u32 key = ((u32)g_ModRandomCleared << 16) | (u32)(padnum & 0xffff);
+	s32 i;
+
+	for (i = 0; i < numseen && i < 64; i++) {
+		if (seen[i] == key) return;
+	}
+
+	if (numseen < 64) seen[numseen++] = key;
+	sysLogPrintf(0, "randomizer: objective %d: marked spot on pad %d not used: %s", g_ModRandomCleared + 1, padnum, why);
+}
+#endif
+
 static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f32 minGapSquared, f32 maxGapSquared, bool authored)
 {
 	const struct coord *playerpos = &g_Vars.bond->prop->pos;
@@ -4985,19 +5048,40 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 #endif
 		struct pad candidate;
 		padUnpack(padnum, PADFIELD_POS | PADFIELD_ROOM, &candidate);
-		if (candidate.room <= 0 || candidate.room >= g_Vars.roomcount || !g_ModRandomReached[candidate.room]) continue;
+		if (candidate.room <= 0 || candidate.room >= g_Vars.roomcount || !g_ModRandomReached[candidate.room]) {
+#ifndef PLATFORM_N64
+			if (authored) modRandomLogAuthoredReject(padnum, "its room cannot be reached");
+#endif
+			continue;
+		}
 		const f32 dx = candidate.pos.x - playerpos->x;
 		const f32 dz = candidate.pos.z - playerpos->z;
 		const f32 gapSquared = modRandomPreviousTargetDistanceSquared(&candidate.pos);
-		if (dx * dx + dz * dz < 800.0f * 800.0f
+		// A spot the user marked may be right beside the start they paired it with
+		// (the spawn itself keeps it off the player's body); the stock sites keep their 800
+		const f32 mindist = authored ? 0.0f : 800.0f;
+		if (dx * dx + dz * dz < mindist * mindist
 				|| gapSquared < minGapSquared || gapSquared >= maxGapSquared) continue;
 
-		struct prop *prop = modRandomSpawnRoundNpc(padnum, target->bodynum, target->headnum, target->team);
-		if (!prop) continue;
+		struct prop *prop;
+#ifndef PLATFORM_N64
+		if (authored) g_ModRandomNpcPlayerClear = 55.0f;
+#endif
+		prop = modRandomSpawnRoundNpc(padnum, target->bodynum, target->headnum, target->team);
+		g_ModRandomNpcPlayerClear = 200.0f;
+		if (!prop) {
+#ifndef PLATFORM_N64
+			if (authored) modRandomLogAuthoredReject(padnum, g_ModRandomNpcWhy);
+#endif
+			continue;
+		}
 		if (modRandomTargetSpawnIsSafe(prop, padnum)) {
 			target->padnum = padnum;
 			return prop;
 		}
+#ifndef PLATFORM_N64
+		if (authored) modRandomLogAuthoredReject(padnum, "it is not safe: the spot is blocked, moved more than 25 units, or the floor is wrong");
+#endif
 
 		// chrRemove releases the model/chr but leaves the prop on the active list.
 		chrRemove(prop, true);
@@ -5008,6 +5092,162 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 
 	return NULL;
 }
+
+#ifndef PLATFORM_N64
+bool g_ModRandomObjectiveTest;
+bool g_ModRandomObjectiveTestCrowded;
+static s32 g_ModRandomObjectiveTestHitFrame = -1;
+static s32 g_ModRandomObjectiveTestFrames;
+
+void modRandomObjectiveTestRendered(struct chrdata *chr)
+{
+	if (g_ModRandomCleared != 0 || !modRandomIsActiveTargetChr(chr)
+			|| g_ModRandomObjectiveTestHitFrame == g_Vars.lvframenum
+			|| g_Vars.lvframe60 - g_ModRandomTargetActive60 < TICKS(90)
+			|| chrIsDead(chr) || (chr->chrflags & CHRCFLAG_INVINCIBLE)
+			|| !modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, g_ModRandomTargets[0].padnum)) return;
+
+	// Probe the regular aiming query using rays at several heights on the model.
+	for (s32 height = 40; height <= 160; height += 15) {
+		struct coord aim = chr->prop->pos;
+		struct coord origin = {0};
+		struct coord direction;
+		struct coord worlddir;
+		struct coord worldorigin = g_Vars.currentplayer->cam_pos;
+		const f32 range = 500.0f;
+		aim.y = chr->manground + height;
+		mtx4TransformVec(camGetWorldToScreenMtxf(), &aim, &direction);
+		f32 length = sqrtf(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+		if (length < 1.0f || length > range || direction.z >= 0.0f) continue;
+		for (s32 axis = 0; axis < 3; axis++) direction.f[axis] /= length;
+		mtx4RotateVec(camGetProjectionMtxF(), &direction, &worlddir);
+		if (shotCalculateHits(HAND_RIGHT, false, &origin, &direction, &worldorigin, &worlddir,
+				0, range, false) == chr->prop) {
+			g_ModRandomObjectiveTestHitFrame = g_Vars.lvframenum;
+			g_ModRandomObjectiveTestFrames++;
+			return;
+		}
+	}
+}
+
+static void modRandomObjectiveTestTick(void)
+{
+	struct player *player = g_Vars.bond;
+	struct chrdata *chr = chrFindByLiteralId(modRandomGetObjectiveTarget());
+
+	if (g_ModRandomObjectiveTestFrames >= 10) {
+		if (objectiveCheck(0) != OBJECTIVE_INCOMPLETE) {
+			sysLogPrintf(LOG_ERROR, "SELFTEST RESULT live objective has the wrong mission status: passed 0 failed 1");
+			exit(1);
+		}
+		sysLogPrintf(LOG_NOTE, "SELFTEST RESULT objective at a marked pad drew and registered hits on %d frames (crowded %d): passed 1 failed 0",
+				g_ModRandomObjectiveTestFrames, g_ModRandomObjectiveTestCrowded);
+		exit(0);
+	}
+	if (g_Vars.lvframe60 >= TICKS(600)) {
+		sysLogPrintf(LOG_ERROR, "SELFTEST RESULT objective drew and registered hits on only %d/10 frames (crowded %d): passed 0 failed 1",
+				g_ModRandomObjectiveTestFrames, g_ModRandomObjectiveTestCrowded);
+		exit(1);
+	}
+	if (!player || g_Vars.currentplayer != player || !player->prop) return;
+	player->prop->chr->chrflags |= CHRCFLAG_INVINCIBLE;
+	if (!chr || !chr->prop || !modRandomIsActiveTargetChr(chr)) return;
+
+	const f32 dx = chr->prop->pos.x - player->prop->pos.x;
+	const f32 dz = chr->prop->pos.z - player->prop->pos.z;
+	player->vv_theta = atan2f(-dx, dz) * 360.0f / M_BADTAU;
+	player->vv_verta = 0;
+	bmoveUpdateVerta();
+}
+
+/**
+ * The active objective target must exist exactly once, be enabled and visible,
+ * and the log must say where it is. A stage script (or a second chr that shares
+ * the stock chr number) can otherwise make the target look like it never spawned.
+ */
+static void modRandomWatchActiveTarget(struct modrandomtarget *target, struct chrdata *chr)
+{
+	static s32 lastlog60 = -100000;
+	static s32 logs = 0;
+	static s32 seenactive60 = -1;
+	s32 i, dupes = 0;
+
+	if (!chr || !chr->prop || !chr->model || chrIsDead(chr)) return;
+	if (seenactive60 != g_ModRandomTargetActive60) {
+		// a new target (or a new run): give it a fresh log budget
+		seenactive60 = g_ModRandomTargetActive60;
+		lastlog60 = -100000;
+		logs = 0;
+	}
+
+	for (i = 0; i < chrsGetNumSlots(); i++) {
+		struct chrdata *other = &g_ChrSlots[i];
+		if (other != chr && other->chrnum == target->chrnum) {
+			sysLogPrintf(0, "randomizer: target chr %d is also the number of another chr (slot %d, prop %s) - renumbered",
+					target->chrnum, i, other->prop ? "yes" : "no");
+			chrSetChrnum(other, 6000 + i);
+			dupes++;
+		}
+	}
+
+	{
+		const u32 oldflags = chr->chrflags;
+		const bool wasdisabled = !(chr->prop->flags & PROPFLAG_ENABLED);
+		const bool hidden = (chr->chrflags & CHRCFLAG_HIDDEN) || (chr->hidden & (CHRHFLAG_UNTARGETABLE | CHRHFLAG_CLOAKED))
+			|| (chr->hidden2 & CHRH2FLAG_ASSASSINCLOAK);
+		// a faded or cloaked live target is invisible too (draw alpha = fadealpha x cloak alpha)
+		const bool faded = chr->fadealpha < 0xff
+			|| ((chr->cloakfadefrac > 0 || chr->cloakfadefinished) && g_Vars.lvframe60 - g_ModRandomTargetActive60 > TICKS(240));
+		if (faded) {
+			sysLogPrintf(0, "randomizer: target %d was faded (fadealpha %d, cloakfadefrac %d, cloakfadefinished %d) - restored",
+					g_ModRandomCleared + 1, (s32)chr->fadealpha, (s32)chr->cloakfadefrac, (s32)chr->cloakfadefinished);
+			chr->fadealpha = 0xff;
+			modRandomRestoreTargetVisibility(chr);
+		}
+		if (hidden || wasdisabled) {
+			sysLogPrintf(0, "randomizer: target %d was hidden again (chrflags %08x, hidden %08x, hidden2 %08x, prop enabled %d) - restored",
+					g_ModRandomCleared + 1, oldflags, (u32)chr->hidden, (u32)chr->hidden2, !wasdisabled);
+			modRandomRestoreTargetVisibility(chr);
+		}
+	}
+
+	if (logs < 40 && g_Vars.lvframe60 - lastlog60 >= TICKS(300) && g_Vars.bond && g_Vars.bond->prop) {
+		const f32 dx = chr->prop->pos.x - g_Vars.bond->prop->pos.x;
+		const f32 dz = chr->prop->pos.z - g_Vars.bond->prop->pos.z;
+		lastlog60 = g_Vars.lvframe60;
+		logs++;
+		{
+			struct coord q = chr->prop->pos;
+			RoomNum floorroom = -1;
+			u16 fflags = 0;
+			f32 floor;
+			q.y += 20.0f;
+			floor = cdFindGroundInfoAtCyl(&q, 20, chr->prop->rooms, NULL, NULL, &fflags, &floorroom, NULL, NULL);
+			// The first target can spawn before the first camera matrices exist.
+			if (camGetWorldToScreenMtxf()) {
+				const f32 scale = modelGetEffectiveScale(chr->model);
+				RoomNum *rr = chr->prop->rooms;
+				sysLogPrintf(0, "randomizer: target %d cull: body %d head %d scale %.3f height %.0f | room onscreen flags %d %d %d | in fog range %d, in fade distance %d, in fov and visible room %d",
+						g_ModRandomCleared + 1, chr->bodynum, chr->headnum, scale, chr->height,
+						rr[0] >= 0 ? (g_Rooms[rr[0]].flags & ROOMFLAG_ONSCREEN) != 0 : -1,
+						rr[0] >= 0 && rr[1] >= 0 ? (g_Rooms[rr[1]].flags & ROOMFLAG_ONSCREEN) != 0 : -1,
+						rr[0] >= 0 && rr[1] >= 0 && rr[2] >= 0 ? (g_Rooms[rr[2]].flags & ROOMFLAG_ONSCREEN) != 0 : -1,
+						envIsPosInFogMaxDistance(&chr->prop->pos, scale), posIsInObjFadeDistance(&chr->prop->pos, scale),
+						camIsPosInFovAndVisibleRoom(chr->prop->rooms, &chr->prop->pos, scale));
+			}
+			sysLogPrintf(0, "randomizer: target %d where: floor %.0f (room %d, flags %04x), her y %.0f, rooms %d %d %d, player room %d y %.0f, player flags %08x",
+					g_ModRandomCleared + 1, floor, floorroom, fflags, chr->prop->pos.y,
+					chr->prop->rooms[0], chr->prop->rooms[1], chr->prop->rooms[2],
+					g_Vars.bond->prop->rooms[0], g_Vars.bond->prop->pos.y, (u32)g_Vars.bond->prop->flags);
+		}
+		sysLogPrintf(0, "randomizer: target %d watch: chr %d at %.0f %.0f %.0f room %d, %.0f from the player, enabled %d, chrflags %08x, hidden %08x, action %d, fadealpha %d, cloak %d/%d, onscreen flags %08x, model %s",
+				g_ModRandomCleared + 1, chr->chrnum, chr->prop->pos.x, chr->prop->pos.y, chr->prop->pos.z,
+				chr->prop->rooms[0], sqrtf(dx * dx + dz * dz), (chr->prop->flags & PROPFLAG_ENABLED) ? 1 : 0,
+				(u32)chr->chrflags, (u32)chr->hidden, chr->actiontype, (s32)chr->fadealpha,
+				(s32)chr->cloakfadefrac, (s32)chr->cloakfadefinished, (u32)chr->prop->flags, chr->model ? "yes" : "no");
+	}
+}
+#endif
 
 static void modRandomTickRounds(void)
 {
@@ -5110,6 +5350,10 @@ static void modRandomTickRounds(void)
 				g_ModRandomCleared + 1 < g_ModRandomNumTargets ? objectiveCheck(g_ModRandomCleared + 1) : -1);
 		}
 	}
+#endif
+#ifndef PLATFORM_N64
+	if (chr && target->spawned) modRandomWatchActiveTarget(target, chr);
+	chr = chrFindByLiteralId(target->chrnum);
 #endif
 	if (chr && target->spawned && !chrIsDead(chr) && !modRandomChrKnockedOut(chr)) {
 		// Any objective target can lose their weapon; only a KO target gives up.
@@ -5338,7 +5582,9 @@ static void modRandomClimaxWave(s32 wave)
 				continue;
 			}
 
-			prop = modRandomSpawnRoundNpc(padnum, modRandomGuardBody(1), modRandomGuardHead(1), row->team);
+			s32 body, head;
+			modRandomGuardLook(1, &body, &head);
+			prop = modRandomSpawnRoundNpc(padnum, body, head, row->team);
 
 			if (!prop || !prop->chr) {
 				continue;
@@ -5754,11 +6000,51 @@ bool modRandomChrMaySurrender(struct chrdata *chr)
 	return true;
 }
 
-void modRandomOnGunShotOut(struct chrdata *chr)
+static bool modRandomPacifyHasLostGun(struct chrdata *chr)
 {
 	s32 i;
 
-	if (!chr || !modRandomIsOn() || !modRandomChrMaySurrender(chr) || rngRandom() % 10 == 0) { // nine in ten
+	for (i = 0; g_ModRandomTargets && i < g_ModRandomNumTargets; i++) {
+		struct modrandomtarget *target = &g_ModRandomTargets[i];
+		if (target->spawned && target->pacify && target->armed && target->chrnum == chr->chrnum) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void modRandomOnDisarmed(struct chrdata *chr, bool shotgun)
+{
+	s32 i;
+
+	if (!chr || !modRandomIsOn()) {
+		return;
+	}
+
+	// The active pacify target always gives up after losing her weapon. Record
+	// the loss even if it happened before the objective tick saw her armed;
+	// that tick waits for the held weapon to leave her hand, then surrenders her.
+	for (i = 0; g_ModRandomTargets && i < g_ModRandomNumTargets; i++) {
+		struct modrandomtarget *target = &g_ModRandomTargets[i];
+		if (target->spawned && target->pacify && target->chrnum == chr->chrnum) {
+			target->armed = true;
+			return;
+		}
+	}
+
+	if (modCareerIsOn()) {
+		// Leave objective characters, allies, civilians and non-humans on their own AI.
+		if (chr->chrnum >= 0 && chr->model && chr->race == RACE_HUMAN
+				&& !(chr->team & (TEAM_ALLY | TEAM_NONCOMBAT | TEAM_00 | 0x6c))
+				&& !modRandomIsObjectiveChr(chr->chrnum) && !modRandomIsCivilianChr(chr)) {
+			g_ModRandomDisarmed[chr->chrnum & 1023] = chr->model;
+			chr->ailist = ailistFindById(GAILIST_ALERTED);
+			chr->aioffset = 0;
+		}
+		return;
+	}
+
+	if (!shotgun || !modRandomChrMaySurrender(chr) || rngRandom() % 10 == 0) { // nine in ten
 		return;
 	}
 
@@ -5773,7 +6059,7 @@ void modRandomOnGunShotOut(struct chrdata *chr)
 
 void modRandomOnSurrender(struct chrdata *chr)
 {
-	if (chr && chr->chrnum >= 0 && modRandomIsOn() && !modRandomIsCivilianChr(chr)) {
+	if (chr && chr->chrnum >= 0 && modRandomIsOn() && !modCareerIsOn() && !modRandomIsCivilianChr(chr)) {
 		g_ModRandomSurrendered[chr->chrnum & 1023] = 1;
 	}
 }
@@ -6005,7 +6291,9 @@ static bool modRandomTacticsEligible(struct chrdata *chr, struct chrdata *own)
 			|| (!punishment && !warzoneally && (chr->race != RACE_HUMAN || (chr->team & (TEAM_ALLY | TEAM_NONCOMBAT | TEAM_00 | 0x6c))))
 			|| chr->prop->type != PROPTYPE_CHR || chrIsDead(chr) || modRandomChrKnockedOut(chr)
 			|| (chr->chrflags & CHRCFLAG_HIDDEN) || ((chr->hidden2 & CHRH2FLAG_WARZONE) && !warzoneally)
+			|| (chr->hidden & CHRHFLAG_PSYCHOSISED)
 			|| chr->actiontype == ACT_SURRENDER || g_ModRandomSurrendered[chr->chrnum & 1023]
+			|| (modCareerIsOn() && g_ModRandomDisarmed[chr->chrnum & 1023] == chr->model)
 			|| modRandomIsObjectiveChr(chr->chrnum) || modRandomIsCivilianChr(chr)) {
 		return false;
 	}
@@ -7047,6 +7335,7 @@ static void modRandomEventReset(void)
 {
 	memset(g_ModRandomSurrenders, 0, sizeof(g_ModRandomSurrenders));
 	memset(g_ModRandomSurrendered, 0, sizeof(g_ModRandomSurrendered));
+	memset(g_ModRandomDisarmed, 0, sizeof(g_ModRandomDisarmed));
 	memset(g_ModRandomRole, 0, sizeof(g_ModRandomRole));
 	memset(g_ModRandomDefCover, 0, sizeof(g_ModRandomDefCover));
 	memset(g_ModRandomPosts, 0, sizeof(g_ModRandomPosts));
@@ -8102,7 +8391,7 @@ static void modRandomTickDoors(void)
 
 			door = prop->door;
 
-			if (!doorIsClosed(door) || door->keyflags != 0
+			if (!doorIsClosed(door) || door->keyflags != 0 || modSpawnDoorLocked(door)
 					|| door->doortype == DOORTYPE_LASER || door->doortype == DOORTYPE_EYE
 					|| door->doortype == DOORTYPE_IRIS || door->doortype == DOORTYPE_FALLAWAY
 					|| door->doortype == DOORTYPE_AZTECCHAIR || door->doortype == DOORTYPE_HULL
@@ -8143,7 +8432,9 @@ static void modRandomTickArmGuards(void)
 				|| chr->race != RACE_HUMAN || chrIsDead(chr) || chr == g_Vars.bond->prop->chr
 				|| (chr->team & (TEAM_ALLY | TEAM_NONCOMBAT | TEAM_00 | 0x6c))
 				|| chr->weapons_held[HAND_RIGHT] || chr->weapons_held[HAND_LEFT]
-				|| modRandomIsCivilianChr(chr) || g_ModRandomSurrendered[chr->chrnum & 1023]) {
+				|| modRandomIsCivilianChr(chr) || g_ModRandomSurrendered[chr->chrnum & 1023]
+				|| modRandomPacifyHasLostGun(chr)
+				|| (modCareerIsOn() && g_ModRandomDisarmed[chr->chrnum & 1023] == chr->model)) {
 			continue;
 		}
 
@@ -8304,8 +8595,13 @@ static s32 modRandomSpawnWarzoneNpc(s32 padnum, bool ally)
 		return WARZONE_OUT_OF_RESOURCES;
 	}
 
-	s32 body = ally ? modRandomAllyBody() : modRandomGuardBody(1);
-	s32 head = ally ? modRandomAllyHead() : modRandomGuardHead(1);
+	s32 body, head;
+	if (ally) {
+		body = modRandomAllyBody();
+		head = modRandomAllyHead();
+	} else {
+		modRandomGuardLook(1, &body, &head);
+	}
 	struct prop *prop = modRandomSpawnRoundNpc(padnum, body, head, ally ? TEAM_ALLY : TEAM_ENEMY);
 
 	if (!prop || !prop->chr) {
@@ -8930,6 +9226,12 @@ static void modRandomTickSpentItem(void)
 }
 
 #ifndef PLATFORM_N64
+extern struct weapon invitem_combatknife, invitem_psychosisknife;
+extern struct weaponfunc_throw invfunc_combatknife_throw;
+extern struct inventory_ammo invammo_combatknife;
+static struct weaponfunc_throw g_PsychosisKnifeThrow;
+static struct inventory_ammo g_PsychosisKnifeAmmo;
+
 extern struct weapon invitem_tester;
 extern struct weapon invitem_presidentscanner;
 extern struct weapon invitem_commsrider;
@@ -8953,6 +9255,20 @@ static struct weapon *g_ModRandomAlienOriginalItems[2];
  */
 PD_CONSTRUCTOR static void modRandomItemsInit(void)
 {
+	const u16 knife = langAddPortText("Psychosis Knives");
+	g_PsychosisKnifeThrow = invfunc_combatknife_throw;
+	g_PsychosisKnifeThrow.damage = 0;
+	g_PsychosisKnifeAmmo = invammo_combatknife;
+	g_PsychosisKnifeAmmo.type = AMMOTYPE_PSYCHOSIS_KNIFE;
+	g_PsychosisKnifeAmmo.reload_animation = NULL;
+	invitem_psychosisknife = invitem_combatknife;
+	invitem_psychosisknife.functions[0] = (struct weaponfunc *)&g_PsychosisKnifeThrow;
+	invitem_psychosisknife.functions[1] = NULL;
+	invitem_psychosisknife.ammos[0] = &g_PsychosisKnifeAmmo;
+	invitem_psychosisknife.flags &= ~(WEAPONFLAG_DUALWIELD | WEAPONFLAG_AICANUSE | WEAPONFLAG_TRACKTIMEUSED);
+	invitem_psychosisknife.name = knife;
+	invitem_psychosisknife.shortname = knife;
+
 	const u16 phone = langAddPortText("Friend Phone");
 	const u16 civs = langAddPortText("Arm The Civs");
 	const u16 melt = langAddPortText("Mind Melt");
@@ -9145,7 +9461,9 @@ static void modRandomTickGuaranteed(void)
 			continue;
 		}
 
-		prop = modRandomSpawnRoundNpc(modSpawnConfigPad(MODSPAWN_GUARANTEED, i), modRandomGuardBody(0), modRandomGuardHead(0), TEAM_ENEMY);
+		s32 body, head;
+		modRandomGuardLook(0, &body, &head);
+		prop = modRandomSpawnRoundNpc(modSpawnConfigPad(MODSPAWN_GUARANTEED, i), body, head, TEAM_ENEMY);
 
 		if (!prop || !prop->chr) {
 			pending = true;
@@ -9375,6 +9693,9 @@ void modRandomTick(void)
 	modRandomTickEndless();
 	modRandomTickCivilians();
 	modRandomTickRounds();
+#ifndef PLATFORM_N64
+	if (g_ModRandomObjectiveTest) modRandomObjectiveTestTick();
+#endif
 	modRandomTickObjectiveShield();
 #ifndef PLATFORM_N64
 	if (modRandomIsOn()) modRandomTickGuaranteed();

@@ -59,7 +59,8 @@ jobs:
           cp build_jpn/pd.jpn.i686.exe bin/
           cp /mingw32/bin/{SDL2.dll,zlib1.dll,libgcc_s_dw2-1.dll,libwinpthread-1.dll} bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           mkdir -p symbols
           cp bin/pd.i686.exe bin/pd.pal.i686.exe bin/pd.jpn.i686.exe symbols/
@@ -103,7 +104,8 @@ jobs:
           cp build_pal/pd.pal.i686 bin/
           cp build_jpn/pd.jpn.i686 bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           mkdir -p symbols
           cp bin/pd.i686 bin/pd.pal.i686 bin/pd.jpn.i686 symbols/
@@ -159,7 +161,8 @@ jobs:
           cp build_jpn/pd.jpn.x86_64.exe bin/
           cp /mingw64/bin/{SDL2.dll,zlib1.dll,libwinpthread-1.dll,libgcc_s_seh-1.dll} bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           mkdir -p symbols
           cp bin/pd.x86_64.exe bin/pd.pal.x86_64.exe bin/pd.jpn.x86_64.exe symbols/
@@ -203,7 +206,8 @@ jobs:
           cp build_pal/pd.pal.x86_64 bin/
           cp build_jpn/pd.jpn.x86_64 bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           mkdir -p symbols
           cp bin/pd.x86_64 bin/pd.pal.x86_64 bin/pd.jpn.x86_64 symbols/
@@ -255,7 +259,8 @@ jobs:
           cp build_jpn/pd.jpn.x86_64 bin/
           cp -vr /Library/Frameworks/SDL2.framework bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           strip -S bin/pd.x86_64 bin/pd.pal.x86_64 bin/pd.jpn.x86_64
       - name: Add gamecontrollerdb.txt
@@ -299,7 +304,8 @@ jobs:
           cp build_jpn/pd.jpn.arm64 bin/
           cp -vr /Library/Frameworks/SDL2.framework bin/
           touch bin/data/put_your_rom_here.txt
-          cp -r port/data/. bin/data/
+          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
+          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
           cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
           strip -S bin/pd.arm64 bin/pd.pal.arm64 bin/pd.jpn.arm64
       - name: Add gamecontrollerdb.txt

@@ -98,6 +98,7 @@
 #define MODSPAWN_UNDO_DELETED 2 // undo puts the saved spawn back at [index]
 #define MODSPAWN_UNDO_TURNED 3 // undo puts the saved angle back on [index]
 #define MODSPAWN_UNDO_CLEARED 4
+#define MODSPAWN_UNDO_BULK    5 // undo puts back the spawns as they were before "Place spawns in accessible area"
 
 struct modspawn {
 	u32 id; // never reused, so a model can follow its spawn while the array shifts
@@ -116,6 +117,19 @@ static struct modspawn g_ModSpawns[MODSPAWN_MAX];
 static s32 g_ModNumSpawns;
 static s32 g_ModSpawnCounts[MODSPAWN_NUMKINDS];
 static u32 g_ModSpawnNextId;
+
+// Locked doors. A lock is the position of the door's prop; doors are found by
+// it (within MODSPAWN_LOCK_RANGE) so a config can name a door without ids.
+// Three lists: the editor's own, the one a run enforces (filled when a run's
+// config is read), and the lines the last file read held.
+#define MODSPAWN_LOCKS_MAX 128
+#define MODSPAWN_LOCK_RANGE 60.0f
+static struct coord g_ModLocks[MODSPAWN_LOCKS_MAX];
+static s32 g_ModNumLocks;
+static struct coord g_ModRunLocks[MODSPAWN_LOCKS_MAX];
+static s32 g_ModNumRunLocks;
+static struct coord g_ModReadLocks[MODSPAWN_LOCKS_MAX];
+static s32 g_ModNumReadLocks;
 
 // The characters standing at the spawns nearest the player
 #define MODSPAWN_MODELS_MAX (MODSPAWN_EDIT_CHRSLOTS_MAX - 4)
@@ -248,6 +262,8 @@ void modSpawnEditClear(void)
 	g_ModSpawnEditOn = false;
 	g_ModSpawnEditLoaded = false;
 	g_ModNumSpawns = 0;
+	g_ModNumLocks = 0;
+	g_ModNumRunLocks = 0; // a run's config fills it again when the stage is dealt
 	g_ModSpawnAimed = -1;
 	g_ModSpawnTurning = -1;
 	g_ModSpawnDirty = false;
@@ -384,6 +400,7 @@ bool modSpawnEditOnStageLoad(s32 stagenum)
 	}
 
 	g_ModNumSpawns = 0;
+	g_ModNumLocks = 0;
 	memset(g_ModSpawnCounts, 0, sizeof(g_ModSpawnCounts));
 	g_ModSpawnEditStage = stagenum;
 	g_ModSpawnEditLoaded = true;
@@ -541,8 +558,7 @@ static void modSpawnEditModelLook(u8 kind, s32 *body, s32 *head)
 {
 	switch (kind) {
 	case MODSPAWN_HUNTER:
-		*body = modRandomGuardBody(1);
-		*head = modRandomGuardHead(1);
+		modRandomGuardLookFromRoll(1, 0, body, head);
 		break;
 	case MODSPAWN_OBJECTIVE:
 		*body = modRandomExtraBody(1, BODY_CASSANDRA);
@@ -553,8 +569,7 @@ static void modSpawnEditModelLook(u8 kind, s32 *body, s32 *head)
 		*head = HEAD_DARK_COMBAT;
 		break;
 	default:
-		*body = modRandomGuardBody(0);
-		*head = modRandomGuardHead(0);
+		modRandomGuardLookFromRoll(0, 0, body, head);
 		break;
 	}
 }
@@ -1318,6 +1333,7 @@ static void modSpawnEditUndo(void)
 		}
 		modSpawnEditSay("Undid the turn");
 		break;
+	case MODSPAWN_UNDO_BULK:
 	case MODSPAWN_UNDO_CLEARED:
 		g_ModNumSpawns = g_ModSpawnCountBeforeClear;
 		memcpy(g_ModSpawns, g_ModSpawnBeforeClear, g_ModNumSpawns * sizeof(g_ModSpawns[0]));
@@ -1325,7 +1341,7 @@ static void modSpawnEditUndo(void)
 		g_ModSpawnAimed = -1;
 		modSpawnEditRecount();
 		g_ModSpawnDirty = true;
-		modSpawnEditSay("Undid the clear");
+		modSpawnEditSay(g_ModSpawnUndo.type == MODSPAWN_UNDO_BULK ? "Undid the placement of spawns" : "Undid the clear");
 		break;
 	default:
 		modSpawnEditSay("Nothing to undo");
@@ -1345,6 +1361,386 @@ static void modSpawnEditSetKind(s32 kind)
 	modSpawnEditSay(text);
 }
 
+/* ------------------------------------------------------------------------
+ * Place spawns in accessible area
+ *
+ * Guard spawns on every waypoint the player can walk to from an Escape/Spawn
+ * without passing a locked door. The waypoint graph (the one the guards route
+ * on) is walked from the waypoint nearest each Escape/Spawn; a link between two
+ * waypoints is cut when a locked door stands in the way.
+ * --------------------------------------------------------------------- */
+
+static s32 modSpawnEditFindLock(const struct coord *pos);
+
+#define MODSPAWN_WAYPOINTS_MAX 8192
+#define MODSPAWN_PLACE_SPACING 250.0f // new guard spawns keep this far from other guard spawns
+#define MODSPAWN_DOORNEAR      120.0f // a locked door this near the middle of a link cuts it
+#define MODSPAWN_START_REACH   800.0f // an Escape/Spawn further than this from every waypoint starts no walk
+
+static struct coord g_ModWpPos[MODSPAWN_WAYPOINTS_MAX];
+static u8 g_ModWpReached[MODSPAWN_WAYPOINTS_MAX];
+static s16 g_ModWpQueue[MODSPAWN_WAYPOINTS_MAX];
+static struct prop *g_ModLockedDoorProps[MODSPAWN_LOCKS_MAX * 2];
+
+/** True when a locked door stands between waypoint positions [a] and [b]. */
+static bool modSpawnEditLinkCut(const struct coord *a, const struct coord *b, s32 numdoors)
+{
+	f32 dx = b->x - a->x;
+	f32 dz = b->z - a->z;
+	f32 len2 = dx * dx + dz * dz;
+	struct coord from = *a;
+	struct coord to = *b;
+	s32 i;
+
+	from.y += 50.0f;
+	to.y += 50.0f;
+
+	for (i = 0; i < numdoors; i++) {
+		struct prop *door = g_ModLockedDoorProps[i];
+		f32 t;
+
+		// the door's own geometry in the way
+		if (!cd0002ded8(&from, &to, door)) {
+			return true;
+		}
+
+		// or the door standing in the middle of the link
+		if (len2 > 1.0f && fabsf(door->pos.y - a->y) < 400.0f) {
+			t = ((door->pos.x - a->x) * dx + (door->pos.z - a->z) * dz) / len2;
+
+			if (t > 0.05f && t < 0.95f) {
+				f32 px = a->x + t * dx - door->pos.x;
+				f32 pz = a->z + t * dz - door->pos.z;
+
+				if (px * px + pz * pz < MODSPAWN_DOORNEAR * MODSPAWN_DOORNEAR) {
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
+static s32 modSpawnEditNearestWaypoint(const struct coord *pos, s32 n, f32 maxdist)
+{
+	s32 best = -1;
+	f32 bestd = maxdist * maxdist;
+	s32 i;
+
+	for (i = 0; i < n; i++) {
+		f32 dx = g_ModWpPos[i].x - pos->x;
+		f32 dy = g_ModWpPos[i].y - pos->y;
+		f32 dz = g_ModWpPos[i].z - pos->z;
+		f32 d = dx * dx + dy * dy + dz * dz;
+
+		if (d < bestd) {
+			bestd = d;
+			best = i;
+		}
+	}
+
+	return best;
+}
+
+/**
+ * Menu > Commands > Place Guard / Hunter spawns in accessible area. [kind] is
+ * MODSPAWN_GUARD or MODSPAWN_HUNTER. Returns the number of spawns placed, or -1 when it could not run (the message says why).
+ */
+static s32 modSpawnEditPlaceAccessible(u8 kind)
+{
+	struct waypoint *wp = g_StageSetup.waypoints;
+	struct prop *prop;
+	char text[96];
+	s32 numdoors = 0;
+	s32 n = 0;
+	s32 head = 0;
+	s32 tail = 0;
+	s32 starts = 0;
+	s32 reachedcount = 0;
+	s32 added = 0;
+	s32 stranded = 0;
+	s32 i;
+	s32 j;
+	s32 walked = 0;
+
+	if (wp == NULL) {
+		modSpawnEditSay("This map has no waypoints to walk");
+		return -1;
+	}
+
+	while (wp[n].padnum >= 0 && n < MODSPAWN_WAYPOINTS_MAX) {
+		struct pad pad;
+
+		if (!modSpawnEditPadOk(wp[n].padnum)) {
+			g_ModWpPos[n].x = g_ModWpPos[n].y = g_ModWpPos[n].z = MODSPAWN_NOGROUND;
+		} else {
+			padUnpack(wp[n].padnum, PADFIELD_POS, &pad);
+			g_ModWpPos[n] = pad.pos;
+		}
+
+		n++;
+	}
+
+	if (n == 0) {
+		modSpawnEditSay("This map has no waypoints to walk");
+		return -1;
+	}
+
+	// The locked doors' props, and the other leaf of a pair
+	for (prop = g_Vars.activeprops; prop && walked < 200000; prop = prop->next, walked++) {
+		struct doorobj *door;
+		struct doorobj *d;
+		s32 guard = 0;
+		bool locked = false;
+
+		if (prop->type != PROPTYPE_DOOR || prop->door == NULL) {
+			continue;
+		}
+
+		door = prop->door;
+		d = door;
+
+		do {
+			if (d->base.prop && modSpawnEditFindLock(&d->base.prop->pos) >= 0) {
+				locked = true;
+			}
+
+			d = d->sibling;
+		} while (d && d != door && ++guard < 8);
+
+		if (locked && numdoors < (s32)ARRAYCOUNT(g_ModLockedDoorProps)) {
+			g_ModLockedDoorProps[numdoors++] = prop;
+		}
+	}
+
+	// The walk starts at the waypoint nearest each Escape/Spawn
+	memset(g_ModWpReached, 0, sizeof(g_ModWpReached));
+
+	for (i = 0; i < g_ModNumSpawns; i++) {
+		if (g_ModSpawns[i].kind == MODSPAWN_ESCAPE) {
+			s32 start = modSpawnEditNearestWaypoint(&g_ModSpawns[i].pos, n, MODSPAWN_START_REACH);
+
+			if (start >= 0 && !g_ModWpReached[start]) {
+				g_ModWpReached[start] = 1;
+				g_ModWpQueue[tail++] = start;
+				starts++;
+			}
+		}
+	}
+
+	if (starts == 0) {
+		modSpawnEditSay("Place an Escape/Spawn (key 4) first: the walk starts there");
+		return -1;
+	}
+
+	while (head < tail) {
+		const s32 cur = g_ModWpQueue[head++];
+		const s32 *nb = wp[cur].neighbours;
+
+		// the links it lists
+		for (j = 0; nb && nb[j] >= 0; j++) {
+			const s32 k = nb[j] & 0x3fffffff;
+
+			if (k < n && !g_ModWpReached[k] && !modSpawnEditLinkCut(&g_ModWpPos[cur], &g_ModWpPos[k], numdoors)) {
+				g_ModWpReached[k] = 1;
+				g_ModWpQueue[tail++] = k;
+			}
+		}
+
+		// and the links into it from waypoints that list it
+		for (i = 0; i < n; i++) {
+			const s32 *mb = wp[i].neighbours;
+
+			if (g_ModWpReached[i] || mb == NULL) {
+				continue;
+			}
+
+			for (j = 0; mb[j] >= 0; j++) {
+				if ((mb[j] & 0x3fffffff) == cur) {
+					if (!modSpawnEditLinkCut(&g_ModWpPos[i], &g_ModWpPos[cur], numdoors)) {
+						g_ModWpReached[i] = 1;
+						g_ModWpQueue[tail++] = i;
+					}
+
+					break;
+				}
+			}
+		}
+	}
+
+	reachedcount = tail;
+
+	// Guard spawns already in the locked-off part, for the message
+	for (i = 0; i < g_ModNumSpawns; i++) {
+		if (g_ModSpawns[i].kind == kind) {
+			s32 nearest = modSpawnEditNearestWaypoint(&g_ModSpawns[i].pos, n, 400.0f);
+
+			if (nearest >= 0 && !g_ModWpReached[nearest]) {
+				stranded++;
+			}
+		}
+	}
+
+	g_ModSpawnCountBeforeClear = g_ModNumSpawns;
+	memcpy(g_ModSpawnBeforeClear, g_ModSpawns, g_ModNumSpawns * sizeof(g_ModSpawns[0]));
+
+	for (i = 0; i < n; i++) {
+		const s32 padnum = wp[i].padnum;
+		bool crowded = false;
+
+		if (!g_ModWpReached[i] || !modSpawnEditPadOk(padnum)) {
+			continue;
+		}
+
+		if (kind == MODSPAWN_HUNTER) {
+			// as the map's default Hunter spawns: any waypoint with a route out
+			if (wp[i].neighbours == NULL || wp[i].neighbours[0] < 0) {
+				continue;
+			}
+		} else if (!modRandomPadCanSpawn(padnum)) {
+			continue;
+		}
+
+		for (j = 0; j < g_ModNumSpawns && !crowded; j++) {
+			if (g_ModSpawns[j].kind == kind) {
+				f32 dx = g_ModSpawns[j].pos.x - g_ModWpPos[i].x;
+				f32 dy = g_ModSpawns[j].pos.y - g_ModWpPos[i].y;
+				f32 dz = g_ModSpawns[j].pos.z - g_ModWpPos[i].z;
+
+				crowded = dx * dx + dy * dy + dz * dz < MODSPAWN_PLACE_SPACING * MODSPAWN_PLACE_SPACING;
+			}
+		}
+
+		if (crowded) {
+			continue;
+		}
+
+		if (g_ModNumSpawns >= MODSPAWN_MAX) {
+			break;
+		}
+
+		modSpawnEditAdd(kind, padnum, kind != MODSPAWN_HUNTER);
+		added++;
+	}
+
+	if (added > 0) {
+		g_ModSpawnUndo.type = MODSPAWN_UNDO_BULK;
+		g_ModSpawnDirty = true;
+		memset(g_ModSpawnSeenFrame, 0, sizeof(g_ModSpawnSeenFrame));
+		g_ModSpawnAimed = -1;
+		modSpawnEditRecount();
+	}
+
+	sysLogPrintf(LOG_NOTE, "spawnedit: place in accessible area: %d of %d waypoints reachable from %d start(s), %d locked door(s), %d %s spawns placed, %d existing ones locked off",
+			reachedcount, n, starts, numdoors, added, g_ModSpawnNames[kind], stranded);
+
+	if (stranded > 0) {
+		snprintf(text, sizeof(text), "Placed %d %s spawns; %d existing ones are locked off (Clear %s to redo)", added, g_ModSpawnNames[kind], stranded, g_ModSpawnNames[kind]);
+	} else {
+		snprintf(text, sizeof(text), "Placed %d %s spawns in the accessible area (%d of %d waypoints)", added, g_ModSpawnNames[kind], reachedcount, n);
+	}
+
+	modSpawnEditSay(text);
+	return added;
+}
+
+/**
+ * True when [door], or a door it is paired with, is locked by the config in
+ * force. Called from the door code (propobj.c) and the guards' door code; the
+ * list is empty outside a run with a config that has locks, so it costs a
+ * compare then. The Spawn Customizer leaves doors working so the map can be
+ * walked.
+ */
+bool modSpawnDoorLocked(struct doorobj *door)
+{
+	struct doorobj *d = door;
+	s32 guard = 0;
+
+	if (g_ModNumRunLocks <= 0 || door == NULL) {
+		return false;
+	}
+
+	do {
+		if (d->base.prop) {
+			s32 i;
+
+			for (i = 0; i < g_ModNumRunLocks; i++) {
+				f32 dx = d->base.prop->pos.x - g_ModRunLocks[i].x;
+				f32 dy = d->base.prop->pos.y - g_ModRunLocks[i].y;
+				f32 dz = d->base.prop->pos.z - g_ModRunLocks[i].z;
+
+				if (dx * dx + dy * dy + dz * dz < MODSPAWN_LOCK_RANGE * MODSPAWN_LOCK_RANGE) {
+					return true;
+				}
+			}
+		}
+
+		d = d->sibling;
+	} while (d && d != door && ++guard < 8);
+
+	return false;
+}
+
+static s32 modSpawnEditFindLock(const struct coord *pos)
+{
+	s32 i;
+
+	for (i = 0; i < g_ModNumLocks; i++) {
+		f32 dx = pos->x - g_ModLocks[i].x;
+		f32 dy = pos->y - g_ModLocks[i].y;
+		f32 dz = pos->z - g_ModLocks[i].z;
+
+		if (dx * dx + dy * dy + dz * dz < MODSPAWN_LOCK_RANGE * MODSPAWN_LOCK_RANGE) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+/** L: lock the closed door under the crosshair, or unlock it if it is locked. */
+static void modSpawnEditToggleLock(void)
+{
+	struct coord hit;
+	struct coord look;
+	struct prop *prop;
+	s32 index;
+	char text[64];
+
+	if (!modSpawnEditRay(&hit, &look)) {
+		modSpawnEditSay("Nothing in reach (fly inside the map)");
+		return;
+	}
+
+	prop = cdGetObstacleProp();
+
+	if (prop == NULL || prop->type != PROPTYPE_DOOR || prop->door == NULL) {
+		modSpawnEditSay("Aim at a closed door to lock it");
+		return;
+	}
+
+	index = modSpawnEditFindLock(&prop->pos);
+
+	if (index >= 0) {
+		g_ModLocks[index] = g_ModLocks[--g_ModNumLocks];
+		g_ModSpawnDirty = true;
+		snprintf(text, sizeof(text), "Door unlocked (%d locked)", (int)g_ModNumLocks);
+		modSpawnEditSay(text);
+		return;
+	}
+
+	if (g_ModNumLocks >= MODSPAWN_LOCKS_MAX) {
+		modSpawnEditSay("Locked door limit reached");
+		return;
+	}
+
+	g_ModLocks[g_ModNumLocks++] = prop->pos;
+	g_ModSpawnDirty = true;
+	snprintf(text, sizeof(text), "Door locked (%d locked)", (int)g_ModNumLocks);
+	modSpawnEditSay(text);
+}
+
 /**
  * The editor's inputs, once a tick from the flight. Every key is polled every
  * tick, because inputKeyJustPressed() compares with the last time it was asked.
@@ -1354,6 +1750,7 @@ static void modSpawnEditTickInput(void)
 	const bool place = inputKeyJustPressed(VK_MOUSE_LEFT);
 	const bool delete = inputKeyJustPressed(VK_MOUSE_RIGHT);
 	const bool undo = inputKeyJustPressed(VK_BACKSPACE) | inputKeyJustPressed(VK_A + ('U' - 'A'));
+	const bool lockdoor = inputKeyJustPressed(VK_A + ('L' - 'A'));
 	const bool wheelup = inputKeyJustPressed(VK_MOUSE_WHEEL_UP);
 	const bool wheeldown = inputKeyJustPressed(VK_MOUSE_WHEEL_DN);
 	const bool turnleft = inputKeyPressed(VK_COMMA);
@@ -1381,6 +1778,10 @@ static void modSpawnEditTickInput(void)
 
 	if (place) {
 		modSpawnEditPlace();
+	}
+
+	if (lockdoor) {
+		modSpawnEditToggleLock();
 	}
 
 	if (delete) {
@@ -1714,13 +2115,17 @@ static bool modSpawnEditSaveConfig(const char *name)
 		fprintf(f, "%s %.1f %.1f %.1f %.4f %d\n", g_ModSpawnKindWords[s->kind], s->pos.x, s->pos.y, s->pos.z, s->angle, (int)s->room);
 	}
 
+	for (i = 0; i < g_ModNumLocks; i++) {
+		fprintf(f, "lockdoor %.1f %.1f %.1f\n", g_ModLocks[i].x, g_ModLocks[i].y, g_ModLocks[i].z);
+	}
+
 	fclose(f);
 	if (name != g_ModSpawnConfigName) {
 		snprintf(g_ModSpawnConfigName, sizeof(g_ModSpawnConfigName), "%s", name);
 	}
 	g_ModSpawnDirty = false;
 	modSpawnConfigUse(g_ModSpawnEditStage, name); // the Spawn Customizer menu now shows it, and runs use it
-	sysLogPrintf(LOG_NOTE, "spawnedit: saved %d spawns to %s", g_ModNumSpawns, path);
+	sysLogPrintf(LOG_NOTE, "spawnedit: saved %d spawns and %d locked doors to %s", g_ModNumSpawns, g_ModNumLocks, path);
 	return true;
 }
 
@@ -1732,6 +2137,7 @@ static void modSpawnEditRevert(void)
 	}
 
 	modSpawnEditApply(g_ModSpawnDefaults, g_ModNumDefaults);
+	g_ModNumLocks = 0;
 	snprintf(g_ModSpawnConfigName, sizeof(g_ModSpawnConfigName), "Default");
 	g_ModSpawnDirty = false;
 	modSpawnConfigOff(g_ModSpawnEditStage);
@@ -1758,6 +2164,7 @@ static s32 modSpawnReadFile(s32 stagenum, const char *name, struct modspawn *out
 
 	*rejected = 0;
 	*err = "";
+	g_ModNumReadLocks = 0;
 	modSpawnEditConfigPath(path, sizeof(path), stagenum, name);
 	f = fsFileOpenRead(path);
 
@@ -1810,6 +2217,20 @@ static s32 modSpawnReadFile(s32 stagenum, const char *name, struct modspawn *out
 			fclose(f);
 			*err = "The config has no stage line";
 			return -1;
+		}
+
+		if (strncmp(line, "lockdoor", 8) == 0) {
+			// lockdoor x y z: the door whose prop is there is locked
+			if (sscanf(line + 8, "%f %f %f", &x, &y, &z) == 3 && g_ModNumReadLocks < MODSPAWN_LOCKS_MAX) {
+				g_ModReadLocks[g_ModNumReadLocks].x = x;
+				g_ModReadLocks[g_ModNumReadLocks].y = y;
+				g_ModReadLocks[g_ModNumReadLocks].z = z;
+				g_ModNumReadLocks++;
+			} else {
+				(*rejected)++;
+			}
+
+			continue;
 		}
 
 		fields = sscanf(line, "%23s %f %f %f %f %d", word, &x, &y, &z, &angle, &room);
@@ -1875,9 +2296,16 @@ static s32 modSpawnReadFile(s32 stagenum, const char *name, struct modspawn *out
 	return count;
 }
 
+/** The editor's locked doors become the ones the file just read held. */
+static void modSpawnEditTakeReadLocks(void)
+{
+	memcpy(g_ModLocks, g_ModReadLocks, g_ModNumReadLocks * sizeof(struct coord));
+	g_ModNumLocks = g_ModNumReadLocks;
+}
+
 static bool modSpawnEditHasBuiltinDefault(s32 stagenum)
 {
-	return stagenum == STAGE_ESCAPE || stagenum == STAGE_CHICAGO
+	return stagenum == 0x10 || stagenum == STAGE_ESCAPE || stagenum == STAGE_CHICAGO
 			|| stagenum == STAGE_G5BUILDING || stagenum == STAGE_PELAGIC
 			|| stagenum == STAGE_AIRBASE || stagenum == STAGE_VILLA
 			|| stagenum == STAGE_DEFENSE || stagenum == STAGE_INFILTRATION
@@ -1902,6 +2330,7 @@ static bool modSpawnEditLoadBuiltinDefault(s32 stagenum, bool updateDefaults)
 	}
 
 	modSpawnEditApply(g_ModSpawnLoadBuf, count);
+	modSpawnEditTakeReadLocks();
 	if (updateDefaults) {
 		memcpy(g_ModSpawnDefaults, g_ModSpawnLoadBuf, count * sizeof(struct modspawn));
 		g_ModNumDefaults = count;
@@ -1931,6 +2360,7 @@ static bool modSpawnEditLoadConfig(const char *name)
 	}
 
 	modSpawnEditApply(g_ModSpawnLoadBuf, count);
+	modSpawnEditTakeReadLocks();
 	snprintf(g_ModSpawnConfigName, sizeof(g_ModSpawnConfigName), "%s", name);
 	g_ModSpawnDirty = false;
 	modSpawnConfigUse(g_ModSpawnEditStage, name);
@@ -2044,7 +2474,7 @@ static s32 modSpawnEditMenuCount(void)
 {
 	switch (g_ModSpawnMenu) {
 	case MODSPAWN_MENU_MAIN: return ARRAYCOUNT(g_ModSpawnMenuItems);
-	case MODSPAWN_MENU_COMMANDS: return MODSPAWN_NUMKINDS;
+	case MODSPAWN_MENU_COMMANDS: return MODSPAWN_NUMKINDS + 2; // a Clear for each kind, then Place Guard and Place Hunter spawns in accessible area
 	default: return g_ModSpawnMenuNumFiles;
 	}
 }
@@ -2215,7 +2645,12 @@ static void modSpawnEditMenuTick(bool escape)
 	}
 
 	if (g_ModSpawnMenu == MODSPAWN_MENU_COMMANDS) {
-		modSpawnEditClearKind(g_ModSpawnMenuSel);
+		if (g_ModSpawnMenuSel >= MODSPAWN_NUMKINDS) {
+			modSpawnEditPlaceAccessible(g_ModSpawnMenuSel == MODSPAWN_NUMKINDS ? MODSPAWN_GUARD : MODSPAWN_HUNTER);
+		} else {
+			modSpawnEditClearKind(g_ModSpawnMenuSel);
+		}
+
 		return;
 	}
 
@@ -2287,7 +2722,10 @@ static Gfx *modSpawnEditMenuRender(Gfx *gdl, s32 left, s32 y)
 
 		for (i = 0; i < count; i++) {
 			const char *cursor = i == g_ModSpawnMenuSel ? ">" : " ";
-			if (g_ModSpawnMenu == MODSPAWN_MENU_COMMANDS) {
+			if (g_ModSpawnMenu == MODSPAWN_MENU_COMMANDS && i >= MODSPAWN_NUMKINDS) {
+				snprintf(text, sizeof(text), "%s Place %s spawns in accessible area", cursor,
+						i == MODSPAWN_NUMKINDS ? "Guard" : "Hunter");
+			} else if (g_ModSpawnMenu == MODSPAWN_MENU_COMMANDS) {
 				snprintf(text, sizeof(text), "%s Clear %s (%d)", cursor, g_ModSpawnNames[i], g_ModSpawnCounts[i]);
 			} else {
 				const char *label = g_ModSpawnMenu == MODSPAWN_MENU_MAIN ? g_ModSpawnMenuItems[i] : g_ModSpawnMenuFiles[i];
@@ -2684,6 +3122,29 @@ Gfx *modSpawnEditRender(Gfx *gdl)
 	gdl = modSpawnEditLine(gdl, left, y, text, 0xffffffff);
 	y += 7;
 
+	snprintf(text, sizeof(text), "Locked doors %d   (L locks or unlocks the door aimed at)", (int)g_ModNumLocks);
+	gdl = modSpawnEditLine(gdl, left, y, text, 0xff6060ff);
+	y += 7;
+
+	// each locked door within sight gets a label
+	for (i = 0; i < g_ModNumLocks; i++) {
+		struct coord at = g_ModLocks[i];
+		struct coord scr;
+		f32 dx = at.x - eye.x;
+		f32 dy = at.y - eye.y;
+		f32 dz = at.z - eye.z;
+
+		if (dx * dx + dy * dy + dz * dz > 2500.0f * 2500.0f) {
+			continue;
+		}
+
+		if (bg3dPosTo2dPos(&at, &scr)
+				&& scr.x > viGetViewLeft() + 20 && scr.x < viGetViewLeft() + viGetViewWidth() - 60
+				&& scr.y > viGetViewTop() + 10 && scr.y < viGetViewTop() + viGetViewHeight() - 10) {
+			gdl = modSpawnEditLine(gdl, (s32)scr.x / g_ScaleX - 12, (s32)scr.y, "LOCKED", 0xff2020ff);
+		}
+	}
+
 	snprintf(text, sizeof(text), "Placing: %s   (1-5; wheel turns)", g_ModSpawnNames[g_ModSpawnPlaceKind]);
 	gdl = modSpawnEditLine(gdl, left, y, text, g_ModSpawnColours[g_ModSpawnPlaceKind]);
 	y += 7;
@@ -2944,6 +3405,7 @@ bool modSpawnConfigPrepare(s32 stagenum)
 
 	g_ModCfgLoaded = false;
 	g_ModCfgHuntersReady = false;
+	g_ModNumRunLocks = 0;
 	memset(g_ModCfgCount, 0, sizeof(g_ModCfgCount));
 
 	if (!name || g_ModSpawnEditOn || g_PadsFile == NULL) {
@@ -2951,6 +3413,13 @@ bool modSpawnConfigPrepare(s32 stagenum)
 	}
 
 	count = modSpawnReadFile(stagenum, name, g_ModSpawnLoadBuf, &rejected, &err);
+
+	// Locked doors apply even to a config with no spawns in it
+	if (count >= 0 && g_ModNumReadLocks > 0) {
+		memcpy(g_ModRunLocks, g_ModReadLocks, g_ModNumReadLocks * sizeof(struct coord));
+		g_ModNumRunLocks = g_ModNumReadLocks;
+		sysLogPrintf(LOG_NOTE, "spawnconfig: \"%s\": %d locked doors", name, (int)g_ModNumRunLocks);
+	}
 
 	if (count <= 0) {
 		sysLogPrintf(LOG_WARNING, "spawnconfig: \"%s\" not used: %s", name, count < 0 ? err : "it has no spawns");
@@ -3842,6 +4311,67 @@ void modSpawnEditTestTick(void)
 		modSpawnEditRevert();
 		snprintf(detail, sizeof(detail), "default %d, now %d", g_ModNumDefaults, g_ModNumSpawns);
 		modSpawnEditTestCheck(g_ModNumSpawns == g_ModNumDefaults, "revert restores the default spawns", detail);
+
+		// Place spawns in accessible area (Guard, then Hunter): adds what it says, one undo puts it back
+		for (s32 pk = MODSPAWN_GUARD; pk <= MODSPAWN_HUNTER; pk++) {
+			s32 before = g_ModNumSpawns;
+			s32 added = modSpawnEditPlaceAccessible(pk);
+
+			snprintf(detail, sizeof(detail), "added %d, had %d, now %d", (int)added, (int)before, (int)g_ModNumSpawns);
+			modSpawnEditTestCheck(added >= 0 && g_ModNumSpawns == before + added, "place in accessible area adds what it says", detail);
+			modSpawnEditUndo();
+			snprintf(detail, sizeof(detail), "had %d, now %d", (int)before, (int)g_ModNumSpawns);
+			modSpawnEditTestCheck(added <= 0 || g_ModNumSpawns == before, "undo takes the placed spawns away", detail);
+		}
+
+		// locked doors: they save with the config, load back, and a door at a locked spot is locked
+		{
+			struct prop lockprop;
+			struct doorobj lockdoor;
+			struct coord a = {1000.0f, 20.0f, 2000.0f};
+			struct coord b = {-300.5f, 20.0f, 640.0f};
+
+			memset(&lockprop, 0, sizeof(lockprop));
+			memset(&lockdoor, 0, sizeof(lockdoor));
+			lockdoor.base.prop = &lockprop;
+			g_ModLocks[0] = a;
+			g_ModLocks[1] = b;
+			g_ModNumLocks = 2;
+			modSpawnEditTestCheck(modSpawnEditSaveConfig("selftest cfg"), "a config with locked doors saves", "could not write the file");
+			g_ModNumLocks = 0;
+			modSpawnEditTestCheck(modSpawnEditLoadConfig("selftest cfg"), "a config with locked doors loads", "load returned false");
+			snprintf(detail, sizeof(detail), "expected 2, got %d", (int)g_ModNumLocks);
+			modSpawnEditTestCheck(g_ModNumLocks == 2 && fabsf(g_ModLocks[1].x - b.x) < 0.2f && fabsf(g_ModLocks[1].z - b.z) < 0.2f,
+					"locked doors load back where they were", detail);
+
+			g_ModNumRunLocks = 0;
+			lockprop.pos = b;
+			modSpawnEditTestCheck(!modSpawnDoorLocked(&lockdoor), "no door is locked with no locks in force", "locked");
+			memcpy(g_ModRunLocks, g_ModLocks, g_ModNumLocks * sizeof(struct coord));
+			g_ModNumRunLocks = g_ModNumLocks;
+			modSpawnEditTestCheck(modSpawnDoorLocked(&lockdoor), "a door at a locked spot is locked", "not locked");
+			lockprop.pos.x += 500.0f;
+			modSpawnEditTestCheck(!modSpawnDoorLocked(&lockdoor), "a door elsewhere is not locked", "locked");
+
+			// a pair of doors: locking one leaf locks the other
+			{
+				struct prop otherprop;
+				struct doorobj other;
+
+				memset(&otherprop, 0, sizeof(otherprop));
+				memset(&other, 0, sizeof(other));
+				other.base.prop = &otherprop;
+				otherprop.pos = a;
+				other.sibling = &lockdoor;
+				lockdoor.sibling = &other;
+				modSpawnEditTestCheck(modSpawnDoorLocked(&lockdoor), "the other leaf of a locked pair is locked too", "not locked");
+				lockdoor.sibling = NULL;
+			}
+
+			g_ModNumRunLocks = 0;
+			modSpawnEditRevert();
+			modSpawnEditTestCheck(g_ModNumLocks == 0, "revert unlocks every door", "still locked");
+		}
 
 		modSpawnEditConfigPath(path, sizeof(path), g_ModSpawnEditStage, "selftest cfg");
 		remove(fsFullPath(path));

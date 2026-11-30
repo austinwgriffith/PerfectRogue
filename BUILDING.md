@@ -191,3 +191,16 @@ data/
   the layout above. Also check that the ROM version matches the build's `ROMID`.
 - **The build gets confused after you change options.** Delete the build folder and
   configure again.
+
+### Publishing a release
+
+Run the **Perfect Rogue release** workflow from a source-only checkout.
+Use the release archives produced by that workflow. They include built-in
+sounds, default spawn layouts, and the bundled glyphs in `mods/HD Text`.
+The packaging script excludes personal mods, custom bodies and heads, and
+optional texture packs. The workflow also stops
+if personal game content is tracked in the source checkout.
+
+Keep the local game and its mods outside the checkout you publish. Git ignore
+rules only cover new files. If Git already tracks local content, use a clean
+source checkout for the release.

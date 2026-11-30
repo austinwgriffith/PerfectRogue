@@ -16,6 +16,7 @@
 
 #include <PR/ultratypes.h>
 #include "hdtext.h"
+#include "fs.h"
 #include "platform.h"
 #include "config.h"
 #include "system.h"
@@ -37,7 +38,7 @@ static s32 g_Enabled = 1;
 static char g_PackName[128];
 
 static s32 g_Scanned;
-static char g_FontPath[256]; // the folder that holds the font folders, "" for none
+static char g_FontPath[512]; // the folder that holds the font folders, "" for none
 static s32 g_BottomUp;       // images are already in the game's row order
 
 struct glyphimage {
@@ -113,38 +114,33 @@ static void scan(void)
 	g_Scanned = 1;
 	g_FontPath[0] = '\0';
 
-	if (!isDir(HDTEXT_DIR)) {
-		return;
-	}
-
+	int found = 0;
 	if (g_PackName[0]) {
 		snprintf(packdir, sizeof(packdir), "%s/%s", HDTEXT_DIR, g_PackName);
-
-		if (!findFontRoot(packdir, root, sizeof(root))) {
+		found = findFontRoot(packdir, root, sizeof(root));
+		if (!found) {
 			sysLogPrintf(LOG_WARNING, "hdtext: no font folders under %s", packdir);
-			return;
 		}
 	} else {
 		DIR *d = opendir(HDTEXT_DIR);
 		struct dirent *e;
-		int found = 0;
 
-		if (!d) {
-			return;
-		}
+		if (d) {
+			while (!found && (e = readdir(d)) != NULL) {
+				if (e->d_name[0] == '.') {
+					continue;
+				}
 
-		while (!found && (e = readdir(d)) != NULL) {
-			if (e->d_name[0] == '.') {
-				continue;
+				snprintf(packdir, sizeof(packdir), "%s/%s", HDTEXT_DIR, e->d_name);
+				found = isDir(packdir) && findFontRoot(packdir, root, sizeof(root));
 			}
-
-			snprintf(packdir, sizeof(packdir), "%s/%s", HDTEXT_DIR, e->d_name);
-			found = isDir(packdir) && findFontRoot(packdir, root, sizeof(root));
+			closedir(d);
 		}
+	}
 
-		closedir(d);
-
-		if (!found) {
+	if (!found) {
+		const char *bundled = fsFullPath("$E/mods/HD Text");
+		if (!findFontRoot(bundled, root, sizeof(root))) {
 			return;
 		}
 	}

@@ -16,6 +16,7 @@
 #include "game/modelmgr.h"
 #include "game/lv.h"
 #include "game/modeldef.h"
+#include "game/modcustommodel.h" // MOD: custom models
 #include "game/mplayer/mplayer.h"
 #include "game/pad.h"
 #include "game/propobj.h"
@@ -166,6 +167,7 @@ bool bodyLoad(s32 bodynum)
 {
 	if (!g_HeadsAndBodies[bodynum].modeldef) {
 		g_HeadsAndBodies[bodynum].modeldef = modeldefLoadToNew(g_HeadsAndBodies[bodynum].filenum);
+		customModelOnBodyLoaded(bodynum, g_HeadsAndBodies[bodynum].modeldef); // MOD: custom models
 		return true;
 	}
 
@@ -193,6 +195,7 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 	if (bodymodeldef == NULL) {
 		if (g_HeadsAndBodies[bodynum].modeldef == NULL) {
 			g_HeadsAndBodies[bodynum].modeldef = modeldefLoadToNew(g_HeadsAndBodies[bodynum].filenum);
+			customModelOnBodyLoaded(bodynum, g_HeadsAndBodies[bodynum].modeldef); // MOD: custom models
 		}
 
 		bodymodeldef = g_HeadsAndBodies[bodynum].modeldef;
@@ -247,9 +250,15 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 						ownhead = ownhead || modGhostTrialRulesApply() || modRandomHasReinforcements();
 #endif
 
-						if (ownhead && !IS4MB()) {
+						bool customneck = customModelNeckBody(bodynum) != bodynum;
+						bool bankfit = modHeadsGetFit(headnum, NULL, NULL)
+								&& g_HeadsAndBodies[headnum].type != g_HeadsAndBodies[bodynum].type;
+
+						if ((ownhead || customneck || bankfit) && !IS4MB()) {
 							headmodeldef = modeldefLoadHead(headnum);
-							g_HeadsAndBodies[headnum].modeldef = headmodeldef;
+							if (!customneck && !bankfit) {
+								g_HeadsAndBodies[headnum].modeldef = headmodeldef;
+							}
 							g_FileInfo[g_HeadsAndBodies[headnum].filenum].loadedsize = 0;
 							bodyCalculateHeadOffset(headmodeldef, headnum, bodynum);
 						} else {
@@ -352,6 +361,11 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 		}
 	}
 
+	// MOD: skin tint (ModelTest) - the body's skin follows the head's
+	if (model && headmodeldef && node && !g_HeadsAndBodies[bodynum].unk00_01) {
+		customModelTintSkin(model, bodynum, headnum, bodymodeldef, headmodeldef);
+	}
+
 	return model;
 }
 
@@ -397,6 +411,15 @@ s32 bodyChooseHead(s32 bodynum)
 		return head;
 	}
 #endif
+
+	// MOD: custom models - a custom body made with its own head wears it
+	if (bodynum >= CUSTOMMODEL_FIRST && bodynum < CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX) {
+		head = customModelHead(bodynum - CUSTOMMODEL_FIRST);
+
+		if (head >= 0) {
+			return head;
+		}
+	}
 
 	if (modRandomIsOn() && modRandomBodyTakesFemaleHead(bodynum)) {
 		// Perfect Random: every female guard draws from the whole pool
@@ -618,13 +641,20 @@ void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
 		bodynum = packed->bodynum;
 	}
 
+	bodynum = customModelSpawnBody(bodynum); // MOD: custom models (--custommodel-force)
+
 	if (!g_HeadsAndBodies[bodynum].unk00_01) {
-		if (modRandomIsOn() && modHeadsUnpack(packed->headnum) != packed->headnum) {
+		if (customModelForcing()) {
+			headnum = customModelForcedHead(bodyChooseHead(bodynum));
+		} else if (modRandomIsOn() && modHeadsUnpack(packed->headnum) != packed->headnum) {
 			headnum = modHeadsUnpack(packed->headnum);
 		} else if (packed->headnum >= 0) {
 			headnum = packed->headnum;
 		} else if (headnum == -55555) {
 			headnum = bodyChooseHead(bodynum);
+		}
+		if (!customModelForcing()) {
+			headnum = modHeadsFilterNpc(bodynum, headnum, packed->chrnum);
 		}
 	}
 
@@ -878,8 +908,11 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 	struct modelnode *prev;
 	Gfx *gdl;
 	s32 offset;
+	s32 depthOffset = 0;
 	struct modelrodata_bbox *bbox;
 	s32 i;
+
+	bodynum = customModelNeckBody(bodynum);
 
 #if VERSION >= VERSION_JPN_FINAL
 	offset = 0;
@@ -1001,8 +1034,13 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 			offset -= 5;
 		}
 
+		// Face-bank fit uses the same head and hit box offset path.
+		if (g_HeadsAndBodies[headnum].type != g_HeadsAndBodies[bodynum].type) {
+			modHeadsGetFit(headnum, &offset, &depthOffset);
+		}
+
 		// Apply the offset
-		if (offset != 0) {
+		if (offset != 0 || depthOffset != 0) {
 			node = NULL;
 
 			do {
@@ -1013,8 +1051,11 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 				if (node && node != prev && node->type == MODELNODETYPE_DL) {
 					struct modelrodata_dl *rodata = &node->rodata->dl;
 
-					for (i = 0; i < rodata->numvertices; i++) {
-						rodata->vertices[i].y += offset;
+					if (customModelMakeHeadVerticesWritable(headnum, rodata)) {
+						for (i = 0; i < rodata->numvertices; i++) {
+							rodata->vertices[i].y += offset;
+							rodata->vertices[i].z += depthOffset;
+						}
 					}
 				}
 			} while (node);
@@ -1024,6 +1065,8 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 			if (bbox != NULL) {
 				bbox->ymin += offset;
 				bbox->ymax += offset;
+				bbox->zmin += depthOffset;
+				bbox->zmax += depthOffset;
 			}
 		}
 	}

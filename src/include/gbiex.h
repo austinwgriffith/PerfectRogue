@@ -211,6 +211,11 @@
 #define G_NO_CLIPPING_EXT        0x00000100
 #define G_MODULATE_EXT           0x00000200 // this should really go into OTHERMODE_H, but for some reason I can't get it to work
 
+// The knife meshes use different local axes for their blade tips.
+#define G_KNIFE_TIP_HELD_EXT     0x00000400
+#define G_KNIFE_TIP_WORLD_EXT    0x00000800
+#define G_SINGLE_TEXTURE_EXT     0x00001000 // Use the first tile for both combiner samples
+
 /* Extra texture filtering mode */
 
 #define G_TF_BLUR_EXT (1 << G_MDSFT_TEXTFILT)

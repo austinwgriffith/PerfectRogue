@@ -7,7 +7,7 @@
 
 extern struct noisesettings invnoisesettings_silent;
 extern struct invaimsettings invaimsettings_default;
-extern struct weapon *g_Weapons[WEAPON_TARGETLOCATOR + 1];
+extern struct weapon *g_Weapons[WEAPON_PSYCHOSIS_KNIFE + 1];
 
 void invReset(void);
 void invInit(s32 numdoubles);

@@ -3,6 +3,7 @@
 #include "game/modrandom.h"
 #include "game/modrules.h"
 #include "game/modoptions.h"
+#include "game/modcustommodel.h"
 #include "lib/sched.h"
 #include "constants.h"
 #include "prcompat.h"
@@ -67,6 +68,10 @@
  */
 s32 modChrOnscreenCap(void)
 {
+	if (g_ModRandomObjectiveTestCrowded) {
+		return 0;
+	}
+
 	if (modSpawnEditIsOn()) {
 		return g_NumChrSlots;
 	}
@@ -3151,7 +3156,11 @@ s32 chrTick(struct prop *prop)
 	}
 
 #if VERSION >= VERSION_NTSC_1_0
-	if (!g_Vars.normmplayerisrunning && needsupdate) {
+	// Reserve one slot for a live objective after the normal room and camera checks.
+	// chrTestHit also needs the on-screen flag set by this update.
+	if (!g_Vars.normmplayerisrunning && needsupdate
+			&& !(modRandomIsActiveTargetChr(chr) && !chrIsDead(chr)
+				&& chr->actiontype != ACT_DRUGGEDKO)) {
 #ifdef PD_PHYSICS
 		if (ragdollIsChrRagdolled(chr)) {
 			// MOD: ragdoll physics - ragdoll corpses have their own limits
@@ -3178,6 +3187,27 @@ s32 chrTick(struct prop *prop)
 		if (var8009cdb0 + var8009cdac > modChrOnscreenCap()) {
 #endif
 			needsupdate = false;
+		}
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	// Perfect Random: say what the on-screen decision was for the active objective target when the player is near
+	if (modRandomIsActiveTargetChr(chr) && g_Vars.bond && g_Vars.bond->prop) {
+		static s32 tickprobes = 0;
+		static s32 lasttick60 = -100000;
+		const f32 dx = prop->pos.x - g_Vars.bond->prop->pos.x;
+		const f32 dz = prop->pos.z - g_Vars.bond->prop->pos.z;
+		if (g_Vars.lvframe60 < lasttick60) tickprobes = 0; // a new stage run restarted the frame counter
+		if (tickprobes < 60 && (g_Vars.lvframe60 < lasttick60 || g_Vars.lvframe60 - lasttick60 >= TICKS(90)) && dx * dx + dz * dz < 900.0f * 900.0f) {
+			RoomNum r0 = prop->rooms[0];
+			const bool raw = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			tickprobes++;
+			lasttick60 = g_Vars.lvframe60;
+			sysLogPrintf(0, "randomizer: target tick: needsupdate %d (raw test %d) action %d room %d onscreen %d, on-screen chrs %d+%d cap %d, chrflags %08x hidden %08x, fade %d, dist %.0f",
+					needsupdate, raw, chr->actiontype, r0, r0 >= 0 ? (g_Rooms[r0].flags & ROOMFLAG_ONSCREEN) != 0 : -1,
+					var8009cdb0, var8009cdac, modChrOnscreenCap(), chr->chrflags, (u32)chr->hidden, (s32)chr->fadealpha,
+					sqrtf(dx * dx + dz * dz));
 		}
 	}
 #endif
@@ -3974,6 +4004,26 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	shademode = envGetObjShadeMode(prop, shadecolourfracs);
 
+#ifndef PLATFORM_N64
+	// Perfect Random: say once in a while what the draw code decided for the active objective target
+	if (modRandomIsActiveTargetChr(chr)) {
+		static s32 probes = 0;
+		static s32 lastprobe60 = -100000;
+		static s32 probeframe60 = -1;
+		if (probeframe60 != g_Vars.lvframe60 && g_Vars.lvframe60 < lastprobe60) {
+			probes = 0; // a new stage run restarted the frame counter
+		}
+		probeframe60 = g_Vars.lvframe60;
+		if (probes < 30 && (g_Vars.lvframe60 < lastprobe60 || g_Vars.lvframe60 - lastprobe60 >= TICKS(120))) {
+			probes++;
+			lastprobe60 = g_Vars.lvframe60;
+			sysLogPrintf(0, "randomizer: target draw: chr %d alpha %d xlupass %d shademode %d body %d scale %.2f at %.0f %.0f %.0f",
+					chr->chrnum, alpha, xlupass, shademode, chr->bodynum, modelGetEffectiveScale(model),
+					prop->pos.x, prop->pos.y, prop->pos.z);
+		}
+	}
+#endif
+
 	if (chr->unk32c_18) {
 		propCalculateShadeColour(chr->prop, chr->nextcol, chr->floorcol);
 		chr->unk32c_18 = false;
@@ -4149,7 +4199,15 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 #endif
 		{
 		// Render the chr's model
+#ifndef PLATFORM_N64
+		Gfx *modelstart = renderdata.gdl;
+#endif
 		modelRender(&renderdata, model);
+#ifndef PLATFORM_N64
+		if (g_ModRandomObjectiveTest && alpha == 0xff && renderdata.gdl > modelstart) {
+			modRandomObjectiveTestRendered(chr);
+		}
+#endif
 
 		// Render attached props (eg. held guns and attached mines/knives/bolts)
 		child = prop->child;
@@ -4663,6 +4721,14 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 	struct modelrodata_dl *rodata;
 	struct modelrwdata_dl *rwdata;
 	s32 spac = 0;
+	struct modelnode *searchnode = node;
+
+	// Custom mesh display lists follow their hit box as siblings.
+	if (node && (node->type & 0xff) == MODELNODETYPE_BBOX && node->next
+			&& (node->next->type & 0xff) == MODELNODETYPE_DL
+			&& node->next->rodata->dl.opagdl == SEGADDR(SPSEGMENT_MODEL_COL1 << 24)) {
+		searchnode = node->next;
+	}
 
 	modelNodeGetModelRelativePosition(model, modelNodeFindMtxNode(node), &relpos);
 
@@ -4671,7 +4737,7 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 	spc8.f[2] = arg3->f[2] - relpos.f[2];
 
 	// This first pass over the node tree is deciding which modelnode to use.
-	curnode = node;
+	curnode = searchnode;
 
 	while (curnode) {
 		nodetype = curnode->type & 0xff;
@@ -4772,12 +4838,12 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 			break;
 		}
 
-		if (curnode->child && (curnode == node
+		if (curnode->child && (curnode == searchnode
 					|| (nodetype != MODELNODETYPE_BBOX && nodetype != MODELNODETYPE_11))) {
 			curnode = curnode->child;
 		} else {
 			while (curnode) {
-				if (curnode == node) {
+				if (curnode == searchnode) {
 					curnode = NULL;
 					break;
 				}
@@ -4873,7 +4939,8 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 							// MOD (2026-11-16): a model whose part has no vertex copy of its own (a
 							// bank head's, a mod model's) can carry a junk pointer here; bruising
 							// it read from address ~0 and crashed. No bruise on such a part.
-							if (rwdata->vertices == NULL || (uintptr_t)rwdata->vertices < 0x10000 || (intptr_t)rwdata->vertices < 0) {
+							if ((rwdata->vertices == NULL || (uintptr_t)rwdata->vertices < 0x10000 || (intptr_t)rwdata->vertices < 0)
+									&& rodata->opagdl != SEGADDR(SPSEGMENT_MODEL_COL1 << 24)) {
 								posnode = NULL;
 							}
 #endif
@@ -4902,7 +4969,7 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 												}
 
 												if ((uintptr_t)rwdata->colours != ALIGN8((uintptr_t)rodata->vertices + rodata->numvertices * sizeof(Vtx))) {
-													s32 offset = rwdata->vertices[word / sizeof(Vtx) + i].colour >> 2;
+													s32 offset = vertices[i].colour >> 2;
 													Col *colours = (Col *) ((uintptr_t)rwdata->colours + spac);
 
 													colours[offset].a = alpha;

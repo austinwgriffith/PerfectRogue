@@ -89,6 +89,7 @@ s32 modCareerSpawnPercent(void);     // % of the Spawn Interval (lower = faster)
 f32 modCareerAccuracyScale(void);    // enemy accuracy
 s32 modCareerShieldChance(void);       // % of guards with a shield
 s32 modCareerGrenadierChance(void);   // % of guards that throw grenades
+bool modCareerChrIsGrenadier(struct chrdata *chr); // this guard was given grenades by the Gauntlet
 s32 modCareerAkimboChance(void);       // % of guards that dual wield
 s32 modCareerRespawnChance(void);      // % chance a dead guard returns
 f32 modCareerPlayerDamageScale(void);// damage enemies do to the player
@@ -116,6 +117,7 @@ enum {
 	MODCAREER_PERM_CIVS,       // Free Arm the Civs (every mission)
 	MODCAREER_PERM_CIVSHIELD,  // 50% more shield on a civilian kill
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
+	MODCAREER_PERM_PSYCHOSIS_KNIVES,
 	MODCAREER_PERM_COUNT
 };
 bool modCareerPermPending(void);       // a permanent pick is owed before the mission is played

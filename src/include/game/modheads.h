@@ -9,7 +9,7 @@
  * head model wearing textures of its own.
  *
  * The bank is data, not code. tools/perfect-random-heads/ builds it into
- * perfect-random-heads/ beside the executable:
+ * mods/CustomModels/perfect-random-heads/ beside the executable:
  *
  *   heads.txt                one head a line: "<base head number> <name>"
  *   textures/NN_TTTT.bin     head NN's own copy of the base model's texture
@@ -30,17 +30,35 @@
 #define MODHEADS_FIRST       512
 #define MODHEADS_MAX         64
 #define MODHEADS_SRCMOD_BASE 0xc0 // tex->srcmod is 8 bits; mods use 1 + their dir index
-#define MODHEADS_DIR         "$E/perfect-random-heads"
+#define MODHEADS_DIR         "$E/mods/CustomModels/perfect-random-heads"
 #define MODHEADS_PACKED_BASE (-100) // a head in a packed setup record: -100 - slot
 
+// One character per head ID. An empty string uses the default pool.
+#define MODHEADS_CHOICE_SIZE (MODHEADS_FIRST + MODHEADS_MAX + 1)
+extern char g_ModHeadChoices[2][MODHEADS_CHOICE_SIZE];
+s32 modHeadsChoiceCount(bool female);
+s32 modHeadsChoiceAt(bool female, s32 index);
+bool modHeadsChoiceEnabled(bool female, s32 head);
+bool modHeadsSetChoice(bool female, s32 head, bool enabled);
+s32 modHeadsConfiguredCount(bool female);
+s32 modHeadsChooseConfigured(bool female, u32 roll);
 void modHeadsLoad(void);
 void modHeadsReload(void);
 s32 modHeadsCount(void);
+bool modHeadsSlotActive(s32 slot);
+s32 modHeadsSlotAt(s32 index);
+s32 modHeadsIndexOf(s32 slot);
 s32 modHeadsHeadnum(s32 slot);
 s32 modHeadsSlotOf(s32 headnum);
 bool modHeadsIsCustom(s32 headnum);
+bool modHeadsSkinTone(s32 headnum, f32 tone[3]);
+bool modHeadsGetFit(s32 headnum, s32 *vertical, s32 *depth);
 const char *modHeadsLabel(s32 slot);
 void modHeadsEnsureRows(void);
+extern s32 g_ModHeadsOnly;
+s32 modHeadsPoolCount(void);
+s32 modHeadsPoolAt(s32 index);
+s32 modHeadsFilterNpc(s32 body, s32 head, u32 key);
 void modHeadsLogLoad(s32 headnum); // one log line a bank head: its textures found or missed
 
 s32 modHeadsPack(s32 headnum);

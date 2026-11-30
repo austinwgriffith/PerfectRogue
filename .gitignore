@@ -28,3 +28,15 @@ CppProperties.json
 cmake-build-debug
 /build_*/
 build.log
+
+# Personal game content. Keep it out of source uploads and release packages.
+mods/
+modsaves/
+CustomModels/
+perfect-random-heads/
+perfect-random-male-heads/
+texture-packs/
+heads.txt
+models.txt
+*.obj
+*.mtl

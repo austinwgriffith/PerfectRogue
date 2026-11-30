@@ -5449,7 +5449,7 @@ bool aiSetDoorOpen(void)
 	u8 *cmd = g_Vars.ailist + g_Vars.aioffset;
 	struct defaultobj *obj = objFindByTagId(cmd[2]);
 
-	if (obj && obj->prop) {
+	if (obj && obj->prop && !modSpawnDoorLocked((struct doorobj *) obj)) {
 		struct doorobj *door = (struct doorobj *) obj;
 		door->frac = door->maxfrac;
 		door->fracspeed = 0;

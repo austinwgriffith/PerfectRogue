@@ -934,7 +934,8 @@ static void import_texture(int i, int tile, bool importReplacement) {
     const uint32_t tex_flags = loaded_texture.tex_flags;
     const uint8_t palette_index = rdp.texture_tile[tile].palette;
 
-    if ((rdp.tex_lod && tile >= rdp.first_tile_index + rdp.tex_detail) || !loaded_texture.addr) {
+    if ((rdp.tex_lod && !(rsp.extra_geometry_mode & G_SINGLE_TEXTURE_EXT)
+            && tile >= rdp.first_tile_index + rdp.tex_detail) || !loaded_texture.addr) {
         // set up miplevel 0; also acts as a catch-all for when .addr is NULL because my texture loader sucks
         loaded_texture.addr = rdp.texture_to_load.addr;
         loaded_texture.line_size_bytes = rdp.texture_tile[tile].line_size_bytes;
@@ -1257,6 +1258,20 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
             d->color.b = vcn->b;
         }
 
+        // Colour only the end of the stock blade, feathering into its steel.
+        float knife_tip = 0.0f;
+        if (rsp.extra_geometry_mode & G_KNIFE_TIP_HELD_EXT) {
+            knife_tip = clampf((v->v[0] - 231.0f) / 65.0f, 0.0f, 1.0f);
+        } else if (rsp.extra_geometry_mode & G_KNIFE_TIP_WORLD_EXT) {
+            knife_tip = clampf((-v->v[2] - 143.0f) / 50.0f, 0.0f, 1.0f);
+        }
+
+        if (knife_tip > 0.0f) {
+            d->color.r += (255 - d->color.r) * knife_tip;
+            d->color.g += (215 - d->color.g) * knife_tip;
+            d->color.b += (24 - d->color.b) * knife_tip;
+        }
+
         d->u = U;
         d->v = V;
 
@@ -1317,6 +1332,7 @@ static void gfx_sp_modify_vertex(uint16_t vtx_idx, uint8_t where, uint32_t val) 
 }
 
 static inline int gfx_lod_tile_offset(const int i) {
+    if (rsp.extra_geometry_mode & G_SINGLE_TEXTURE_EXT) return 0;
     if (gfx_detail_textures_enabled)
         return ((rdp.tex_lod && !rdp.tex_detail) ? 0 : i);
     return (rdp.tex_lod ? rdp.tex_detail : i);
@@ -1790,8 +1806,12 @@ static inline void gfx_update_aspect_mode(void) {
 }
 
 static void gfx_sp_extra_geometry_mode(uint32_t clear, uint32_t set) {
+    const uint32_t old_mode = rsp.extra_geometry_mode;
     rsp.extra_geometry_mode &= ~clear;
     rsp.extra_geometry_mode |= set;
+    if ((old_mode ^ rsp.extra_geometry_mode) & G_SINGLE_TEXTURE_EXT) {
+        rdp.textures_changed[0] = rdp.textures_changed[1] = true;
+    }
     rsp.aspect_mode = (rsp.extra_geometry_mode & G_ASPECT_MODE_EXT);
     gfx_update_aspect_mode();
 }

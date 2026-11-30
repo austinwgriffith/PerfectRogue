@@ -19,6 +19,7 @@
 #include "system.h"
 #include "game/modcareer.h"
 #include "game/modoptions.h"
+#include "game/modheads.h"
 #include "game/modrandom.h"
 #include "game/modrun.h"
 #include "game/modspawnedit.h"
@@ -211,6 +212,13 @@ int main(int argc, const char **argv)
 	if (sysArgCheck("--random-mission")) {
 		modRandomArmMission();
 	}
+	const char *objectiveTestConfig = sysArgGetString("--selftest-objective");
+	if (objectiveTestConfig) {
+		g_ModRandomObjectiveTest = true;
+		g_ModRandomObjectiveTestCrowded = sysArgCheck("--selftest-objective-crowded");
+		modRandomArmMission();
+		modSpawnConfigUse(g_StageNum, objectiveTestConfig);
+	}
 	if (auditspawnfacing && sysArgGetString("--audit-spawn-config")) {
 		modSpawnConfigUse(g_StageNum, sysArgGetString("--audit-spawn-config"));
 	}
@@ -317,6 +325,10 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomReinforcementModel", &g_RandomGuardModels[1], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomPunishmentModel", &g_RandomGuardModels[2], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomReturningGuardModel", &g_RandomGuardModels[3], 0, modRandomModelMax() - 1);
+	configRegisterString("Mod.RandomGuardModels", g_RandomGuardPools[0], sizeof(g_RandomGuardPools[0]));
+	configRegisterString("Mod.RandomReinforcementModels", g_RandomGuardPools[1], sizeof(g_RandomGuardPools[1]));
+	configRegisterString("Mod.RandomPunishmentModels", g_RandomGuardPools[2], sizeof(g_RandomGuardPools[2]));
+	configRegisterString("Mod.RandomReturningGuardModels", g_RandomGuardPools[3], sizeof(g_RandomGuardPools[3]));
 	configRegisterInt("Mod.RandomAllyModel", &g_RandomAllyModel, 0, modRandomModelMax());
 	configRegisterInt("Mod.RandomCivilianModel", &g_RandomExtraModels[0], 0, modRandomModelMax());
 	configRegisterInt("Mod.RandomKillTargetModel", &g_RandomExtraModels[1], 0, modRandomModelMax());
@@ -339,6 +351,8 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);
+	configRegisterString("Mod.MaleHeads", g_ModHeadChoices[0], sizeof(g_ModHeadChoices[0]));
+	configRegisterString("Mod.FemaleHeads", g_ModHeadChoices[1], sizeof(g_ModHeadChoices[1]));
 	configRegisterString("Mod.GauntletOff", g_ModCareerOff, sizeof(g_ModCareerOff));
 	configRegisterInt("Mod.GauntletStepGuards", &g_ModCareerStepGuards, 0, 4);
 	configRegisterInt("Mod.GauntletStepSpawn", &g_ModCareerStepSpawn, 0, 30);
@@ -359,6 +373,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomDebugCloak", &g_ModRandomDebugCloak, 0, 1);
 	configRegisterInt("Mod.RandomDebugShotguns", &g_ModRandomDebugShotguns, 0, 1);
 	configRegisterInt("Mod.RandomDebugMaxGrenades", &g_ModRandomDebugMaxGrenades, 0, 1);
+	configRegisterInt("Mod.ModdedFacesOnly", &g_ModHeadsOnly, 0, 1);
 	for (s32 j = 0; j < MAX_PLAYERS; ++j) {
 		const s32 i = j + 1;
 		configRegisterFloat(strFmt("Game.Player%d.FovY", i), &g_PlayerExtCfg[j].fovy, 5.f, 175.f);

@@ -82,7 +82,7 @@ extern s32 g_NetMode; // always NETMODE_NONE (prstubs.c)
 
 // One past the last real weapon number (Dabs adds GoldenEye's after it)
 #ifndef NUM_WEAPONS
-#define NUM_WEAPONS (WEAPON_TARGETLOCATOR + 1)
+#define NUM_WEAPONS (WEAPON_PSYCHOSIS_KNIFE + 1)
 #endif
 
 #ifndef WEAPON_IS_GE

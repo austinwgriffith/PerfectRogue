@@ -701,7 +701,7 @@ void amAssignWeaponSlots(void)
 
 		if (((weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_DISGUISE41)
 				|| weaponnum == WEAPON_TESTER || weaponnum == WEAPON_PRESIDENTSCANNER
-				|| weaponnum == WEAPON_COMMSRIDER
+				|| weaponnum == WEAPON_COMMSRIDER || weaponnum == WEAPON_PSYCHOSIS_KNIFE
 				|| weaponnum == WEAPON_SUICIDEPILL
 				|| weaponnum == WEAPON_BACKUPDISK
 				|| weaponnum == WEAPON_SUITCASE) && !amHiddenInGauntlet(weaponnum)) {
@@ -734,7 +734,7 @@ void amAssignWeaponSlots(void)
 
 			if (((weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_DISGUISE41)
 					|| weaponnum == WEAPON_TESTER || weaponnum == WEAPON_PRESIDENTSCANNER
-					|| weaponnum == WEAPON_COMMSRIDER
+					|| weaponnum == WEAPON_COMMSRIDER || weaponnum == WEAPON_PSYCHOSIS_KNIFE
 					|| weaponnum == WEAPON_SUICIDEPILL
 					|| weaponnum == WEAPON_SUITCASE) && !amHiddenInGauntlet(weaponnum)) {
 				s32 useindex = -1;

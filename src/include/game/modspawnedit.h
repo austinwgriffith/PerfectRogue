@@ -43,6 +43,9 @@ bool modSpawnEditEatsEscape(void);
 bool modSpawnEditMenuOpen(void);
 bool modSpawnEditChrTint(struct chrdata *chr, s32 *colour);
 
+// Locked doors (the Spawn Customizer's L key): a locked door cannot be opened by the player, a guard or a script
+bool modSpawnDoorLocked(struct doorobj *door);
+
 // Configs in a run (modspawnedit.c, "Configs in a run")
 void modSpawnConfigUse(s32 stagenum, const char *name);
 void modSpawnConfigOff(s32 stagenum);
@@ -66,6 +69,7 @@ struct waypoint *modSpawnConfigHunters(s32 *count);
 #define modSpawnEditChrTint(chr, colour) 0
 #define modSpawnConfigHunters(count) ((struct waypoint *)0)
 #define modSpawnConfigCount(kind) 0
+#define modSpawnDoorLocked(door) 0
 #endif
 
 #endif

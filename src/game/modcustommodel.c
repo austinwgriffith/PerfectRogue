@@ -1,0 +1,2851 @@
+/**
+ * MOD: custom character models. See src/include/game/modcustommodel.h and
+ * claude/custom-models-plan.md.
+ *
+ * A custom body is a template body (its skeleton, hit boxes, head spot,
+ * animations) whose display lists are switched off and replaced by one new
+ * DL node per joint, built from an OBJ mesh. The new display lists follow
+ * the same addressing as ROM models (segment 3 matrices, 4 vertices,
+ * 5 the node's base, 6 the colours after the vertices), so the bullet hit
+ * test, ragdoll meshes and gore read them like any other body.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ultra64.h>
+#include "constants.h"
+#include "bss.h"
+#include "data.h"
+#include "types.h"
+#include "gbiex.h"
+#include "lib/memp.h"
+#include "lib/model.h"
+
+static void cmHitTest(struct chrdata *chr, s32 shot);
+static s32 g_CmHitTestShot = -1;
+#include "lib/vars.h"
+#include "game/chraction.h"
+#include "game/atan2f.h"
+#include "game/modeldef.h"
+#include "lib/dma.h"
+#include "game/modcustommodel.h"
+#include "game/propobj.h"
+#include "lib/model.h"
+#include "game/modheads.h"
+#include "fs.h"
+#include "system.h"
+
+// stb_image, built into the port (port/src/hdtext.c)
+extern unsigned char *stbi_load_from_memory(const unsigned char *buffer, int len, int *x, int *y, int *comp, int req_comp);
+extern void stbi_image_free(void *retval_from_stbi_load);
+
+#define CM_MAXBODIES   CUSTOMMODEL_MAX
+#define CM_MAXJOINTS   64
+#define CM_MAXMATS     64
+#define CM_BATCH       16
+#define CM_PATHLEN     256
+#define CM_TRI         8   // per triangle: v0 v1 v2 material joint vt0 vt1 vt2
+#define CM_TEXMAX      65536 // texels a texture may have (256x256; larger than
+                            // 2048 loads as a tile, which the PC renderer takes whole)
+
+struct cmjoint {
+	struct modelnode *node;
+	s32 mtx;          // matrix index (mtxindexes[0] / chrinfo mtxindex)
+	s32 part;         // animation part
+	s32 parentmtx;
+	f32 abs[3];       // rest position relative to the root
+};
+
+struct cmpiece {
+	s32 mtx;
+	Gfx *gdl;         // also the node's segment 5 base
+	Vtx *vtx;         // colours follow, 8-aligned
+	s32 numvtx;
+	s32 numtris;
+};
+
+struct cmmesh {
+	s32 bodynum;
+	s32 slot;                      // own slot ("model"/"head" line), or -1 ("body" line)
+	bool ishead;                   // a "head" line
+	s32 headslot;                  // "head=<slot>" on a model line: its own head, or -1
+	s32 neckbody;                  // "neck=<body>" on a model line: donor for head fitting
+	char name[48];
+	char file[CM_PATHLEN];
+	bool tried;
+	bool ok;
+	s32 numpieces;
+	struct cmpiece pieces[CM_MAXJOINTS];
+	s32 numoverrides;              // "joint <N> x y z" lines: moved joints
+	s32 overridemtx[CM_MAXJOINTS];
+	f32 overrideabs[CM_MAXJOINTS][3];
+};
+
+static struct cmmesh g_CmMeshes[CM_MAXBODIES];
+static struct cmmesh g_CmBankMeshes[MODHEADS_MAX];
+static s32 g_CmNumMeshes = 0;
+static bool g_CmConfigRead = false;
+static bool g_CmConfigFromMod = false;
+static bool g_CmDumped[256];
+
+// White 4x4 texture, so the game's character combiner modes (room light,
+// fog) treat the vertex colours as the surface colour
+static u16 g_CmWhiteTex[16] __attribute__((aligned(16))) = {
+	0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+	0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+};
+
+/* ---------------------------------------------------------------- config */
+
+// strtok_r isn't in MinGW's C library; same behaviour
+static char *cmTok(char *str, const char *delims, char **save)
+{
+	char *end;
+
+	if (str == NULL) {
+		str = *save;
+	}
+
+	if (str == NULL) {
+		return NULL;
+	}
+
+	str += strspn(str, delims);
+
+	if (*str == '\0') {
+		*save = NULL;
+		return NULL;
+	}
+
+	end = str + strcspn(str, delims);
+
+	if (*end == '\0') {
+		*save = NULL;
+	} else {
+		*end = '\0';
+		*save = end + 1;
+	}
+
+	return str;
+}
+
+static void cmReadConfig(void)
+{
+	u32 size = 0;
+	char *buf;
+	char *line;
+	char *save = NULL;
+
+	if (g_CmConfigRead) {
+		return;
+	}
+
+	g_CmConfigRead = true;
+
+	if (fsFileSize("models/models.txt") <= 0) {
+		return;
+	}
+
+	{
+		char basepath[FS_MAXPATH];
+		snprintf(basepath, sizeof(basepath), "%s", fsFullPath("$B/models/models.txt"));
+		g_CmConfigFromMod = strcmp(basepath, fsFullPath("models/models.txt")) != 0;
+	}
+
+	buf = fsFileLoad("models/models.txt", &size);
+
+	if (!buf) {
+		return;
+	}
+
+	{
+		char *text = malloc(size + 1);
+		memcpy(text, buf, size);
+		text[size] = '\0';
+		sysMemFree(buf);
+		buf = text;
+	}
+
+	for (line = cmTok(buf, "\r\n", &save); line; line = cmTok(NULL, "\r\n", &save)) {
+		char kw[32];
+		char num[32];
+		char file[CM_PATHLEN];
+
+		while (*line == ' ' || *line == '\t') {
+			line++;
+		}
+
+		if (*line == '#' || *line == '\0') {
+			continue;
+		}
+
+		if ((strncmp(line, "model", 5) == 0 && (line[5] == ' ' || line[5] == '\t'))
+				|| (strncmp(line, "head", 4) == 0 && (line[4] == ' ' || line[4] == '\t'))) {
+			// model <slot> <template body> <obj> <name...>
+			// head  <slot> <template head> <obj> <name...>
+			char slotstr[32], tplstr[32];
+			s32 used = 0;
+
+			if (sscanf(line, "%31s %31s %31s %255s %n", kw, slotstr, tplstr, file, &used) >= 4 && used > 0) {
+				s32 slot = strtol(slotstr, NULL, 0);
+				s32 tpl = strtol(tplstr, NULL, 0);
+				const char *name = line + used;
+				s32 k;
+				bool dup = false;
+				s32 headslot = -1;
+				s32 neckbody = -1;
+				s32 scalepercent = 0;
+
+				// model <slot> <template> <obj> head=<head slot> <name...>:
+				// the body wears that custom head
+				if (strncmp(name, "head=", 5) == 0) {
+					char *end;
+					headslot = strtol(name + 5, &end, 0);
+					name = end;
+
+					while (*name == ' ' || *name == '\t') {
+						name++;
+					}
+				}
+
+				if (kw[0] == 'm' && strncmp(name, "neck=", 5) == 0) {
+					char *end;
+					long donor = strtol(name + 5, &end, 0);
+
+					if (end != name + 5 && (*end == ' ' || *end == '\t')
+							&& donor >= 0 && donor < CUSTOMMODEL_FIRST
+								&& g_HeadsAndBodies[donor].filenum) {
+						neckbody = donor;
+						name = end + strspn(end, " \t");
+					}
+				}
+
+				if (kw[0] == 'm' && strncmp(name, "scale=", 6) == 0) {
+					char *end;
+					long percent = strtol(name + 6, &end, 10);
+					if (end != name + 6 && (*end == ' ' || *end == '\t')
+							&& percent >= 50 && percent <= 150) {
+						scalepercent = percent;
+						name = end + strspn(end, " \t");
+					}
+				}
+
+				for (k = 0; k < g_CmNumMeshes; k++) {
+					if (g_CmMeshes[k].slot == slot) {
+						dup = true;
+					}
+				}
+
+				if (slot >= 0 && slot < (kw[0] == 'h' ? CUSTOMMODEL_HEAD_MAX : CUSTOMMODEL_MAX)
+						&& !dup && tpl >= 0 && tpl < CUSTOMMODEL_FIRST
+						&& g_HeadsAndBodies[tpl].filenum != 0 && g_CmNumMeshes < CM_MAXBODIES) {
+					struct cmmesh *mesh = &g_CmMeshes[g_CmNumMeshes++];
+					struct headorbody *row = &g_HeadsAndBodies[CUSTOMMODEL_FIRST + slot];
+
+					memset(mesh, 0, sizeof(*mesh));
+					mesh->bodynum = CUSTOMMODEL_FIRST + slot;
+					mesh->slot = slot;
+					mesh->ishead = (kw[0] == 'h');
+					mesh->headslot = mesh->ishead ? -1 : headslot;
+					mesh->neckbody = neckbody;
+					if (strncmp(name, "(MOD) ", 6) == 0) {
+						name += 6;
+					}
+					snprintf(mesh->name, sizeof(mesh->name), "(MOD) %s", *name ? name : file);
+					snprintf(mesh->file, sizeof(mesh->file), "models/%s", file);
+
+					// The template's row: its file, gender, scale and flags
+					*row = g_HeadsAndBodies[tpl];
+					row->modeldef = NULL;
+					if (scalepercent) {
+						row->scale *= scalepercent / 100.0f;
+						row->height = (row->height * scalepercent + 50) / 100;
+						row->canvaryheight = false;
+						sysLogPrintf(LOG_NOTE, "customModel: slot %d scale %d%%, height %d",
+								slot, scalepercent, row->height);
+					}
+
+					sysLogPrintf(LOG_NOTE, "customModel: model slot %d (body %d) \"%s\" from body 0x%02x -> %s",
+							slot, mesh->bodynum, mesh->name, tpl, mesh->file);
+				} else {
+					sysLogPrintf(LOG_WARNING, "customModel: bad model line in models.txt: %s", line);
+				}
+			}
+		} else if (sscanf(line, "%31s %31s %255s", kw, num, file) == 3 && strcmp(kw, "body") == 0) {
+			s32 bodynum = strtol(num, NULL, 0);
+
+			if (bodynum >= 0 && bodynum < ARRAYCOUNT(g_HeadsAndBodies) - 1 && g_CmNumMeshes < CM_MAXBODIES) {
+				struct cmmesh *mesh = &g_CmMeshes[g_CmNumMeshes++];
+				memset(mesh, 0, sizeof(*mesh));
+				mesh->headslot = -1;
+				mesh->neckbody = -1;
+				mesh->bodynum = bodynum;
+				mesh->slot = -1;
+				snprintf(mesh->file, sizeof(mesh->file), "models/%s", file);
+				sysLogPrintf(LOG_NOTE, "customModel: body 0x%02x -> %s", bodynum, mesh->file);
+			} else {
+				sysLogPrintf(LOG_WARNING, "customModel: bad line in models.txt: %s", line);
+			}
+		}
+	}
+
+	free(buf);
+}
+
+/* ---------------------------------------------------------------- joints */
+
+static void cmNodeRest(struct modelnode *node, f32 *out)
+{
+	out[0] = out[1] = out[2] = 0;
+
+	while (node) {
+		u32 type = node->type & 0xff;
+
+		if (type == MODELNODETYPE_POSITION) {
+			out[0] += node->rodata->position.pos.x;
+			out[1] += node->rodata->position.pos.y;
+			out[2] += node->rodata->position.pos.z;
+		} else if (type == MODELNODETYPE_POSITIONHELD) {
+			out[0] += node->rodata->positionheld.pos.x;
+			out[1] += node->rodata->positionheld.pos.y;
+			out[2] += node->rodata->positionheld.pos.z;
+		}
+
+		node = node->parent;
+	}
+}
+
+static struct modelnode *cmNodeChild(struct modelnode *node, bool nearonly)
+{
+	u32 type = node->type & 0xff;
+
+	if (type == MODELNODETYPE_DISTANCE) {
+		if (nearonly && node->rodata->distance.near > 0.0f) {
+			return NULL;
+		}
+
+		return node->child ? node->child : node->rodata->distance.target;
+	}
+
+	if (type == MODELNODETYPE_TOGGLE) {
+		return node->child ? node->child : node->rodata->toggle.target;
+	}
+
+	if (type == MODELNODETYPE_HEADSPOT) {
+		return NULL;
+	}
+
+	return node->child;
+}
+
+static s32 cmNodeMtx(struct modelnode *node)
+{
+	u32 type = node->type & 0xff;
+
+	if (type == MODELNODETYPE_CHRINFO) {
+		return node->rodata->chrinfo.mtxindex;
+	}
+
+	if (type == MODELNODETYPE_POSITION) {
+		return node->rodata->position.mtxindexes[0];
+	}
+
+	return -1;
+}
+
+static s32 cmCollectJointsRec(struct modelnode *node, struct cmjoint *joints, s32 num, s32 parentmtx, s32 depth)
+{
+	for (; node && depth < 64; node = node->next) {
+		s32 mtx = cmNodeMtx(node);
+		s32 childparent = parentmtx;
+		struct modelnode *child;
+
+		if (mtx >= 0) {
+			s32 i;
+			bool seen = false;
+
+			for (i = 0; i < num; i++) {
+				if (joints[i].mtx == mtx) {
+					seen = true;
+					break;
+				}
+			}
+
+			if (!seen && num < CM_MAXJOINTS) {
+				joints[num].node = node;
+				joints[num].mtx = mtx;
+				joints[num].part = (node->type & 0xff) == MODELNODETYPE_CHRINFO
+					? node->rodata->chrinfo.animpart : node->rodata->position.part;
+				joints[num].parentmtx = parentmtx;
+				cmNodeRest(node, joints[num].abs);
+				num++;
+			}
+
+			childparent = mtx;
+		}
+
+		child = cmNodeChild(node, true);
+
+		if (child) {
+			num = cmCollectJointsRec(child, joints, num, childparent, depth + 1);
+		}
+	}
+
+	return num;
+}
+
+static s32 cmCollectJoints(struct modeldef *modeldef, struct cmjoint *joints)
+{
+	s32 num = cmCollectJointsRec(modeldef->rootnode, joints, 0, -1, 0);
+
+	if (num == 0 && modeldef->rootnode) {
+		// A head: no joints of its own; its display lists load matrix 0 (the
+		// body's neck) and its vertices are in that joint's space
+		memset(&joints[0], 0, sizeof(joints[0]));
+		joints[0].node = modeldef->rootnode;
+		joints[0].mtx = 0;
+		joints[0].parentmtx = -1;
+		num = 1;
+	}
+
+	return num;
+}
+
+static struct cmjoint *cmFindJoint(struct cmjoint *joints, s32 num, s32 mtx)
+{
+	s32 i;
+
+	for (i = 0; i < num; i++) {
+		if (joints[i].mtx == mtx) {
+			return &joints[i];
+		}
+	}
+
+	return NULL;
+}
+
+// Joint whose matrix a mid-list gSPMatrix loads (any of a position's three)
+static struct modelnode *cmFindNodeByAnyMtx(struct modelnode *node, s32 mtx, s32 depth)
+{
+	for (; node && depth < 64; node = node->next) {
+		u32 type = node->type & 0xff;
+		struct modelnode *child;
+
+		if (type == MODELNODETYPE_CHRINFO && node->rodata->chrinfo.mtxindex == mtx) {
+			return node;
+		}
+
+		if (type == MODELNODETYPE_POSITION
+				&& (node->rodata->position.mtxindexes[0] == mtx
+					|| node->rodata->position.mtxindexes[1] == mtx
+					|| node->rodata->position.mtxindexes[2] == mtx)) {
+			return node;
+		}
+
+		child = cmNodeChild(node, false);
+
+		if (child) {
+			struct modelnode *found = cmFindNodeByAnyMtx(child, mtx, depth + 1);
+
+			if (found) {
+				return found;
+			}
+		}
+	}
+
+	return NULL;
+}
+
+static s32 cmNearestMtx(struct modelnode *node)
+{
+	while (node) {
+		s32 mtx = cmNodeMtx(node);
+
+		if (mtx >= 0) {
+			return mtx;
+		}
+
+		node = node->parent;
+	}
+
+	return 0;
+}
+
+/* ------------------------------------------------------------------ dump */
+
+struct cmdumpctx {
+	struct modeldef *modeldef;
+	FILE *f;
+	s32 numverts;
+	s32 numuvs;
+	s32 curtex;       // texture number in use, -1 none
+	s32 texw, texh;
+	s32 curmtx;
+};
+
+static struct tex *cmFindTexByData(void *data);
+
+static void cmDumpDl(struct cmdumpctx *ctx, struct modelnode *dlnode, Gfx *gdl, Vtx *vertices, s32 numvertices)
+{
+	s32 slots[16];
+	s32 uvslots[16];
+	f32 offset[3];
+	s32 n, i;
+	s32 mtx = cmNearestMtx(dlnode);
+
+	cmNodeRest(dlnode, offset);
+
+	for (i = 0; i < 16; i++) {
+		slots[i] = -1;
+	}
+
+	for (n = 0; n < 8192; n++, gdl++) {
+		s8 cmd = (s8) gdl->dma.cmd;
+
+		if (cmd == (s8) G_ENDDL || cmd == (s8) G_DL) {
+			break;
+		}
+
+		if (cmd == (s8) G_SETTIMG) {
+			// The texture the following triangles use (a pointer to the
+			// loaded texture's pixels once the model is loaded)
+			struct tex *tex = cmFindTexByData((void *) (uintptr_t) gdl->words.w1);
+
+			if (tex) {
+				if (tex->texturenum != ctx->curtex) {
+					fprintf(ctx->f, "usemtl tex_%04x\n", tex->texturenum);
+				}
+				ctx->curtex = tex->texturenum;
+				ctx->texw = tex->width;
+				ctx->texh = tex->height;
+			}
+		} else if (cmd == (s8) G_MTX) {
+			s32 idx = (s32)((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Mtxf));
+
+			fprintf(ctx->f, "# G_MTX %d\n", idx);
+			struct modelnode *mnode = cmFindNodeByAnyMtx(ctx->modeldef->rootnode, idx, 0);
+
+			if (mnode) {
+				cmNodeRest(mnode, offset);
+				mtx = cmNodeMtx(mnode);
+			}
+		} else if (cmd == (s8) G_VTX) {
+			s32 start = (s32)((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Vtx));
+			u32 b1 = gdl->bytes[GFX_W0_BYTE(1)];
+			s32 count = (s32)(b1 >> 4) + 1;
+			s32 v0 = (s32)(b1 & 0xf);
+			s32 v;
+
+			if (mtx != ctx->curmtx) {
+				fprintf(ctx->f, "g j%d\n", mtx);
+				ctx->curmtx = mtx;
+			}
+
+			for (v = 0; v < count && v0 + v < 16; v++) {
+				s32 vi = start + v;
+
+				if (vi < 0 || vi >= numvertices) {
+					slots[v0 + v] = -1;
+				} else {
+					fprintf(ctx->f, "v %g %g %g\nvj %d\n",
+							vertices[vi].x + offset[0], vertices[vi].y + offset[1], vertices[vi].z + offset[2], mtx);
+					slots[v0 + v] = ++ctx->numverts;
+
+					if (ctx->texw > 0) {
+						// s, t are texels in 10.5 fixed point; OBJ v runs upwards
+						fprintf(ctx->f, "vt %g %g\n", vertices[vi].s / 32.0f / ctx->texw,
+								1.0f - vertices[vi].t / 32.0f / ctx->texh);
+						uvslots[v0 + v] = ++ctx->numuvs;
+					} else {
+						uvslots[v0 + v] = 0;
+					}
+				}
+			}
+		} else if (cmd == (s8) G_TRI1 || cmd == (s8) G_TRI4) {
+			s32 tris[4][3];
+			s32 numtris;
+			s32 t;
+
+			if (cmd == (s8) G_TRI1) {
+				tris[0][0] = gdl->tri.tri.v[GFX_TRI_VTX(0)] / 10;
+				tris[0][1] = gdl->tri.tri.v[GFX_TRI_VTX(1)] / 10;
+				tris[0][2] = gdl->tri.tri.v[GFX_TRI_VTX(2)] / 10;
+				numtris = 1;
+			} else {
+				tris[0][0] = gdl->tri4.x1; tris[0][1] = gdl->tri4.y1; tris[0][2] = gdl->tri4.z1;
+				tris[1][0] = gdl->tri4.x2; tris[1][1] = gdl->tri4.y2; tris[1][2] = gdl->tri4.z2;
+				tris[2][0] = gdl->tri4.x3; tris[2][1] = gdl->tri4.y3; tris[2][2] = gdl->tri4.z3;
+				tris[3][0] = gdl->tri4.x4; tris[3][1] = gdl->tri4.y4; tris[3][2] = gdl->tri4.z4;
+				numtris = 4;
+			}
+
+			for (t = 0; t < numtris; t++) {
+				s32 a = tris[t][0], b = tris[t][1], c = tris[t][2];
+
+				if (cmd == (s8) G_TRI4 && a == 0 && b == 0 && c == 0) {
+					continue;
+				}
+
+				if (a < 0 || a >= 16 || b < 0 || b >= 16 || c < 0 || c >= 16
+						|| slots[a] < 0 || slots[b] < 0 || slots[c] < 0) {
+					continue;
+				}
+
+				if (uvslots[a] && uvslots[b] && uvslots[c]) {
+					fprintf(ctx->f, "f %d/%d %d/%d %d/%d\n", slots[a], uvslots[a], slots[b], uvslots[b], slots[c], uvslots[c]);
+				} else {
+					fprintf(ctx->f, "f %d %d %d\n", slots[a], slots[b], slots[c]);
+				}
+			}
+		}
+	}
+}
+
+static void cmDumpWalk(struct cmdumpctx *ctx, struct modelnode *node, s32 depth)
+{
+	for (; node && depth < 64; node = node->next) {
+		struct modelnode *child;
+
+		if ((node->type & 0xff) == MODELNODETYPE_DL) {
+			struct modelrodata_dl *rodata = &node->rodata->dl;
+
+			if (rodata->opagdl && rodata->vertices) {
+				Gfx *gdl = (Gfx *)((uintptr_t) rodata->colours + ((uintptr_t) UNSEGADDR(rodata->opagdl) & 0xffffff));
+				cmDumpDl(ctx, node, gdl, rodata->vertices, rodata->numvertices);
+
+				if (rodata->xlugdl) {
+					gdl = (Gfx *)((uintptr_t) rodata->colours + ((uintptr_t) UNSEGADDR(rodata->xlugdl) & 0xffffff));
+					cmDumpDl(ctx, node, gdl, rodata->vertices, rodata->numvertices);
+				}
+			}
+		}
+
+		child = cmNodeChild(node, true);
+
+		if (child) {
+			cmDumpWalk(ctx, child, depth + 1);
+		}
+	}
+}
+
+static void cmDumpAs(const char *base, s32 bodynum, struct modeldef *modeldef);
+
+static void cmDump(s32 bodynum, struct modeldef *modeldef)
+{
+	char base[64];
+	snprintf(base, sizeof(base), "models/dump/body-%02x", bodynum);
+	cmDumpAs(base, bodynum, modeldef);
+}
+
+static void cmDumpAs(const char *base, s32 bodynum, struct modeldef *modeldef)
+{
+	struct cmjoint joints[CM_MAXJOINTS];
+	s32 numjoints = cmCollectJoints(modeldef, joints);
+	char path[CM_PATHLEN];
+	struct cmdumpctx ctx;
+	FILE *f;
+	s32 i;
+
+	fsCreateDir("models");
+	fsCreateDir("models/dump");
+
+	snprintf(path, sizeof(path), "%s-skeleton.txt", base);
+	f = fsFileOpenWrite(path);
+
+	if (f) {
+		fprintf(f, "# body 0x%02x file %d scale %g skel %d\n", bodynum,
+				g_HeadsAndBodies[bodynum].filenum, modeldef->scale,
+				modeldef->skel == &g_SkelChr ? SKEL_CHR : -1);
+		fprintf(f, "# joint <mtx> part <animpart> parent <mtx or -1> rest <x> <y> <z>\n");
+
+		for (i = 0; i < numjoints; i++) {
+			fprintf(f, "joint %d part %d parent %d rest %g %g %g\n", joints[i].mtx, joints[i].part,
+					joints[i].parentmtx, joints[i].abs[0], joints[i].abs[1], joints[i].abs[2]);
+		}
+
+		{
+			struct modelnode *headspot = modelGetPart(modeldef, MODELPART_CHR_HEADSPOT);
+
+			if (headspot) {
+				f32 rest[3];
+				cmNodeRest(headspot, rest);
+				fprintf(f, "headspot parent %d rest %g %g %g\n", cmNearestMtx(headspot), rest[0], rest[1], rest[2]);
+			}
+		}
+
+		fclose(f);
+	}
+
+	snprintf(path, sizeof(path), "%s.obj", base);
+	f = fsFileOpenWrite(path);
+
+	if (f) {
+		fprintf(f, "# body 0x%02x rest pose, model units; group j<N> = joint with matrix N\n", bodynum);
+		ctx.modeldef = modeldef;
+		ctx.f = f;
+		ctx.numverts = 0;
+		ctx.numuvs = 0;
+		ctx.curtex = -1;
+		ctx.texw = ctx.texh = 0;
+		ctx.curmtx = -12345;
+		cmDumpWalk(&ctx, modeldef->rootnode, 0);
+		fclose(f);
+	}
+
+	sysLogPrintf(LOG_NOTE, "customModel: dumped body 0x%02x (%d joints)", bodynum, numjoints);
+}
+
+/* ------------------------------------------------------------------- OBJ */
+
+// A material's picture, in the RDP's 16-bit RGBA (5551, big-endian), kept for
+// the session; drawn as one load block, so at most CM_TEXMAX texels
+struct cmtex {
+	u16 *pixels;
+	s32 w, h;
+	s32 masks, maskt;
+	bool wrap;     // repeats ("map_Kd -clamp off"), else clamped at its edges
+};
+
+struct cmobj {
+	f32 *uv;       // 2 per texture coordinate ("vt")
+	s32 numuv, capuv;
+	struct cmtex *mattex[CM_MAXMATS];
+	f32 *pos;      // 3 per vertex
+	f32 *rgb;      // 3 per vertex, or -1 when unset
+	s32 *vj;       // per vertex: joint (matrix index) from a "vj" line, or -1
+	s32 numpos, cappos;
+	s32 *tris;     // per tri: v0 v1 v2 mat joint
+	s32 numtris, captris;
+	char matnames[CM_MAXMATS][64];
+	f32 matrgb[CM_MAXMATS][3];
+	s32 nummats;
+	s32 numoverrides;
+	s32 overridemtx[CM_MAXJOINTS];
+	f32 overrideabs[CM_MAXJOINTS][3];
+};
+
+static char *cmLoadText(const char *path)
+{
+	u32 size = 0;
+	char *buf;
+	char *text;
+
+	if (fsFileSize(path) <= 0) {
+		return NULL;
+	}
+
+	buf = fsFileLoad(path, &size);
+
+	if (!buf) {
+		return NULL;
+	}
+
+	text = malloc(size + 1);
+	memcpy(text, buf, size);
+	text[size] = '\0';
+	sysMemFree(buf);
+
+	return text;
+}
+
+static s32 cmFindMat(struct cmobj *obj, const char *name)
+{
+	s32 i;
+
+	for (i = 0; i < obj->nummats; i++) {
+		if (strcmp(obj->matnames[i], name) == 0) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+static s32 cmLog2(s32 v)
+{
+	s32 n = 0;
+
+	while ((1 << n) < v) {
+		n++;
+	}
+
+	return (1 << n) == v ? n : -1;
+}
+
+static struct cmtex *g_CmTexList[64];
+static s32 g_CmTexListCount = 0;
+
+static struct cmtex *cmLoadTexture(const char *path)
+{
+	u32 size = 0;
+	u8 *file;
+	u8 *rgba;
+	s32 w, h, comp, i;
+	struct cmtex *tex;
+
+	if (fsFileSize(path) <= 0 || !(file = fsFileLoad(path, &size))) {
+		sysLogPrintf(LOG_WARNING, "customModel: can't read texture %s", path);
+		return NULL;
+	}
+
+	rgba = stbi_load_from_memory(file, size, &w, &h, &comp, 4);
+	sysMemFree(file);
+
+	if (!rgba) {
+		sysLogPrintf(LOG_WARNING, "customModel: can't decode texture %s", path);
+		return NULL;
+	}
+
+	if (w * h > CM_TEXMAX || cmLog2(w) < 0 || cmLog2(h) < 0) {
+		sysLogPrintf(LOG_WARNING, "customModel: texture %s is %dx%d: needs power-of-two sides and at most %d pixels",
+				path, w, h, CM_TEXMAX);
+		stbi_image_free(rgba);
+		return NULL;
+	}
+
+	tex = calloc(1, sizeof(*tex));
+	tex->w = w;
+	tex->h = h;
+	tex->masks = cmLog2(w);
+	tex->maskt = cmLog2(h);
+	tex->pixels = calloc(w * h + 8, sizeof(u16));
+
+	for (i = 0; i < w * h; i++) {
+		const u8 *p = &rgba[i * 4];
+		u16 v = (u16)((p[0] >> 3) << 11 | (p[1] >> 3) << 6 | (p[2] >> 3) << 1 | (p[3] >= 128 ? 1 : 0));
+		// The RDP reads texels big-endian
+		((u8 *) tex->pixels)[i * 2 + 0] = v >> 8;
+		((u8 *) tex->pixels)[i * 2 + 1] = v & 0xff;
+	}
+
+	stbi_image_free(rgba);
+	sysLogPrintf(LOG_NOTE, "customModel: texture %s %dx%d", path, w, h);
+
+	if (g_CmTexListCount < (s32) ARRAYCOUNT(g_CmTexList)) {
+		g_CmTexList[g_CmTexListCount++] = tex;
+	}
+
+	return tex;
+}
+
+static void cmLoadMtl(struct cmobj *obj, const char *objpath, const char *mtlname)
+{
+	char path[CM_PATHLEN];
+	const char *slash = strrchr(objpath, '/');
+	char *text;
+	char *line;
+	char *save = NULL;
+	s32 cur = -1;
+
+	if (slash) {
+		snprintf(path, sizeof(path), "%.*s/%s", (int)(slash - objpath), objpath, mtlname);
+	} else {
+		snprintf(path, sizeof(path), "%s", mtlname);
+	}
+
+	text = cmLoadText(path);
+
+	if (!text) {
+		sysLogPrintf(LOG_WARNING, "customModel: can't read %s", path);
+		return;
+	}
+
+	for (line = cmTok(text, "\r\n", &save); line; line = cmTok(NULL, "\r\n", &save)) {
+		char name[64];
+		f32 r, g, b;
+
+		while (*line == ' ' || *line == '\t') {
+			line++;
+		}
+
+		if (sscanf(line, "newmtl %63s", name) == 1) {
+			cur = cmFindMat(obj, name);
+
+			if (cur < 0 && obj->nummats < CM_MAXMATS) {
+				cur = obj->nummats++;
+				strcpy(obj->matnames[cur], name);
+				obj->matrgb[cur][0] = obj->matrgb[cur][1] = obj->matrgb[cur][2] = 0.8f;
+			}
+		} else if (cur >= 0 && strncmp(line, "map_Kd", 6) == 0) {
+			char texname[CM_PATHLEN] = "";
+			char texpath[CM_PATHLEN];
+			char opt[CM_PATHLEN];
+			const char *p = line + 6;
+			bool wrap = false;
+			s32 n;
+
+			// map_Kd [-clamp on|off] <file>: the file is the last word
+			while (sscanf(p, "%255s%n", opt, &n) == 1) {
+				p += n;
+
+				if (strcmp(opt, "-clamp") == 0 && sscanf(p, "%255s%n", opt, &n) == 1) {
+					p += n;
+					wrap = (strcmp(opt, "off") == 0);
+				} else {
+					snprintf(texname, sizeof(texname), "%s", opt);
+				}
+			}
+
+			if (slash) {
+				snprintf(texpath, sizeof(texpath), "%.*s/%s", (int)(slash - objpath), objpath, texname);
+			} else {
+				snprintf(texpath, sizeof(texpath), "%s", texname);
+			}
+
+			obj->mattex[cur] = cmLoadTexture(texpath);
+
+			if (obj->mattex[cur]) {
+				obj->mattex[cur]->wrap = wrap;
+			}
+		} else if (cur >= 0 && sscanf(line, "Kd %f %f %f", &r, &g, &b) == 3) {
+			obj->matrgb[cur][0] = r;
+			obj->matrgb[cur][1] = g;
+			obj->matrgb[cur][2] = b;
+		}
+	}
+
+	free(text);
+}
+
+static s32 cmParseIndex(const char *tok, s32 numpos)
+{
+	s32 i = atoi(tok);
+
+	if (i < 0) {
+		i = numpos + i;
+	} else {
+		i--;
+	}
+
+	return i;
+}
+
+static s32 cmGroupJoint(const char *name)
+{
+	// j<N>, optionally followed by anything that isn't a digit (j5_arm, j5.001)
+	if (name[0] == 'j' && name[1] >= '0' && name[1] <= '9') {
+		return atoi(name + 1);
+	}
+
+	return -1;
+}
+
+static bool cmLoadObj(struct cmobj *obj, const char *path)
+{
+	char *text = cmLoadText(path);
+	char *line;
+	char *save = NULL;
+	s32 curmat = -1;
+	s32 curjoint = -1;
+	s32 skipped = 0;
+
+	memset(obj, 0, sizeof(*obj));
+
+	if (!text) {
+		sysLogPrintf(LOG_WARNING, "customModel: can't read %s", path);
+		return false;
+	}
+
+	for (line = cmTok(text, "\r\n", &save); line; line = cmTok(NULL, "\r\n", &save)) {
+		while (*line == ' ' || *line == '\t') {
+			line++;
+		}
+
+		if (line[0] == 'v' && (line[1] == ' ' || line[1] == '\t')) {
+			f32 x, y, z, r, g, b;
+			s32 n = sscanf(line + 2, "%f %f %f %f %f %f", &x, &y, &z, &r, &g, &b);
+
+			if (n >= 3) {
+				if (obj->numpos == obj->cappos) {
+					obj->cappos = obj->cappos ? obj->cappos * 2 : 1024;
+					obj->pos = realloc(obj->pos, obj->cappos * 3 * sizeof(f32));
+					obj->rgb = realloc(obj->rgb, obj->cappos * 3 * sizeof(f32));
+					obj->vj = realloc(obj->vj, obj->cappos * sizeof(s32));
+				}
+
+				obj->vj[obj->numpos] = -1;
+
+				obj->pos[obj->numpos * 3 + 0] = x;
+				obj->pos[obj->numpos * 3 + 1] = y;
+				obj->pos[obj->numpos * 3 + 2] = z;
+				obj->rgb[obj->numpos * 3 + 0] = n >= 6 ? r : -1;
+				obj->rgb[obj->numpos * 3 + 1] = n >= 6 ? g : -1;
+				obj->rgb[obj->numpos * 3 + 2] = n >= 6 ? b : -1;
+				obj->numpos++;
+			}
+		} else if (line[0] == 'v' && line[1] == 't' && (line[2] == ' ' || line[2] == '\t')) {
+			f32 u = 0, v = 0;
+
+			sscanf(line + 3, "%f %f", &u, &v);
+
+			if (obj->numuv == obj->capuv) {
+				obj->capuv = obj->capuv ? obj->capuv * 2 : 1024;
+				obj->uv = realloc(obj->uv, obj->capuv * 2 * sizeof(f32));
+			}
+
+			obj->uv[obj->numuv * 2 + 0] = u;
+			obj->uv[obj->numuv * 2 + 1] = v;
+			obj->numuv++;
+		} else if (strncmp(line, "joint", 5) == 0 && (line[5] == ' ' || line[5] == '\t')) {
+			// joint <N> <x> <y> <z>: this model moves joint N to that rest
+			// position (its children move with it)
+			s32 mtx;
+			f32 x, y, z;
+
+			if (sscanf(line + 6, "%d %f %f %f", &mtx, &x, &y, &z) == 4 && obj->numoverrides < CM_MAXJOINTS) {
+				obj->overridemtx[obj->numoverrides] = mtx;
+				obj->overrideabs[obj->numoverrides][0] = x;
+				obj->overrideabs[obj->numoverrides][1] = y;
+				obj->overrideabs[obj->numoverrides][2] = z;
+				obj->numoverrides++;
+			}
+		} else if (line[0] == 'v' && line[1] == 'j' && (line[2] == ' ' || line[2] == '\t')) {
+			// vj <joint>: the vertex above follows that joint (stitching
+			// across joints, like the game's own models)
+			if (obj->numpos > 0) {
+				obj->vj[obj->numpos - 1] = atoi(line + 3);
+			}
+		} else if ((line[0] == 'g' || line[0] == 'o') && (line[1] == ' ' || line[1] == '\t')) {
+			char name[128] = "";
+			sscanf(line + 2, "%127s", name);
+			curjoint = cmGroupJoint(name);
+		} else if (strncmp(line, "usemtl", 6) == 0) {
+			char name[64] = "";
+			sscanf(line + 6, "%63s", name);
+			curmat = cmFindMat(obj, name);
+		} else if (strncmp(line, "mtllib", 6) == 0) {
+			char name[CM_PATHLEN] = "";
+			sscanf(line + 6, "%255s", name);
+			cmLoadMtl(obj, path, name);
+		} else if (line[0] == 'f' && (line[1] == ' ' || line[1] == '\t')) {
+			s32 idx[32];
+			s32 uvi[32];
+			s32 n = 0;
+			char *tok;
+			char *tsave = NULL;
+			s32 i;
+
+			for (tok = cmTok(line + 2, " \t", &tsave); tok && n < 32; tok = cmTok(NULL, " \t", &tsave)) {
+				const char *sl = strchr(tok, '/');
+				idx[n] = cmParseIndex(tok, obj->numpos);
+				uvi[n] = (sl && sl[1] && sl[1] != '/') ? cmParseIndex(sl + 1, obj->numuv) : -1;
+				if (uvi[n] >= obj->numuv) {
+					uvi[n] = -1;
+				}
+				n++;
+			}
+
+			if (curjoint < 0) {
+				skipped++;
+				continue;
+			}
+
+			for (i = 1; i + 1 < n; i++) {
+				if (idx[0] < 0 || idx[i] < 0 || idx[i + 1] < 0
+						|| idx[0] >= obj->numpos || idx[i] >= obj->numpos || idx[i + 1] >= obj->numpos) {
+					continue;
+				}
+
+				if (obj->numtris == obj->captris) {
+					obj->captris = obj->captris ? obj->captris * 2 : 1024;
+					obj->tris = realloc(obj->tris, obj->captris * CM_TRI * sizeof(s32));
+				}
+
+				obj->tris[obj->numtris * CM_TRI + 0] = idx[0];
+				obj->tris[obj->numtris * CM_TRI + 1] = idx[i];
+				obj->tris[obj->numtris * CM_TRI + 2] = idx[i + 1];
+				obj->tris[obj->numtris * CM_TRI + 3] = curmat;
+				obj->tris[obj->numtris * CM_TRI + 4] = curjoint;
+				obj->tris[obj->numtris * CM_TRI + 5] = uvi[0];
+				obj->tris[obj->numtris * CM_TRI + 6] = uvi[i];
+				obj->tris[obj->numtris * CM_TRI + 7] = uvi[i + 1];
+				obj->numtris++;
+			}
+		}
+	}
+
+	free(text);
+
+	if (skipped) {
+		sysLogPrintf(LOG_WARNING, "customModel: %s: %d faces outside a j<N> group were skipped", path, skipped);
+	}
+
+	return obj->numtris > 0;
+}
+
+static void cmFreeObj(struct cmobj *obj)
+{
+	free(obj->pos);
+	free(obj->rgb);
+	free(obj->uv);
+	free(obj->vj);
+	free(obj->tris);
+	memset(obj, 0, sizeof(*obj));
+}
+
+/* ----------------------------------------------------------------- build */
+
+static u8 cmToByte(f32 v)
+{
+	return v <= 0 ? 0 : v >= 1 ? 255 : (u8)(v * 255.0f + 0.5f);
+}
+
+static s16 cmToS16(f32 v)
+{
+	return v < -32767 ? -32767 : v > 32767 ? 32767 : (s16)(v >= 0 ? v + 0.5f : v - 0.5f);
+}
+
+// Corner colour: material or vertex colour, with lighting baked in (light
+// from above, darker towards the sides), as ROM models have theirs baked
+static u32 cmCornerColour(struct cmobj *obj, s32 v, s32 mat, const f32 *normals)
+{
+	const f32 *n = &normals[v * 3];
+	f32 base[3];
+	f32 shade = 0.72f + 0.22f * n[1] + 0.06f * fabsf(n[2]) - 0.08f * fabsf(n[0]);
+	Col col;
+
+	if (obj->rgb[v * 3] >= 0) {
+		base[0] = obj->rgb[v * 3 + 0];
+		base[1] = obj->rgb[v * 3 + 1];
+		base[2] = obj->rgb[v * 3 + 2];
+	} else if (mat >= 0) {
+		base[0] = obj->matrgb[mat][0];
+		base[1] = obj->matrgb[mat][1];
+		base[2] = obj->matrgb[mat][2];
+	} else {
+		base[0] = base[1] = base[2] = 0.8f;
+	}
+
+	col.r = cmToByte(base[0] * shade);
+	col.g = cmToByte(base[1] * shade);
+	col.b = cmToByte(base[2] * shade);
+	col.a = 0xff;
+
+	return col.word;
+}
+
+static s32 cmCornerJoint(struct cmobj *obj, s32 v, s32 facejoint, struct cmjoint *joints, s32 numjoints)
+{
+	s32 j = obj->vj[v];
+
+	if (j >= 0 && cmFindJoint(joints, numjoints, j)) {
+		return j;
+	}
+
+	return facejoint;
+}
+
+/**
+ * One DL node's display list: the faces of one OBJ group. Triangles go by
+ * material (each textured material loads its picture first; the rest use a
+ * white texel, so the game's combiner modes still light them) and are packed
+ * into batches of up to 16 vertices; each batch loads its colours, then for
+ * each joint its vertices follow, that joint's matrix and those vertices into
+ * consecutive slots (so a face can span two joints and bend smoothly, the way
+ * the game's own models are stitched), then G_TRI4s.
+ */
+static void cmLoadTex(Gfx **gp, struct cmtex *tex)
+{
+	Gfx *g = *gp;
+
+	gDPPipeSync(g++);
+
+	if (tex) {
+		u32 cm = tex->wrap ? (G_TX_WRAP | G_TX_NOMIRROR) : (G_TX_CLAMP | G_TX_NOMIRROR);
+
+		if (tex->w * tex->h <= 2048) {
+			gDPLoadTextureBlock(g++, tex->pixels, G_IM_FMT_RGBA, G_IM_SIZ_16b, tex->w, tex->h, 0,
+					cm, cm, tex->masks, tex->maskt, G_TX_NOLOD, G_TX_NOLOD);
+		} else {
+			// Past one load block: load it as a tile (the PC renderer has
+			// no 4 KB TMEM to fit)
+			gDPLoadTextureTile(g++, tex->pixels, G_IM_FMT_RGBA, G_IM_SIZ_16b, tex->w, tex->h,
+					0, 0, tex->w - 1, tex->h - 1, 0, cm, cm, tex->masks, tex->maskt, G_TX_NOLOD, G_TX_NOLOD);
+		}
+	} else {
+		gDPLoadTextureBlock(g++, g_CmWhiteTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 4, 4, 0,
+				G_TX_WRAP | G_TX_NOMIRROR, G_TX_WRAP | G_TX_NOMIRROR, 2, 2, G_TX_NOLOD, G_TX_NOLOD);
+	}
+
+	*gp = g;
+}
+
+static void cmBuildPiece(struct cmpiece *piece, struct cmobj *obj, const f32 *normals,
+		s32 piecejoint, struct cmjoint *joints, s32 numjoints)
+{
+	s32 numtris = 0;
+	s32 *order;
+	s32 i, t, k;
+	Gfx *gfx;
+	Gfx *g;
+	Vtx *vtx;
+	u32 *cols;
+	s32 numvtx = 0;
+	s32 keyv[CM_BATCH];
+	u32 keycol[CM_BATCH];
+	s32 keyj[CM_BATCH];
+	s32 keyuv[CM_BATCH];
+	s32 batchtris[CM_BATCH * 4][3];
+	s32 nkeys = 0;
+	s32 nbtris = 0;
+	u8 *vblock;
+	s32 colofs;
+	struct cmtex *curtex = NULL;
+	bool started = false;
+
+	order = calloc(obj->numtris + 1, sizeof(s32));
+
+	// This group's triangles, by material
+	for (k = -1; k < obj->nummats; k++) {
+		for (t = 0; t < obj->numtris; t++) {
+			if (obj->tris[t * CM_TRI + 4] == piecejoint && obj->tris[t * CM_TRI + 3] == k) {
+				order[numtris++] = t;
+			}
+		}
+	}
+
+	piece->mtx = piecejoint;
+	piece->numtris = numtris;
+
+	vtx = calloc(numtris * 3 + 1, sizeof(Vtx));
+	cols = calloc(numtris * 3 + 1, sizeof(u32));
+	// per batch at most: colour, 16 x (matrix + vertex), 16 tri4, a texture load
+	gfx = calloc(40 + (numtris + 1) * 60, sizeof(Gfx));
+	g = gfx;
+
+	gDPPipeSync(g++);
+	gSPClearGeometryMode(g++, G_LIGHTING | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR | G_CULL_BOTH);
+	gSPSetGeometryMode(g++, G_SHADE | G_SHADING_SMOOTH);
+	gSPSetExtraGeometryModeEXT(g++, G_SINGLE_TEXTURE_EXT);
+	gSPTexture(g++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_ON);
+
+	for (i = 0; i <= numtris; i++) {
+		s32 c;
+		s32 cv[3], cj[3], cuv[3];
+		u32 ccol[3];
+		s32 numnew = 0;
+		bool flush = (i == numtris);
+		struct cmtex *tex = NULL;
+
+		t = i < numtris ? order[i] : -1;
+
+		if (!flush) {
+			s32 mat = obj->tris[t * CM_TRI + 3];
+
+			tex = mat >= 0 ? obj->mattex[mat] : NULL;
+
+			for (c = 0; c < 3; c++) {
+				bool found = false;
+
+				cv[c] = obj->tris[t * CM_TRI + c];
+				cj[c] = cmCornerJoint(obj, cv[c], piecejoint, joints, numjoints);
+				ccol[c] = cmCornerColour(obj, cv[c], mat, normals);
+				cuv[c] = tex ? obj->tris[t * CM_TRI + 5 + c] : -1;
+
+				for (k = 0; k < nkeys; k++) {
+					if (keyv[k] == cv[c] && keycol[k] == ccol[c] && keyj[k] == cj[c] && keyuv[k] == cuv[c]) {
+						found = true;
+						break;
+					}
+				}
+
+				for (k = 0; k < c && !found; k++) {
+					if (cv[k] == cv[c] && ccol[k] == ccol[c] && cj[k] == cj[c] && cuv[k] == cuv[c]) {
+						found = true;
+					}
+				}
+
+				if (!found) {
+					numnew++;
+				}
+			}
+
+			if (nkeys + numnew > CM_BATCH || nbtris >= CM_BATCH * 4 || (started && tex != curtex)) {
+				flush = true;
+			}
+		}
+
+		if (flush && nbtris > 0) {
+			s32 ord[CM_BATCH];
+			s32 newslot[CM_BATCH];
+			s32 n = 0;
+			s32 start, q;
+
+			// Slots grouped by joint, so each joint's vertices load together
+			for (q = 0; q < nkeys; q++) {
+				bool seen = false;
+
+				for (k = 0; k < q; k++) {
+					if (keyj[k] == keyj[q]) {
+						seen = true;
+						break;
+					}
+				}
+
+				if (!seen) {
+					for (k = q; k < nkeys; k++) {
+						if (keyj[k] == keyj[q]) {
+							ord[n++] = k;
+						}
+					}
+				}
+			}
+
+			for (q = 0; q < nkeys; q++) {
+				struct cmjoint *joint = cmFindJoint(joints, numjoints, keyj[ord[q]]);
+				const f32 *pos = &obj->pos[keyv[ord[q]] * 3];
+				Vtx *out = &vtx[numvtx + q];
+				s32 uv = keyuv[ord[q]];
+
+				newslot[ord[q]] = q;
+				out->x = cmToS16(pos[0] - joint->abs[0]);
+				out->y = cmToS16(pos[1] - joint->abs[1]);
+				out->z = cmToS16(pos[2] - joint->abs[2]);
+				out->flags = 0;
+				out->colour = q * 4;
+
+				if (uv >= 0 && curtex) {
+					// Texels in 10.5 fixed point; OBJ v runs upwards
+					out->s = cmToS16(obj->uv[uv * 2 + 0] * curtex->w * 32.0f);
+					out->t = cmToS16((1.0f - obj->uv[uv * 2 + 1]) * curtex->h * 32.0f);
+				} else {
+					out->s = 0;
+					out->t = 0;
+				}
+
+				cols[numvtx + q] = keycol[ord[q]];
+			}
+
+			gSPColor(g++, SEGADDR(SPSEGMENT_MODEL_COL2 << 24 | (numvtx * sizeof(Col))), nkeys);
+
+			for (start = 0; start < nkeys; ) {
+				s32 j = keyj[ord[start]];
+				s32 end = start;
+
+				while (end < nkeys && keyj[ord[end]] == j) {
+					end++;
+				}
+
+				gSPMatrix(g++, SEGADDR(SPSEGMENT_MODEL_MTX << 24 | (j * sizeof(Mtxf))),
+						G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+				gSPVertex(g++, SEGADDR(SPSEGMENT_MODEL_VTX << 24 | ((numvtx + start) * sizeof(Vtx))), end - start, start);
+				start = end;
+			}
+
+			for (q = 0; q < nbtris; q += 4) {
+				s32 tri[4][3];
+				s32 m;
+
+				for (m = 0; m < 4; m++) {
+					if (q + m < nbtris) {
+						tri[m][0] = newslot[batchtris[q + m][0]];
+						tri[m][1] = newslot[batchtris[q + m][1]];
+						tri[m][2] = newslot[batchtris[q + m][2]];
+					} else {
+						tri[m][0] = tri[m][1] = tri[m][2] = 0;
+					}
+				}
+
+				gSPTri4(g++, tri[0][0], tri[0][1], tri[0][2], tri[1][0], tri[1][1], tri[1][2],
+						tri[2][0], tri[2][1], tri[2][2], tri[3][0], tri[3][1], tri[3][2]);
+			}
+
+			numvtx += nkeys;
+			nkeys = 0;
+			nbtris = 0;
+		}
+
+		if (i == numtris) {
+			break;
+		}
+
+		if (!started || tex != curtex) {
+			cmLoadTex(&g, tex);
+			curtex = tex;
+			started = true;
+		}
+
+		for (c = 0; c < 3; c++) {
+			s32 slot = -1;
+
+			for (k = 0; k < nkeys; k++) {
+				if (keyv[k] == cv[c] && keycol[k] == ccol[c] && keyj[k] == cj[c] && keyuv[k] == cuv[c]) {
+					slot = k;
+					break;
+				}
+			}
+
+			if (slot < 0) {
+				keyv[nkeys] = cv[c];
+				keycol[nkeys] = ccol[c];
+				keyj[nkeys] = cj[c];
+				keyuv[nkeys] = cuv[c];
+				slot = nkeys++;
+			}
+
+			batchtris[nbtris][c] = slot;
+		}
+
+		nbtris++;
+	}
+
+	gSPClearExtraGeometryModeEXT(g++, G_SINGLE_TEXTURE_EXT);
+	gSPEndDisplayList(g++);
+
+	// Vertices, then the colours 8-aligned after them (where the game looks)
+	colofs = (numvtx * sizeof(Vtx) + 7) & ~7;
+	vblock = calloc(1, colofs + numvtx * sizeof(Col) + 8);
+	memcpy(vblock, vtx, numvtx * sizeof(Vtx));
+	memcpy(vblock + colofs, cols, numvtx * sizeof(Col));
+
+	piece->vtx = (Vtx *) vblock;
+	piece->numvtx = numvtx;
+	piece->gdl = calloc(g - gfx, sizeof(Gfx));
+	memcpy(piece->gdl, gfx, (g - gfx) * sizeof(Gfx));
+
+	free(order);
+	free(vtx);
+	free(cols);
+	free(gfx);
+}
+
+/**
+ * Apply a model's moved joints: joints[] (parents first, as collected) get
+ * their new rest positions, children moving with their parents. With
+ * writenodes, the position nodes of this body's modeldef are changed too.
+ */
+static void cmApplyOverrides(struct cmmesh *mesh, struct cmjoint *joints, s32 numjoints, bool writenodes)
+{
+	f32 orig[CM_MAXJOINTS][3];
+	s32 i, k;
+
+	for (i = 0; i < numjoints; i++) {
+		orig[i][0] = joints[i].abs[0];
+		orig[i][1] = joints[i].abs[1];
+		orig[i][2] = joints[i].abs[2];
+	}
+
+	for (i = 0; i < numjoints; i++) {
+		s32 parent = -1;
+		bool moved = false;
+
+		for (k = 0; k < i; k++) {
+			if (joints[k].mtx == joints[i].parentmtx) {
+				parent = k;
+			}
+		}
+
+		for (k = 0; k < mesh->numoverrides; k++) {
+			if (mesh->overridemtx[k] == joints[i].mtx) {
+				joints[i].abs[0] = mesh->overrideabs[k][0];
+				joints[i].abs[1] = mesh->overrideabs[k][1];
+				joints[i].abs[2] = mesh->overrideabs[k][2];
+				moved = true;
+			}
+		}
+
+		if (!moved && parent >= 0) {
+			joints[i].abs[0] = joints[parent].abs[0] + orig[i][0] - orig[parent][0];
+			joints[i].abs[1] = joints[parent].abs[1] + orig[i][1] - orig[parent][1];
+			joints[i].abs[2] = joints[parent].abs[2] + orig[i][2] - orig[parent][2];
+		}
+
+		if (moved && writenodes && (joints[i].node->type & 0xff) == MODELNODETYPE_POSITION) {
+			f32 base[3] = { 0, 0, 0 };
+
+			if (parent >= 0) {
+				base[0] = joints[parent].abs[0];
+				base[1] = joints[parent].abs[1];
+				base[2] = joints[parent].abs[2];
+			}
+
+			joints[i].node->rodata->position.pos.x = joints[i].abs[0] - base[0];
+			joints[i].node->rodata->position.pos.y = joints[i].abs[1] - base[1];
+			joints[i].node->rodata->position.pos.z = joints[i].abs[2] - base[2];
+		}
+	}
+}
+
+static bool cmBuildMesh(struct cmmesh *mesh, struct modeldef *modeldef)
+{
+	struct cmjoint joints[CM_MAXJOINTS];
+	s32 numjoints = cmCollectJoints(modeldef, joints);
+	struct cmobj obj;
+	f32 *normals;
+	s32 t, i;
+	s32 totaltris = 0;
+	s32 unknown = 0;
+
+	if (!cmLoadObj(&obj, mesh->file)) {
+		cmFreeObj(&obj);
+		return false;
+	}
+
+	mesh->numoverrides = obj.numoverrides;
+	memcpy(mesh->overridemtx, obj.overridemtx, sizeof(mesh->overridemtx));
+	memcpy(mesh->overrideabs, obj.overrideabs, sizeof(mesh->overrideabs));
+	cmApplyOverrides(mesh, joints, numjoints, false);
+
+	// Smooth vertex normals (area weighted), for the baked lighting
+	normals = calloc(obj.numpos * 3, sizeof(f32));
+
+	for (t = 0; t < obj.numtris; t++) {
+		const f32 *a = &obj.pos[obj.tris[t * CM_TRI + 0] * 3];
+		const f32 *b = &obj.pos[obj.tris[t * CM_TRI + 1] * 3];
+		const f32 *c = &obj.pos[obj.tris[t * CM_TRI + 2] * 3];
+		f32 u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+		f32 v[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+		f32 n[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+		s32 k;
+
+		for (k = 0; k < 3; k++) {
+			f32 *out = &normals[obj.tris[t * CM_TRI + k] * 3];
+			out[0] += n[0];
+			out[1] += n[1];
+			out[2] += n[2];
+		}
+	}
+
+	for (i = 0; i < obj.numpos; i++) {
+		f32 *n = &normals[i * 3];
+		f32 len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+
+		if (len > 0) {
+			n[0] /= len;
+			n[1] /= len;
+			n[2] /= len;
+		}
+	}
+
+	mesh->numpieces = 0;
+
+	// One piece per joint that has triangles
+	for (i = 0; i < numjoints && mesh->numpieces < CM_MAXJOINTS; i++) {
+		bool used = false;
+
+		for (t = 0; t < obj.numtris; t++) {
+			if (obj.tris[t * CM_TRI + 4] == joints[i].mtx) {
+				used = true;
+				break;
+			}
+		}
+
+		if (used) {
+			struct cmpiece *piece = &mesh->pieces[mesh->numpieces++];
+			cmBuildPiece(piece, &obj, normals, joints[i].mtx, joints, numjoints);
+			totaltris += piece->numtris;
+		}
+	}
+
+	for (t = 0; t < obj.numtris; t++) {
+		if (!cmFindJoint(joints, numjoints, obj.tris[t * CM_TRI + 4])) {
+			unknown++;
+		}
+	}
+
+	if (unknown) {
+		sysLogPrintf(LOG_WARNING, "customModel: %s: %d triangles name a joint body 0x%02x doesn't have",
+				mesh->file, unknown, mesh->bodynum);
+	}
+
+	sysLogPrintf(LOG_NOTE, "customModel: built %s for body 0x%02x: %d joints, %d tris",
+			mesh->file, mesh->bodynum, mesh->numpieces, totaltris);
+
+	free(normals);
+	cmFreeObj(&obj);
+
+	return mesh->numpieces > 0;
+}
+
+/* ---------------------------------------------------------------- attach */
+
+static void cmDisableDls(struct modelnode *node, s32 depth, s32 *mcount)
+{
+	for (; node && depth < 64; node = node->next) {
+		struct modelnode *child;
+
+		if ((node->type & 0xff) == MODELNODETYPE_DL) {
+			if (*mcount < 0 && node->rodata->dl.opagdl) {
+				*mcount = node->rodata->dl.mcount;
+			}
+
+			node->rodata->dl.opagdl = NULL;
+			node->rodata->dl.xlugdl = NULL;
+		}
+
+		child = cmNodeChild(node, false);
+
+		if (child) {
+			cmDisableDls(child, depth + 1, mcount);
+		}
+	}
+}
+
+static void cmAttach(struct cmmesh *mesh, struct modeldef *modeldef)
+{
+	struct cmjoint joints[CM_MAXJOINTS];
+	s32 numjoints = cmCollectJoints(modeldef, joints);
+	s32 mcount = -1;
+	s32 i;
+
+	cmApplyOverrides(mesh, joints, numjoints, true);
+
+	cmDisableDls(modeldef->rootnode, 0, &mcount);
+
+	if (mcount < 0) {
+		mcount = 3;
+	}
+
+	for (i = 0; i < mesh->numpieces; i++) {
+		struct cmpiece *piece = &mesh->pieces[i];
+		struct cmjoint *joint = cmFindJoint(joints, numjoints, piece->mtx);
+		struct modelnode *node;
+		struct modelrodata_dl *rodata;
+
+		if (!joint) {
+			continue;
+		}
+
+		node = mempAlloc(ALIGN16(sizeof(struct modelnode)), MEMPOOL_STAGE);
+		rodata = mempAlloc(ALIGN16(sizeof(union modelrodata)), MEMPOOL_STAGE);
+
+		if (!node || !rodata) {
+			return;
+		}
+
+		memset(node, 0, sizeof(*node));
+		memset(rodata, 0, sizeof(union modelrodata));
+
+		rodata->colours = (Col *) piece->gdl;
+		rodata->opagdl = SEGADDR(SPSEGMENT_MODEL_COL1 << 24);
+		rodata->xlugdl = NULL;
+		rodata->vertices = piece->vtx;
+		rodata->numvertices = piece->numvtx;
+		rodata->numcolours = piece->numvtx;
+		rodata->mcount = mcount;
+
+		node->type = MODELNODETYPE_DL;
+		node->rodata = (union modelrodata *) rodata;
+		node->parent = joint->node;
+		node->child = NULL;
+
+		{
+			// Hits: the game tests a display list's triangles under the hit
+			// box (BBOX) seen just before it in the node walk
+			// (func0f06bea0), so our list goes straight after the joint's
+			// own hit box; ahead of it, it was tested under whichever box
+			// came before and most shots went through
+			struct modelnode *bbox = joint->node->child;
+
+			while (bbox && (bbox->type & 0xff) != MODELNODETYPE_BBOX) {
+				bbox = bbox->next;
+			}
+
+			if (bbox) {
+				node->prev = bbox;
+				node->next = bbox->next;
+
+				if (bbox->next) {
+					bbox->next->prev = node;
+				}
+
+				bbox->next = node;
+			} else {
+				node->prev = NULL;
+				node->next = joint->node->child;
+
+				if (joint->node->child) {
+					joint->node->child->prev = node;
+				}
+
+				joint->node->child = node;
+			}
+		}
+	}
+
+	modelAllocateRwData(modeldef);
+}
+
+/* ------------------------------------------------------------------- API */
+
+static struct cmmesh *cmHeadBankMesh(s32 headnum)
+{
+	s32 slot = modHeadsSlotOf(headnum);
+	return slot >= 0 ? &g_CmBankMeshes[slot] : NULL;
+}
+
+void customModelOnBodyLoaded(s32 bodynum, struct modeldef *modeldef)
+{
+	s32 i;
+
+	if (!modeldef || bodynum < 0 || bodynum >= ARRAYCOUNT(g_HeadsAndBodies)) {
+		return;
+	}
+
+	if (sysArgCheck("--custommodel-dump") && bodynum < ARRAYCOUNT(g_CmDumped) && !g_CmDumped[bodynum]
+			&& modeldef->skel == &g_SkelChr) {
+		g_CmDumped[bodynum] = true;
+		cmDump(bodynum, modeldef);
+	}
+
+	cmReadConfig();
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		struct cmmesh *mesh = &g_CmMeshes[i];
+
+		if (mesh->bodynum != bodynum) {
+			continue;
+		}
+
+		// "model <slot> <template> - head=<n> <name>": the template body as
+		// it is (no mesh of our own), wearing a custom head
+		if (strcmp(mesh->file, "models/-") == 0) {
+			return;
+		}
+
+		if (!mesh->tried) {
+			mesh->tried = true;
+			mesh->ok = cmBuildMesh(mesh, modeldef);
+		}
+
+		if (mesh->ok) {
+			cmAttach(mesh, modeldef);
+		}
+
+		return;
+	}
+
+	// A texture-bank entry can also supply a mesh without consuming a body slot.
+	struct cmmesh *bank = cmHeadBankMesh(bodynum);
+	if (bank) {
+		if (!bank->tried) {
+			bank->tried = true;
+			bank->bodynum = bodynum;
+			bank->ishead = true;
+			bank->neckbody = -1;
+			snprintf(bank->file, sizeof(bank->file), "models/heads/%02d.obj", bodynum - MODHEADS_FIRST);
+			if (fsFileSize(bank->file) > 0) {
+				bank->ok = cmBuildMesh(bank, modeldef);
+			}
+		}
+		if (bank->ok) cmAttach(bank, modeldef);
+	}
+}
+
+s32 customModelCount(void)
+{
+	s32 n = 0;
+	s32 i;
+
+	cmReadConfig();
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		if (g_CmMeshes[i].slot >= 0 && !g_CmMeshes[i].ishead) {
+			n++;
+		}
+	}
+
+	return n;
+}
+
+s32 customModelSlotAt(s32 index)
+{
+	s32 slot;
+
+	cmReadConfig();
+
+	for (slot = 0; slot < CUSTOMMODEL_MAX; slot++) {
+		if (customModelSlotIndex(slot) >= 0 && index-- == 0) {
+			return slot;
+		}
+	}
+
+	return -1;
+}
+
+s32 customModelSlotIndex(s32 slot)
+{
+	s32 index = 0;
+	s32 s, i;
+
+	cmReadConfig();
+
+	for (s = 0; s < CUSTOMMODEL_MAX; s++) {
+		bool defined = false;
+
+		for (i = 0; i < g_CmNumMeshes; i++) {
+			if (g_CmMeshes[i].slot == s && !g_CmMeshes[i].ishead) {
+				defined = true;
+			}
+		}
+
+		if (defined) {
+			if (s == slot) {
+				return index;
+			}
+			index++;
+		}
+	}
+
+	return -1;
+}
+
+const char *customModelName(s32 slot)
+{
+	s32 i;
+
+	cmReadConfig();
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		if (g_CmMeshes[i].slot == slot) {
+			return g_CmMeshes[i].name;
+		}
+	}
+
+	return "";
+}
+
+s32 customModelHead(s32 slot)
+{
+	s32 i, k;
+
+	cmReadConfig();
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		if (g_CmMeshes[i].slot == slot && !g_CmMeshes[i].ishead && g_CmMeshes[i].headslot >= 0) {
+			for (k = 0; k < g_CmNumMeshes; k++) {
+				if (g_CmMeshes[k].ishead && g_CmMeshes[k].slot == g_CmMeshes[i].headslot) {
+					return g_CmMeshes[k].bodynum;
+				}
+			}
+		}
+	}
+
+	return -1;
+}
+
+s32 customModelBody(s32 slot)
+{
+	return customModelSlotIndex(slot) >= 0 ? CUSTOMMODEL_FIRST + slot : -1;
+}
+
+s32 customModelModHeadCount(void)
+{
+	s32 count = 0;
+	cmReadConfig();
+	if (g_CmConfigFromMod) {
+		for (s32 i = 0; i < g_CmNumMeshes; i++) {
+			if (g_CmMeshes[i].ishead) count++;
+		}
+	}
+	return count;
+}
+
+s32 customModelModHeadAt(s32 index)
+{
+	cmReadConfig();
+	if (g_CmConfigFromMod && index >= 0) {
+		for (s32 i = 0; i < g_CmNumMeshes; i++) {
+			if (g_CmMeshes[i].ishead && index-- == 0) return g_CmMeshes[i].bodynum;
+		}
+	}
+	return -1;
+}
+
+s32 customModelNeckBody(s32 bodynum)
+{
+	s32 i;
+
+	cmReadConfig();
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		struct cmmesh *mesh = &g_CmMeshes[i];
+		if (mesh->bodynum == bodynum && mesh->ok && mesh->neckbody >= 0) {
+			return mesh->neckbody;
+		}
+	}
+	return bodynum;
+}
+
+bool customModelMakeHeadVerticesWritable(s32 headnum, struct modelrodata_dl *rodata)
+{
+	struct cmmesh *mesh = cmHeadBankMesh(headnum);
+
+	if (!mesh) {
+		for (s32 i = 0; i < g_CmNumMeshes; i++) {
+			if (g_CmMeshes[i].bodynum == headnum && g_CmMeshes[i].ishead) {
+				mesh = &g_CmMeshes[i];
+				break;
+			}
+		}
+	}
+	if (mesh && mesh->ok) {
+		for (s32 j = 0; j < mesh->numpieces; j++) {
+			struct cmpiece *piece = &mesh->pieces[j];
+			if (rodata->vertices == piece->vtx) {
+				size_t size = ((piece->numvtx * sizeof(Vtx) + 7) & ~(size_t)7)
+						+ piece->numvtx * sizeof(Col);
+				Vtx *vertices = mempAlloc(ALIGN16(size), MEMPOOL_STAGE);
+
+				if (!vertices) {
+					return false;
+				}
+				// Each fitted head needs its own vertices and adjacent colours.
+				memcpy(vertices, piece->vtx, size);
+				rodata->vertices = vertices;
+				return true;
+			}
+		}
+	}
+	return true;
+}
+
+s32 customModelSpawnBody(s32 bodynum)
+{
+	s32 forced = sysArgGetInt("--custommodel-force", -1);
+
+	cmReadConfig();
+
+	if (forced >= 0 && forced < ARRAYCOUNT(g_HeadsAndBodies) - 1) {
+		return forced;
+	}
+
+	return bodynum;
+}
+
+s32 customModelForcedHead(s32 headnum)
+{
+	// --custommodel-headslot <slot>: a custom head ("head" line in
+	// models.txt) on the forced body
+	s32 cslot = sysArgGetInt("--custommodel-headslot", -1);
+	// --custommodel-head <bank slot>: a Perfect Random bank head on the
+	// forced body, for testing heads made by the Model Maker
+	s32 slot = sysArgGetInt("--custommodel-head", -1);
+
+	cmReadConfig();
+
+	if (cslot >= 0 && cslot < CUSTOMMODEL_HEAD_MAX && g_HeadsAndBodies[CUSTOMMODEL_FIRST + cslot].filenum) {
+		return CUSTOMMODEL_FIRST + cslot;
+	}
+
+	if (modHeadsSlotActive(slot)) {
+		modHeadsEnsureRows();
+		return modHeadsHeadnum(slot);
+	}
+
+	return headnum;
+}
+
+bool customModelForcing(void)
+{
+	return sysArgGetInt("--custommodel-force", -1) >= 0;
+}
+
+/* ------------------------------------------------------------ screenshot */
+
+// --custommodel-shot <prefix>: once the stage has run a moment, the nearest
+// chr wearing a custom body is held in place in front of the player and
+// photographed from the front, three-quarter, side and back
+// (<prefix>-0.bmp .. -3.bmp), then the game exits.
+extern void gfx_request_screenshot(const char *path);
+
+#define CMSHOT_START  120
+#define CMSHOT_GAP    25
+
+static struct chrdata *g_CmShotChr = NULL;
+static s32 g_CmShotStart = -1;  // frame the shots count from (after any intro cutscene)
+
+static bool cmIsCustomBody(s32 bodynum)
+{
+	s32 i;
+
+	// The forced body too, so an original body can be shot for comparison
+	if (bodynum == sysArgGetInt("--custommodel-force", -1)) {
+		return true;
+	}
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		if (g_CmMeshes[i].bodynum == bodynum && g_CmMeshes[i].ok) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void customModelDumpHeadsTick(void);
+
+void customModelShotTick(void)
+{
+	static const f32 turns[] = { 0.0f, 0.6f, 1.5707964f, 3.1415927f };
+	const char *prefix = sysArgGetString("--custommodel-shot");
+	struct player *player = g_Vars.currentplayer;
+	s32 frame = g_Vars.lvframenum;
+	s32 shot;
+
+	customModelDumpHeadsTick();
+
+	if (!prefix || !player || !player->prop) {
+		return;
+	}
+
+	// Count from when the player has control (an intro cutscene plays first)
+	if (g_CmShotStart < 0) {
+		if (g_Vars.in_cutscene || frame < 30) {
+			if (frame > 60 * 120) {
+				sysLogPrintf(LOG_WARNING, "customModel: shot: still in a cutscene");
+				exit(1);
+			}
+			return;
+		}
+
+		g_CmShotStart = frame;
+	}
+
+	frame = frame - g_CmShotStart + 30;
+
+	if (frame < CMSHOT_START - 30) {
+		return;
+	}
+
+	if (g_CmShotChr == NULL) {
+		f32 best = 1e30f;
+		s32 i;
+
+		for (i = 0; i < g_NumChrSlots; i++) {
+			struct chrdata *chr = &g_ChrSlots[i];
+
+			if (chr->chrnum >= 0 && chr->prop && chr->model && cmIsCustomBody(chr->bodynum)) {
+				f32 dx = chr->prop->pos.x - player->prop->pos.x;
+				f32 dz = chr->prop->pos.z - player->prop->pos.z;
+
+				if (dx * dx + dz * dz < best) {
+					best = dx * dx + dz * dz;
+					g_CmShotChr = chr;
+				}
+			}
+		}
+
+		if (g_CmShotChr == NULL) {
+			if (frame > CMSHOT_START + 200) {
+				sysLogPrintf(LOG_WARNING, "customModel: shot: no chr with a custom body");
+				exit(1);
+			}
+			return;
+		}
+
+		sysLogPrintf(LOG_NOTE, "customModel: shot: chr %d body 0x%02x", g_CmShotChr->chrnum, g_CmShotChr->bodynum);
+	}
+
+	shot = (frame - CMSHOT_START) / CMSHOT_GAP;
+
+	if (shot >= (s32) ARRAYCOUNT(turns)) {
+		sysLogPrintf(LOG_NOTE, "customModel: shot: done");
+		exit(0);
+	}
+
+	{
+		struct chrdata *chr = g_CmShotChr;
+		struct coord look = player->cam_look;
+		struct coord pos;
+		f32 len = sqrtf(look.x * look.x + look.z * look.z);
+		f32 face;
+
+		if (len < 0.001f) {
+			look.x = 0;
+			look.z = 1;
+			len = 1;
+		}
+
+		{
+			// --custommodel-shot-dist: closer for heads
+			f32 dist = (f32) sysArgGetInt("--custommodel-shot-dist", 230);
+			pos.x = player->prop->pos.x + look.x / len * dist;
+			pos.y = player->prop->pos.y;
+			pos.z = player->prop->pos.z + look.z / len * dist;
+		}
+
+		face = atan2f(player->prop->pos.x - pos.x, player->prop->pos.z - pos.z);
+		face += turns[shot < 0 ? 0 : shot];
+
+		if (face >= 6.2831855f) {
+			face -= 6.2831855f;
+		}
+
+		chrStop(chr);
+		chrMoveToCheckedPos(chr, &pos, player->prop->rooms, face);
+
+		if (shot >= 0 && frame == CMSHOT_START + shot * CMSHOT_GAP + CMSHOT_GAP - 5) {
+			char path[512];
+			snprintf(path, sizeof(path), "%s-%d.bmp", prefix, shot);
+			gfx_request_screenshot(path);
+			sysLogPrintf(LOG_NOTE, "customModel: shot %s", path);
+
+			if (sysArgCheck("--custommodel-hittest")) {
+				// Run when the chr's matrices are fresh (customModelAfterMatrices)
+				g_CmHitTestShot = shot;
+			}
+		}
+	}
+}
+
+/* ------------------------------------------------------------- hit test */
+
+// --custommodel-hittest (with --custommodel-shot): at each shot, a grid of
+// shots from the camera at the chr, through the game's own tests: how many
+// pass through a hit box (modelTestForHit), and how many of those count as
+// a hit (func0f06bea0: the triangles under the hit box). Stock bodies hit
+// nearly every time the box is hit.
+static void cmHitTest(struct chrdata *chr, s32 shot)
+{
+	struct model *model = chr->model;
+	Mtxf *root = modelGetRootMtx(model);
+	f32 cx = root->m[3][0], cy = root->m[3][1], cz = root->m[3][2];
+	s32 gx, gy;
+	s32 boxes = 0, hits = 0, rays = 0;
+	s32 parts[32] = { 0 };
+
+	sysLogPrintf(LOG_NOTE, "customModel: hittest root (%.1f %.1f %.1f) scale %.3f mtx %p onscreen %d",
+			cx, cy, cz, model->scale, model->matrices, (chr->prop->flags & PROPFLAG_ONTHISSCREENTHISTICK) != 0);
+
+	for (gy = -19; gy <= 16; gy++) {
+		for (gx = -7; gx <= 7; gx++) {
+			struct coord pos = { 0, 0, 0 };
+			struct coord dir = { cx + gx * 5.0f, cy + gy * 5.0f, cz };
+			f32 len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+			struct modelnode *node = NULL;
+			struct modelnode *node2 = NULL;
+			struct modelnode *dlnode = NULL;
+			struct hitthing thing;
+			s32 hitpart = 0, mtxindex = 0;
+			f32 dist;
+
+			dir.x /= len;
+			dir.y /= len;
+			dir.z /= len;
+			rays++;
+
+			if (modelTestForHit(model, &pos, &dir, &node) <= 0) {
+				continue;
+			}
+
+			boxes++;
+
+			if (func0f06bea0(model, model->definition->rootnode, model->definition->rootnode, &pos, &dir,
+						&thing.pos, &dist, &node2, &hitpart, &mtxindex, &dlnode)) {
+				hits++;
+
+				if (hitpart >= 0 && hitpart < 32) {
+					parts[hitpart]++;
+				}
+			}
+		}
+	}
+
+	sysLogPrintf(LOG_NOTE, "customModel: hittest shot %d body 0x%02x: %d rays, %d through a hit box, %d hits (%d%%)",
+			shot, chr->bodynum, rays, boxes, hits, boxes ? hits * 100 / boxes : 0);
+	{
+		char line[256];
+		s32 n = 0, i;
+
+		for (i = 0; i < 32; i++) {
+			if (parts[i]) {
+				n += snprintf(line + n, sizeof(line) - n, " %d:%d", i, parts[i]);
+			}
+		}
+
+		sysLogPrintf(LOG_NOTE, "customModel: hittest parts%s", n ? line : " none");
+	}
+}
+
+void customModelAfterMatrices(struct chrdata *chr)
+{
+	if (g_CmHitTestShot >= 0 && chr == g_CmShotChr) {
+		cmHitTest(chr, g_CmHitTestShot);
+		g_CmHitTestShot = -1;
+	}
+}
+
+/* ------------------------------------------------------------- head dump */
+
+// --custommodel-dumpheads: for the Model Maker's head maker, writes each
+// stock female head's textures to data/models/heads/head-XXXX/: the ROM's
+// compressed data (tex-NNNN.bin, what a bank file replaces) and the decoded
+// pixels (tex-NNNN.raw) with their layout in index.txt.
+extern u8 EXT_SEG _texturesdataSegmentRomStart;
+
+static const s32 g_CmDumpHeads[] = {
+	HEAD_ANKA, HEAD_EILEEN_T, HEAD_EILEEN_H, HEAD_ALEX, HEAD_JULIANNE,
+	HEAD_LAURA, HEAD_SECRETARY, HEAD_DARK_COMBAT, HEAD_DARK_FROCK,
+};
+
+static struct tex *cmFindTexByData(void *data)
+{
+	struct tex *cur = g_TexSharedPool.head;
+
+	while (cur) {
+		if ((void *) cur->data == data) {
+			return cur;
+		}
+		if (!cur->next) {
+			break;
+		}
+		cur = (struct tex *) PHYS_TO_K0(cur->next);
+	}
+
+	return NULL;
+}
+
+static void cmDumpHead(s32 headnum)
+{
+	struct modeldef *modeldef = modeldefLoadToNew(g_HeadsAndBodies[headnum].filenum);
+	char dir[128], path[192];
+	FILE *index;
+	s32 i;
+
+	if (!modeldef) {
+		return;
+	}
+
+	fsCreateDir("models");
+	fsCreateDir("models/heads");
+	snprintf(dir, sizeof(dir), "models/heads/head-%04x", headnum);
+	fsCreateDir(dir);
+	snprintf(path, sizeof(path), "%s/index.txt", dir);
+	index = fsFileOpenWrite(path);
+
+	if (!index) {
+		return;
+	}
+
+	fprintf(index, "# head 0x%04x file %d: tex <num> <w> <h> <gbifmt> <depth> <lutmode> <numcolours> <rawbytes> <binbytes>\n",
+			headnum, g_HeadsAndBodies[headnum].filenum);
+
+	for (i = 0; i < modeldef->numtexconfigs; i++) {
+		struct textureconfig *cfg = &modeldef->texconfigs[i];
+		struct tex *tex = cmFindTexByData(cfg->textureptr);
+		s32 num, w, h, rawbytes, binbytes, ncol, rowbytes;
+		FILE *f;
+
+		if (!tex) {
+			fprintf(index, "# config %d: not a pooled texture\n", i);
+			continue;
+		}
+
+		num = tex->texturenum;
+		w = tex->width;
+		h = tex->height;
+		ncol = tex->lutmodeindex ? tex->unk0a + 1 : 0;
+
+		// Decoded bytes of the top image (rows padded as the decoder pads
+		// them), then for paletted ones the palette
+		if (tex->lutmodeindex) {
+			rowbytes = tex->depth == G_IM_SIZ_4b ? ((w + 15) & ~15) / 2 : (w + 7) & ~7;
+		} else if (tex->depth == G_IM_SIZ_32b) {
+			rowbytes = ((w + 3) & ~3) * 4;
+		} else if (tex->depth == G_IM_SIZ_16b) {
+			rowbytes = ((w + 3) & ~3) * 2;
+		} else if (tex->depth == G_IM_SIZ_8b) {
+			rowbytes = (w + 7) & ~7;
+		} else {
+			rowbytes = ((w + 15) & ~15) / 2;
+		}
+
+		rawbytes = rowbytes * h;
+
+		snprintf(path, sizeof(path), "%s/tex-%04x.raw", dir, num);
+		f = fsFileOpenWrite(path);
+
+		if (f) {
+			fwrite(tex->data, 1, rawbytes, f);
+			if (ncol) {
+				// The palette follows the image and any LODs: find it after all
+				// LOD images (sizes halve); write the whole tail to be safe
+				s32 lodbytes = 0, lw = w, lh = h, l;
+				for (l = 0; l < (tex->numlods ? tex->numlods : 1); l++) {
+					s32 rb = tex->depth == G_IM_SIZ_4b ? ((lw + 15) & ~15) / 2 : (lw + 7) & ~7;
+					lodbytes += (rb * lh + 7) & ~7;
+					lw = (lw + 1) >> 1;
+					lh = (lh + 1) >> 1;
+				}
+				fwrite(tex->data + lodbytes, 2, ncol, f);
+			}
+			fclose(f);
+		}
+
+		binbytes = g_Textures[num + 1].dataoffset - g_Textures[num].dataoffset;
+
+		if (binbytes > 0 && binbytes <= 4096) {
+			static u8 buf[4096 + 64] __attribute__((aligned(16)));
+			u32 off = g_Textures[num].dataoffset;
+
+			dmaExec(buf, (romptr_t) REF_SEG _texturesdataSegmentRomStart + (off & 0xfffffff8),
+					((uintptr_t) binbytes + (off & 7) + 0x1f) >> 4 << 4);
+			snprintf(path, sizeof(path), "%s/tex-%04x.bin", dir, num);
+			f = fsFileOpenWrite(path);
+
+			if (f) {
+				fwrite(buf + (off & 7), 1, binbytes, f);
+				fclose(f);
+			}
+		}
+
+		fprintf(index, "tex %04x %d %d %d %d %d %d %d %d numlods %d\n", num, w, h, tex->gbiformat, tex->depth,
+				tex->lutmodeindex, ncol, rawbytes, binbytes, tex->numlods);
+	}
+
+	fclose(index);
+
+	snprintf(path, sizeof(path), "%s/head", dir);
+	cmDumpAs(path, headnum, modeldef);
+
+	sysLogPrintf(LOG_NOTE, "customModel: dumped head 0x%04x (%d textures)", headnum, modeldef->numtexconfigs);
+}
+
+void customModelDumpHeadsTick(void)
+{
+	static bool done = false;
+	s32 i;
+
+	if (done || !sysArgCheck("--custommodel-dumpheads") || g_Vars.lvframenum < 30) {
+		return;
+	}
+
+	done = true;
+
+	for (i = 0; i < (s32) ARRAYCOUNT(g_CmDumpHeads); i++) {
+		cmDumpHead(g_CmDumpHeads[i]);
+	}
+}
+
+/* -------------------------------------------------------------- skin tint */
+
+// MOD: skin tint (ModelTest). A chr's body skin is tinted to match the skin
+// of the head it wears: the skin triangles of the body are found by their
+// colour (texture average times vertex colour), and the chr's own copy of
+// the vertex colours under them is multiplied towards the head's skin. Only
+// that chr changes; other chrs sharing the body keep theirs. --no-skintint
+// turns it off.
+
+#define CM_SKINCACHE 48
+
+struct cmskinmodel {
+	struct modeldef *modeldef;
+	bool skinfound;
+	f32 skin[3];                 // average skin colour, 0..1
+	s32 numnodes;
+	struct modelnode *nodes[CM_MAXJOINTS * 2];
+	u8 *isskin[CM_MAXJOINTS * 2];   // per colour entry
+	s32 numcols[CM_MAXJOINTS * 2];
+};
+
+static struct cmskinmodel g_CmSkinCache[CM_SKINCACHE];
+static s32 g_CmSkinCacheNext = 0;
+
+struct cmtexavg {
+	void *data;
+	f32 rgb[3];
+	bool valid;
+};
+
+static struct cmtexavg g_CmTexAvg[256];
+static s32 g_CmTexAvgCount = 0;
+
+static void cmC5551(u16 v, f32 *rgb)
+{
+	rgb[0] = ((v >> 11) & 31) / 31.0f;
+	rgb[1] = ((v >> 6) & 31) / 31.0f;
+	rgb[2] = ((v >> 1) & 31) / 31.0f;
+}
+
+static bool cmIsSkin(const f32 *c);
+
+static void cmAcc(const f32 *c, f32 *acc, s32 *n, f32 *sacc, s32 *sn)
+{
+	acc[0] += c[0]; acc[1] += c[1]; acc[2] += c[2];
+	(*n)++;
+
+	if (cmIsSkin(c)) {
+		sacc[0] += c[0]; sacc[1] += c[1]; sacc[2] += c[2];
+		(*sn)++;
+	}
+}
+
+static void cmAccResult(f32 *rgb, f32 *acc, s32 n, f32 *sacc, s32 sn)
+{
+	// Mostly skin (a face, an arm): its skin texels; otherwise the average
+	if (sn > 0 && sn * 4 >= n) {
+		rgb[0] = sacc[0] / sn; rgb[1] = sacc[1] / sn; rgb[2] = sacc[2] / sn;
+	} else if (n) {
+		rgb[0] = acc[0] / n; rgb[1] = acc[1] / n; rgb[2] = acc[2] / n;
+	}
+}
+
+static bool cmIsSkin(const f32 *c)
+{
+	f32 mx = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+	f32 mn = c[0] < c[1] ? (c[0] < c[2] ? c[0] : c[2]) : (c[1] < c[2] ? c[1] : c[2]);
+	f32 sat = mx > 0 ? (mx - mn) / mx : 0;
+
+	// Skin: red leads, green sits well under red and nearer red than blue
+	// does (khaki and olive cloth fail the last two)
+	return c[0] >= c[1] && c[1] >= c[2] * 0.9f && c[0] > 0.22f && sat > 0.12f && sat < 0.70f
+		&& (c[0] - c[1]) < 0.30f && (c[0] - c[2]) > 0.06f
+		&& c[1] < c[0] * 0.87f && (c[0] - c[1]) > (c[0] - c[2]) * 0.35f;
+}
+
+/**
+ * Average colour of the texture whose pixels start at data: a pooled game
+ * texture, a custom model's texture, or the white texel. False if unknown.
+ */
+static bool cmTextureAverage(void *data, f32 *rgb)
+{
+	s32 i, k;
+	struct tex *tex;
+
+	for (i = 0; i < g_CmTexAvgCount; i++) {
+		if (g_CmTexAvg[i].data == data) {
+			rgb[0] = g_CmTexAvg[i].rgb[0];
+			rgb[1] = g_CmTexAvg[i].rgb[1];
+			rgb[2] = g_CmTexAvg[i].rgb[2];
+			return g_CmTexAvg[i].valid;
+		}
+	}
+
+	rgb[0] = rgb[1] = rgb[2] = 1.0f;
+
+	if (data == g_CmWhiteTex) {
+		goto store;
+	}
+
+	// A custom model's texture: RGBA16, big-endian
+	for (k = 0; k < g_CmTexListCount; k++) {
+		struct cmtex *ct = g_CmTexList[k];
+
+		if ((void *) ct->pixels == data) {
+			f32 acc[3] = { 0, 0, 0 }, sacc[3] = { 0, 0, 0 };
+			s32 n = 0, sn = 0, p;
+
+			for (p = 0; p < ct->w * ct->h; p++) {
+				u16 v = ((u8 *) ct->pixels)[p * 2] << 8 | ((u8 *) ct->pixels)[p * 2 + 1];
+				f32 c[3];
+
+				if (!(v & 1)) {
+					continue;
+				}
+
+				cmC5551(v, c);
+				cmAcc(c, acc, &n, sacc, &sn);
+			}
+
+			cmAccResult(rgb, acc, n, sacc, sn);
+
+			goto store;
+		}
+	}
+
+	tex = cmFindTexByData(data);
+
+	if (tex) {
+		s32 w = tex->width, h = tex->height, x, y, n = 0, sn = 0;
+		f32 acc[3] = { 0, 0, 0 }, sacc[3] = { 0, 0, 0 };
+		u8 *px = tex->data;
+
+		if (tex->lutmodeindex) {
+			// Paletted: the palette follows the image and its LODs
+			s32 lodbytes = 0, lw = w, lh = h, l;
+			u16 *pal;
+
+			for (l = 0; l < (tex->numlods ? tex->numlods : 1); l++) {
+				s32 rb = tex->depth == G_IM_SIZ_4b ? ((lw + 15) & ~15) / 2 : (lw + 7) & ~7;
+				lodbytes += (rb * lh + 7) & ~7;
+				lw = (lw + 1) >> 1;
+				lh = (lh + 1) >> 1;
+			}
+
+			pal = (u16 *) (px + lodbytes);
+
+			for (y = 0; y < h; y++) {
+				for (x = 0; x < w; x++) {
+					s32 idx;
+					f32 c[3];
+					u16 v;
+
+					if (tex->depth == G_IM_SIZ_4b) {
+						u8 b = px[y * (((w + 15) & ~15) / 2) + x / 2];
+						idx = (x & 1) ? (b & 15) : (b >> 4);
+					} else {
+						idx = px[y * ((w + 7) & ~7) + x];
+					}
+
+					v = ((u8 *) &pal[idx])[0] << 8 | ((u8 *) &pal[idx])[1];
+
+					if (!(v & 1)) {
+						continue;
+					}
+
+					cmC5551(v, c);
+					cmAcc(c, acc, &n, sacc, &sn);
+				}
+			}
+		} else if (tex->gbiformat == G_IM_FMT_RGBA && tex->depth == G_IM_SIZ_16b) {
+			s32 stride = ((w + 3) & ~3) * 2;
+
+			for (y = 0; y < h; y++) {
+				for (x = 0; x < w; x++) {
+					u16 v = px[y * stride + x * 2] << 8 | px[y * stride + x * 2 + 1];
+					f32 c[3];
+
+					if (!(v & 1)) {
+						continue;
+					}
+
+					cmC5551(v, c);
+					cmAcc(c, acc, &n, sacc, &sn);
+				}
+			}
+		} else if (tex->gbiformat == G_IM_FMT_RGBA && tex->depth == G_IM_SIZ_32b) {
+			s32 stride = ((w + 3) & ~3) * 4;
+
+			for (y = 0; y < h; y++) {
+				for (x = 0; x < w; x++) {
+					u8 *p = &px[y * stride + x * 4];
+
+					if (p[3] < 128) {
+						continue;
+					}
+
+					{
+						f32 c[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
+						cmAcc(c, acc, &n, sacc, &sn);
+					}
+				}
+			}
+		} else {
+			// Grey formats: never skin
+			rgb[0] = rgb[1] = rgb[2] = 0.5f;
+			goto store;
+		}
+
+		cmAccResult(rgb, acc, n, sacc, sn);
+
+		goto store;
+	}
+
+	if (g_CmTexAvgCount < (s32) ARRAYCOUNT(g_CmTexAvg)) {
+		g_CmTexAvg[g_CmTexAvgCount].data = data;
+		g_CmTexAvg[g_CmTexAvgCount].valid = false;
+		g_CmTexAvgCount++;
+	}
+
+	return false;
+
+store:
+	if (g_CmTexAvgCount < (s32) ARRAYCOUNT(g_CmTexAvg)) {
+		g_CmTexAvg[g_CmTexAvgCount].data = data;
+		g_CmTexAvg[g_CmTexAvgCount].rgb[0] = rgb[0];
+		g_CmTexAvg[g_CmTexAvgCount].rgb[1] = rgb[1];
+		g_CmTexAvg[g_CmTexAvgCount].rgb[2] = rgb[2];
+		g_CmTexAvg[g_CmTexAvgCount].valid = true;
+		g_CmTexAvgCount++;
+	}
+
+	return true;
+}
+
+/**
+ * Walks one DL node's display list and marks the colour entries of its skin
+ * triangles; adds their colour to acc.
+ */
+static void cmSkinScanDl(struct modelnode *node, Gfx *gdl, Vtx *vertices, s32 numvertices, Col *cols, s32 numcols,
+		u8 *isskin, f32 *acc, s32 *accn)
+{
+	s32 slots[16];
+	s32 colbase = 0;
+	f32 texrgb[3] = { 1, 1, 1 };
+	bool texknown = false;
+	s32 n, i;
+
+	for (i = 0; i < 16; i++) {
+		slots[i] = -1;
+	}
+
+	for (n = 0; n < 8192; n++, gdl++) {
+		u8 cmd = (u8) (gdl->words.w0 >> 24);
+
+		if (cmd == (u8) G_ENDDL) {
+			break;
+		}
+
+		if (cmd == (u8) G_SETTIMG) {
+			texknown = cmTextureAverage((void *) (uintptr_t) gdl->words.w1, texrgb);
+		} else if (cmd == (u8) G_COL) {
+			colbase = (s32) ((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Col));
+		} else if (cmd == (u8) G_VTX) {
+			s32 start = (s32) ((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Vtx));
+			u32 b1 = gdl->bytes[GFX_W0_BYTE(1)];
+			s32 count = (s32) (b1 >> 4) + 1;
+			s32 v0 = (s32) (b1 & 0xf);
+			s32 v;
+
+			for (v = 0; v < count && v0 + v < 16; v++) {
+				s32 vi = start + v;
+				slots[v0 + v] = (vi >= 0 && vi < numvertices) ? colbase + vertices[vi].colour / 4 : -1;
+			}
+		} else if (cmd == (u8) G_TRI1 || cmd == (u8) G_TRI4) {
+			s32 tris[4][3];
+			s32 numtris, t;
+
+			if (cmd == (u8) G_TRI1) {
+				tris[0][0] = gdl->tri.tri.v[GFX_TRI_VTX(0)] / 10;
+				tris[0][1] = gdl->tri.tri.v[GFX_TRI_VTX(1)] / 10;
+				tris[0][2] = gdl->tri.tri.v[GFX_TRI_VTX(2)] / 10;
+				numtris = 1;
+			} else {
+				tris[0][0] = gdl->tri4.x1; tris[0][1] = gdl->tri4.y1; tris[0][2] = gdl->tri4.z1;
+				tris[1][0] = gdl->tri4.x2; tris[1][1] = gdl->tri4.y2; tris[1][2] = gdl->tri4.z2;
+				tris[2][0] = gdl->tri4.x3; tris[2][1] = gdl->tri4.y3; tris[2][2] = gdl->tri4.z3;
+				tris[3][0] = gdl->tri4.x4; tris[3][1] = gdl->tri4.y4; tris[3][2] = gdl->tri4.z4;
+				numtris = 4;
+			}
+
+			for (t = 0; t < numtris; t++) {
+				s32 e[3], k;
+				f32 c[3] = { 0, 0, 0 };
+				bool ok = true;
+
+				if (cmd == (u8) G_TRI4 && !tris[t][0] && !tris[t][1] && !tris[t][2]) {
+					continue;
+				}
+
+				for (k = 0; k < 3; k++) {
+					s32 sl = tris[t][k];
+					e[k] = (sl >= 0 && sl < 16) ? slots[sl] : -1;
+
+					if (e[k] < 0 || e[k] >= numcols) {
+						ok = false;
+						break;
+					}
+
+					c[0] += cols[e[k]].r / 255.0f / 3;
+					c[1] += cols[e[k]].g / 255.0f / 3;
+					c[2] += cols[e[k]].b / 255.0f / 3;
+				}
+
+				if (!ok || !texknown) {
+					continue;
+				}
+
+				c[0] *= texrgb[0];
+				c[1] *= texrgb[1];
+				c[2] *= texrgb[2];
+
+				// Textured: the texture decides; untextured (white texel):
+				// the vertex colour does
+				if (cmIsSkin(texrgb[0] > 0.99f && texrgb[1] > 0.99f && texrgb[2] > 0.99f ? c : texrgb)) {
+					for (k = 0; k < 3; k++) {
+						isskin[e[k]] = 1;
+					}
+
+					acc[0] += c[0];
+					acc[1] += c[1];
+					acc[2] += c[2];
+					(*accn)++;
+				}
+			}
+		}
+	}
+}
+
+static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 depth, f32 *acc, s32 *accn)
+{
+	for (; node && depth < 64; node = node->next) {
+		struct modelnode *child;
+
+		if ((node->type & 0xff) == MODELNODETYPE_DL && sm->numnodes < (s32) ARRAYCOUNT(sm->nodes)) {
+			struct modelrodata_dl *ro = &node->rodata->dl;
+			Gfx *gdls[2] = { ro->opagdl, ro->xlugdl };
+			s32 numcols = ro->numcolours;
+			Col *cols = (Col *) (((uintptr_t) (ro->vertices + ro->numvertices) + 7) & ~7);
+			u8 *isskin;
+			s32 g;
+
+			// Colour entries: the larger of numcolours and what the lists load
+			for (g = 0; g < 2; g++) {
+				if (gdls[g]) {
+					Gfx *gdl = ((uintptr_t) gdls[g] & 1)
+						? (Gfx *) ((uintptr_t) ro->colours + ((uintptr_t) UNSEGADDR(gdls[g]) & 0xffffff))
+						: gdls[g];
+					s32 n;
+
+					for (n = 0; n < 8192; n++, gdl++) {
+						u8 cmd = (u8) (gdl->words.w0 >> 24);
+
+						if (cmd == (u8) G_ENDDL) {
+							break;
+						}
+
+						if (cmd == (u8) G_COL) {
+							s32 base = (s32) ((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Col));
+							s32 count = (s32) ((gdl->words.w0 & 0xffff) / sizeof(Col));
+
+							if (base + count > numcols) {
+								numcols = base + count;
+							}
+						}
+					}
+				}
+			}
+
+			if (ro->vertices && (gdls[0] || gdls[1]) && numcols > 0) {
+				isskin = mempAlloc(ALIGN16(numcols), MEMPOOL_STAGE);
+
+				if (isskin) {
+					memset(isskin, 0, numcols);
+
+					for (g = 0; g < 2; g++) {
+						if (gdls[g]) {
+							Gfx *gdl = ((uintptr_t) gdls[g] & 1)
+								? (Gfx *) ((uintptr_t) ro->colours + ((uintptr_t) UNSEGADDR(gdls[g]) & 0xffffff))
+								: gdls[g];
+							cmSkinScanDl(node, gdl, ro->vertices, ro->numvertices, cols, numcols, isskin, acc, accn);
+						}
+					}
+
+					sm->nodes[sm->numnodes] = node;
+					sm->isskin[sm->numnodes] = isskin;
+					sm->numcols[sm->numnodes] = numcols;
+					sm->numnodes++;
+				}
+			}
+		}
+
+		child = cmNodeChild(node, false);
+
+		if (child) {
+			cmSkinScanWalk(sm, child, depth + 1, acc, accn);
+		}
+	}
+}
+
+static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef)
+{
+	struct cmskinmodel *sm;
+	f32 acc[3] = { 0, 0, 0 };
+	s32 accn = 0;
+	s32 i;
+
+	for (i = 0; i < CM_SKINCACHE; i++) {
+		if (g_CmSkinCache[i].modeldef == modeldef) {
+			return &g_CmSkinCache[i];
+		}
+	}
+
+	sm = &g_CmSkinCache[g_CmSkinCacheNext];
+	g_CmSkinCacheNext = (g_CmSkinCacheNext + 1) % CM_SKINCACHE;
+	memset(sm, 0, sizeof(*sm));
+	sm->modeldef = modeldef;
+
+	cmSkinScanWalk(sm, modeldef->rootnode, 0, acc, &accn);
+
+	if (accn > 0) {
+		sm->skinfound = true;
+		sm->skin[0] = acc[0] / accn;
+		sm->skin[1] = acc[1] / accn;
+		sm->skin[2] = acc[2] / accn;
+	}
+
+	return sm;
+}
+
+void customModelStageReset(void)
+{
+	// Modeldefs and pooled textures are freed with the stage, and their
+	// addresses come round again
+	memset(g_CmSkinCache, 0, sizeof(g_CmSkinCache));
+	g_CmSkinCacheNext = 0;
+	g_CmTexAvgCount = 0;
+}
+
+void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct modeldef *bodydef, struct modeldef *headdef)
+{
+	struct cmskinmodel *body, *head;
+	f32 ratio[3], target[3];
+	s32 i, k;
+
+	if (!model || !bodydef || !headdef || sysArgCheck("--no-skintint")) {
+		return;
+	}
+
+	body = cmSkinOf(bodydef);
+
+	if (!body->skinfound) {
+		return;
+	}
+	if (!modHeadsSkinTone(headnum, target)) {
+		head = cmSkinOf(headdef);
+		if (!head->skinfound) {
+			return;
+		}
+		memcpy(target, head->skin, sizeof(target));
+	}
+
+	for (k = 0; k < 3; k++) {
+		ratio[k] = target[k] / (body->skin[k] > 0.02f ? body->skin[k] : 0.02f);
+		ratio[k] = ratio[k] < 0.45f ? 0.45f : ratio[k] > 2.2f ? 2.2f : ratio[k];
+	}
+
+	if (fabsf(ratio[0] - 1) < 0.04f && fabsf(ratio[1] - 1) < 0.04f && fabsf(ratio[2] - 1) < 0.04f) {
+		return;
+	}
+
+	for (i = 0; i < body->numnodes; i++) {
+		struct modelnode *node = body->nodes[i];
+		union modelrwdata *rwdata = modelGetNodeRwData(model, node);
+		s32 n = body->numcols[i];
+		Col *src, *dst;
+		s32 e;
+		bool any = false;
+
+		for (e = 0; e < n; e++) {
+			if (body->isskin[i][e]) {
+				any = true;
+				break;
+			}
+		}
+
+		if (!any || !rwdata || !rwdata->dl.colours) {
+			continue;
+		}
+
+		src = rwdata->dl.colours;
+		dst = mempAlloc(ALIGN16(n * sizeof(Col)), MEMPOOL_STAGE);
+
+		if (!dst) {
+			return;
+		}
+
+		memcpy(dst, src, n * sizeof(Col));
+
+		for (e = 0; e < n; e++) {
+			if (body->isskin[i][e]) {
+				f32 r = dst[e].r * ratio[0], g = dst[e].g * ratio[1], b = dst[e].b * ratio[2];
+				dst[e].r = r > 255 ? 255 : (u8) r;
+				dst[e].g = g > 255 ? 255 : (u8) g;
+				dst[e].b = b > 255 ? 255 : (u8) b;
+			}
+		}
+
+		rwdata->dl.colours = dst;
+	}
+
+	{
+		static s32 logged = 0;
+
+		if (logged++ < 12) {
+			sysLogPrintf(LOG_NOTE, "customModel: skin tint body %d (%.2f %.2f %.2f) to head %d (%.2f %.2f %.2f)",
+					bodynum, body->skin[0], body->skin[1], body->skin[2], headnum, target[0], target[1], target[2]);
+		}
+	}
+}

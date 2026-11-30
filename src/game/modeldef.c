@@ -1,4 +1,5 @@
 #include "game/modheads.h"
+#include "game/modcustommodel.h"
 #include <ultra64.h>
 #include "constants.h"
 #include "prcompat.h"
@@ -123,6 +124,7 @@ struct modeldef *modeldefLoadHead(s32 headnum)
 	const s32 previous = modHeadsBeginLoad(headnum);
 
 	modeldef = modeldefLoadToNew(g_HeadsAndBodies[headnum].filenum);
+	customModelOnBodyLoaded(headnum, modeldef); // MOD: custom models (heads)
 	if (modHeadsSlotOf(headnum) >= 0) {
 		modHeadsLogLoad(headnum);
 	}

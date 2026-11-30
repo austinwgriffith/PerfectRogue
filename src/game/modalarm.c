@@ -17,6 +17,7 @@
 #include "game/modeldef.h"
 #include "game/modelmgr.h"
 #include "game/modoptions.h"
+#include "game/modheads.h"
 #include "game/modspawnedit.h"
 #include "game/modrandom.h"
 #include "game/modcareer.h"
@@ -101,7 +102,7 @@
  */
 
 #define MODALARM_MAXGUARDS (MODALARM_GUARDS_MAX + 12) // the list is as long as the count can go, plus a punishment wave
-#define MODALARM_MAXHEADS  16   // one loaded head per body/head pair
+#define MODALARM_MAXHEADS  128  // one loaded head per body/head pair, with the stage memory floor below
 #define MODALARM_MINDIST   800  // cm from the nearest player: not on top of them
 #define MODALARM_MAXDIST   4500 // and not so far that they never arrive
 #define MODALARM_TRIES     12   // waypoints tried per spawn attempt (more when many are up, see g_ModAlarmTriesNow)
@@ -419,9 +420,6 @@ static s32 modAlarmChooseGun(void)
  */
 static s32 modAlarmChooseBody(void)
 {
-	if (modRandomHasReinforcements()) {
-		return modRandomGuardBody(g_ModAlarmSpawningPunishment ? 2 : 1);
-	}
 	return g_ModAlarmLooks[rngRandom() % ARRAYCOUNT(g_ModAlarmLooks)].bodynum;
 }
 
@@ -2119,11 +2117,10 @@ static struct modeldef *modAlarmLoadHead(s32 headnum, s32 bodynum)
  * head number, and once the table is full the new guard wears one already
  * loaded rather than loading another.
  */
-static s32 modAlarmChooseHead(s32 bodynum, struct modeldef **headmodeldef)
+static s32 modAlarmChooseHead(s32 bodynum, s32 headnum, struct modeldef **headmodeldef)
 {
-	s32 headnum = modAlarmJoannaHead(bodynum);
 	s32 i;
-	if (modRandomHasReinforcements()) headnum = modRandomGuardHead(g_ModAlarmSpawningPunishment ? 2 : 1);
+	if (headnum < 0) headnum = modAlarmJoannaHead(bodynum);
 
 	if (headnum < 0) {
 		headnum = modAlarmOwnHead(bodynum);
@@ -2132,6 +2129,7 @@ static s32 modAlarmChooseHead(s32 bodynum, struct modeldef **headmodeldef)
 	if (headnum < 0) {
 		headnum = bodyChooseHead(bodynum);
 	}
+	headnum = modHeadsFilterNpc(bodynum, headnum, (u32)g_Vars.lvframenum);
 
 	*headmodeldef = NULL;
 
@@ -2236,7 +2234,7 @@ static s32 modAlarmNearestPlayer(struct coord *pos, f32 *dist)
  * the corpse reaper, which modAlarmTick() does for itself with better
  * knowledge of whose corpses they are.
  */
-static struct chrdata *modAlarmSpawn(s32 bodynum, struct coord *pos, RoomNum *rooms, f32 angle, bool asclone, bool hunter)
+static struct chrdata *modAlarmSpawn(s32 bodynum, s32 headnum, struct coord *pos, RoomNum *rooms, f32 angle, bool asclone, bool hunter)
 {
 	struct modeldef *headmodeldef = NULL;
 	struct coord pos2;
@@ -2245,7 +2243,6 @@ static struct chrdata *modAlarmSpawn(s32 bodynum, struct coord *pos, RoomNum *ro
 	struct prop *prop;
 	struct chrdata *chr;
 	u8 *ailist = NULL;
-	s32 headnum;
 
 	pos2 = *pos;
 	roomsCopy(rooms, rooms2);
@@ -2254,7 +2251,7 @@ static struct chrdata *modAlarmSpawn(s32 bodynum, struct coord *pos, RoomNum *ro
 		return NULL;
 	}
 
-	headnum = modAlarmChooseHead(bodynum, &headmodeldef);
+	headnum = modAlarmChooseHead(bodynum, headnum, &headmodeldef);
 
 #ifndef PLATFORM_N64
 	// Keep the converted mission's clone AI, but choose the head for the
@@ -2625,7 +2622,7 @@ static struct waypoint *modAlarmFindZoneWaypoint(s32 where, bool hunter)
  * The moment the zone has nowhere left to put one, this is the rule it always
  * was.
  */
-static bool modAlarmSpawnOne(s32 bodynum, const void *tmpl)
+static bool modAlarmSpawnOne(const void *tmpl)
 {
 	const bool hunter = modRandomHasReinforcements();
 	// 0 the rooms around a sealed room, to walk in from (Guards Walk In);
@@ -2636,6 +2633,13 @@ static bool modAlarmSpawnOne(s32 bodynum, const void *tmpl)
 	s32 toofar = 0;
 	s32 refused = 0;
 	s32 unreachable = 0;
+	s32 bodynum, headnum = -1;
+
+	if (hunter) {
+		modRandomGuardLook(g_ModAlarmSpawningPunishment ? 2 : 1, &bodynum, &headnum);
+	} else {
+		bodynum = modAlarmChooseBody();
+	}
 
 	for (attempt = 0; attempt < g_ModAlarmTriesNow; attempt++) {
 		struct waypoint *waypoint;
@@ -2713,7 +2717,7 @@ static bool modAlarmSpawnOne(s32 bodynum, const void *tmpl)
 		rooms[1] = -1;
 		angle = (rngRandom() % 360) * M_BADTAU / 360.0f;
 
-		chr = modAlarmSpawn(bodynum, &pad.pos, rooms, angle, tmpl != NULL, hunter);
+		chr = modAlarmSpawn(bodynum, headnum, &pad.pos, rooms, angle, tmpl != NULL, hunter);
 
 		if (chr == NULL) {
 			refused++;
@@ -3135,7 +3139,7 @@ static void modAlarmDealWave(s32 alive, s32 maxalive, s32 interval60)
 
 		attempts++;
 
-		if ((modAlarmUsesTemplates() && tmpl == NULL) || !modAlarmSpawnOne(modAlarmChooseBody(), tmpl)) {
+		if ((modAlarmUsesTemplates() && tmpl == NULL) || !modAlarmSpawnOne(tmpl)) {
 			if (++g_ModAlarmWaveFails >= MODALARM_WAVE_FAILS) {
 				g_ModAlarmWaveLeft = 0;
 			}
@@ -3344,7 +3348,7 @@ void modAlarmTick(void)
 		tmpl = modAlarmUsesTemplates() ? modAlarmChooseTemplate() : NULL;
 		if (modAlarmUsesTemplates() && !tmpl) return;
 		g_ModAlarmSpawningPunishment = true;
-		if (modAlarmSpawnOne(modAlarmChooseBody(), tmpl)) {
+		if (modAlarmSpawnOne(tmpl)) {
 			g_ModAlarmPunishmentPending--;
 			g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(60);
 #ifndef PLATFORM_N64
@@ -3391,7 +3395,7 @@ void modAlarmTick(void)
 
 		if (tmpl == NULL) {
 			g_ModAlarmCountdown60 = modAlarmGetRetry60();
-		} else if (modAlarmSpawnOne(modAlarmChooseBody(), tmpl)) {
+		} else if (modAlarmSpawnOne(tmpl)) {
 			g_ModAlarmCountdown60 = interval60;
 		} else {
 			g_ModAlarmCountdown60 = modAlarmGetRetry60();
@@ -3401,7 +3405,7 @@ void modAlarmTick(void)
 	}
 #endif
 
-	if (modAlarmSpawnOne(modAlarmChooseBody(), NULL)) {
+	if (modAlarmSpawnOne(NULL)) {
 		g_ModAlarmCountdown60 = interval60;
 	} else {
 		// No waypoint suited this frame; look again shortly

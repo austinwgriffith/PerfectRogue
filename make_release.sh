@@ -51,7 +51,8 @@ if [ -f "$PCBUILD/gamecontrollerdb.txt" ]; then
 fi
 
 # The game's extra data (data/sounds/: the ragdolls' sounds)
-cp -r port/data/. "$OUT/game/data/"
+cmake "-DDEST=$OUT/game/data" -P cmake/CopyReleaseData.cmake
+cmake "-DDEST=$OUT/game" -P cmake/CopyReleaseFonts.cmake
 
 cat > "$OUT/game/run_with_log.bat" <<'EOF'
 @echo off

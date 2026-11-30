@@ -2045,6 +2045,11 @@ u32 g_MpMaleHeads[] = {
 };
 
 // MOD: one of the stock male heads, for Perfect Random's generic guards.
+s32 mpGetMaleHeadCount(void)
+{
+	return ARRAYCOUNT(g_MpMaleHeads);
+}
+
 s32 mpGetMaleHeadId(u32 pick)
 {
 	return g_MpMaleHeads[pick % ARRAYCOUNT(g_MpMaleHeads)];

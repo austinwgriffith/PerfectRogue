@@ -2121,11 +2121,9 @@ struct menudialogdef g_MpPlayerStatsMenuDialog = {
 	&g_MpCompletedChallengesMenuDialog,
 };
 
-MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data, s32 mpheadnum, bool arg4)
+void mpCharacterHeadPreview(s32 operation, u32 params)
 {
 	f32 diffframe;
-	s32 headnum;
-
 	static struct modelpartvisibility visibility[] = {
 		{ MODELPART_HEAD_SUNGLASSES, false },
 		{ MODELPART_HEAD_EYESCLOSED, false },
@@ -2134,9 +2132,6 @@ MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem 
 	};
 
 	switch (operation) {
-	case MENUOP_GETOPTIONCOUNT:
-		data->carousel.value = mpGetNumHeads2();
-		break;
 	case MENUOP_11:
 #if VERSION >= VERSION_PAL_BETA
 		diffframe = g_Menus[g_MpPlayerNum].menumodel.curroty + 0.01f * g_Vars.diffframe60freal;
@@ -2147,38 +2142,16 @@ MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem 
 		g_Menus[g_MpPlayerNum].menumodel.newroty = diffframe;
 		g_Menus[g_MpPlayerNum].menumodel.curroty = diffframe;
 
-		if (mpheadnum < mpGetNumHeads2()) {
-			headnum = mpGetHeadId(mpheadnum);
-
-			g_Menus[g_MpPlayerNum].menumodel.newparams = MENUMODELPARAMS_SET_FILENUM(g_HeadsAndBodies[headnum].filenum);
-			g_Menus[g_MpPlayerNum].menumodel.isperfecthead = false;
-		} else {
-			headnum = mpGetBeauHeadId(func0f14a9f8(mpheadnum - mpGetNumHeads2()));
-
-			g_Menus[g_MpPlayerNum].menumodel.newparams = MENUMODELPARAMS_SET_FILENUM(g_HeadsAndBodies[headnum].filenum);
-			g_Menus[g_MpPlayerNum].menumodel.isperfecthead = true;
-			g_Menus[g_MpPlayerNum].menumodel.perfectheadnum = mpheadnum - mpGetNumHeads2();
-		}
-
+		g_Menus[g_MpPlayerNum].menumodel.newparams = params;
 		g_Menus[g_MpPlayerNum].menumodel.zoomtimer60 = 0;
 		g_Menus[g_MpPlayerNum].menumodel.partvisibility = visibility;
 		g_Menus[g_MpPlayerNum].menumodel.zoom = 30;
-		break;
-	case MENUOP_21:
-		if (!challengeIsFeatureUnlocked(mpGetHeadRequiredFeature(data->carousel.value))) {
-			return 1;
-		}
-		break;
-	case MENUOP_GETSELECTEDINDEX:
-		data->carousel.value = mpheadnum;
 		break;
 	case MENUOP_SET:
 	case MENUOP_FOCUS:
 #if VERSION >= VERSION_NTSC_1_0
 		g_Menus[g_MpPlayerNum].menumodel.loaddelay = 3;
 #endif
-
-		mpGetNumHeads2();
 
 		menuConfigureModel(&g_Menus[g_MpPlayerNum].menumodel, 0, 0, 0, 0, 0, 0, 1, MENUMODELFLAG_HASSCALE);
 
@@ -2195,6 +2168,46 @@ MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem 
 
 		g_Menus[g_MpPlayerNum].menumodel.newscale = 1;
 		g_Menus[g_MpPlayerNum].menumodel.zoom = 30;
+		break;
+	}
+
+}
+
+MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data, s32 mpheadnum, bool arg4)
+{
+	s32 headnum;
+
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->carousel.value = mpGetNumHeads2();
+		break;
+	case MENUOP_11:
+		if (mpheadnum < mpGetNumHeads2()) {
+			headnum = mpGetHeadId(mpheadnum);
+
+			mpCharacterHeadPreview(operation, MENUMODELPARAMS_SET_FILENUM(g_HeadsAndBodies[headnum].filenum));
+			g_Menus[g_MpPlayerNum].menumodel.isperfecthead = false;
+		} else {
+			headnum = mpGetBeauHeadId(func0f14a9f8(mpheadnum - mpGetNumHeads2()));
+
+			mpCharacterHeadPreview(operation, MENUMODELPARAMS_SET_FILENUM(g_HeadsAndBodies[headnum].filenum));
+			g_Menus[g_MpPlayerNum].menumodel.isperfecthead = true;
+			g_Menus[g_MpPlayerNum].menumodel.perfectheadnum = mpheadnum - mpGetNumHeads2();
+		}
+
+		break;
+	case MENUOP_21:
+		if (!challengeIsFeatureUnlocked(mpGetHeadRequiredFeature(data->carousel.value))) {
+			return 1;
+		}
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		data->carousel.value = mpheadnum;
+		break;
+	case MENUOP_SET:
+	case MENUOP_FOCUS:
+		mpGetNumHeads2();
+		mpCharacterHeadPreview(operation, 0);
 		break;
 	}
 

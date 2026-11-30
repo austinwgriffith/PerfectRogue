@@ -14,6 +14,8 @@
 #include "game/camera.h"
 #include "game/player.h"
 #include "game/modeldef.h"
+#include "game/modheads.h"
+#include "game/modcustommodel.h"
 #include "game/savebuffer.h"
 #include "game/menugfx.h"
 #include "game/menuitem.h"
@@ -1995,7 +1997,10 @@ Gfx *menuRenderModel(Gfx *gdl, struct menumodel *menumodel, s32 modeltype)
 
 					body0f02ce8c(bodynum, headnum, menumodel->bodymodeldef, menumodel->headmodeldef, totalfilelen * 0, &menumodel->bodymodel, false, 1);
 				} else {
-					totalfilelen = ALIGN64(fileGetInflatedSize(menumodel->newparams, LOADTYPE_MODEL)) + 0x4000;
+					const bool standaloneHead = MENUMODELPARAMS_IS_HEAD(menumodel->newparams);
+					const s32 previewHead = standaloneHead ? MENUMODELPARAMS_GET_MASTER_HEADNUM(menumodel->newparams) : -1;
+					const u32 filenum = standaloneHead ? g_HeadsAndBodies[previewHead].filenum : menumodel->newparams;
+					totalfilelen = ALIGN64(fileGetInflatedSize(filenum, LOADTYPE_MODEL)) + 0x4000;
 					if (1);
 
 #ifndef PLATFORM_N64
@@ -2006,9 +2011,12 @@ Gfx *menuRenderModel(Gfx *gdl, struct menumodel *menumodel, s32 modeltype)
 
 					menumodel->headnum = -1;
 					menumodel->bodynum = -1;
-					menumodel->bodymodeldef = modeldefLoad(menumodel->newparams, menumodel->allocstart, totalfilelen, &texpool);
+					const s32 previousHead = standaloneHead ? modHeadsBeginLoad(previewHead) : -1;
+					menumodel->bodymodeldef = modeldefLoad(filenum, menumodel->allocstart, totalfilelen, &texpool);
+					if (standaloneHead) customModelOnBodyLoaded(previewHead, menumodel->bodymodeldef);
+					if (standaloneHead) modHeadsEndLoad(previousHead);
 
-					fileGetLoadedSize(menumodel->newparams);
+					fileGetLoadedSize(filenum);
 					modelAllocateRwData(menumodel->bodymodeldef);
 					modelInit(&menumodel->bodymodel, menumodel->bodymodeldef, menumodel->rwdata, true);
 					animInit(&menumodel->bodyanim);

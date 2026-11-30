@@ -2,6 +2,7 @@
 #include <ultra64.h>
 #include "game/modrun.h"
 #include "game/modrandom.h"
+#include "game/modspawnedit.h"
 #include "game/modoptions.h"
 #include "game/modalarm.h"
 #include "constants.h"
@@ -1901,6 +1902,12 @@ void setupCreateProps(s32 stagenum)
 					}
 					break;
 				case OBJTYPE_AUTOGUN:
+					// MOD: Perfect Random takes the autosentries out of Area 51: Infiltration
+					// (the Spawn Customizer too, so nothing shoots at the editor)
+					if (stagenum == STAGE_INFILTRATION && (modRandomIsOn() || modSpawnEditIsOn())) {
+						break;
+					}
+
 					if (withobjs && (obj->flags2 & diffflag) == 0) {
 						setupCreateAutogun((struct autogunobj *)obj, index);
 					}

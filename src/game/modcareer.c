@@ -263,7 +263,7 @@ void modCareerModsText(char *buf, size_t size)
 extern struct prop *chrGiveWeaponWithAutoModel(struct chrdata *chr, s32 weaponnum, u32 flags);
 
 #define MODCAREER_MAXMEMO 512
-static struct { s32 chrnum; void *model; } g_ModCareerMemo[MODCAREER_MAXMEMO];
+static struct { s32 chrnum; void *model; bool grenadier; } g_ModCareerMemo[MODCAREER_MAXMEMO];
 
 static bool modCareerPercent(s32 chrnum, u32 salt, u32 pct)
 {
@@ -311,6 +311,7 @@ void modCareerTickMods(void)
 
 		g_ModCareerMemo[i].chrnum = chr->chrnum;
 		g_ModCareerMemo[i].model = chr->model;
+		g_ModCareerMemo[i].grenadier = false;
 
 		if (g_ModCareerModOn[MOD_SHIELDED] && modCareerPercent(chr->chrnum, 0x1111, 10)) {
 			chrSetShield(chr, 4.0f);
@@ -318,6 +319,7 @@ void modCareerTickMods(void)
 
 		if (g_ModCareerModOn[MOD_GRENADIERS] && modCareerPercent(chr->chrnum, 0x2222, 20)) {
 			chr->flags |= CHRFLAG0_CAN_THROW_GRENADES;
+			g_ModCareerMemo[i].grenadier = true;
 		}
 
 		if (modCareerAkimboChance() && modCareerPercent(chr->chrnum, 0x3333, modCareerAkimboChance())
@@ -559,7 +561,8 @@ static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
 	"Free Friend Phone",
 	"Free Arm the Civs",
 	"+50% Civ Kill Shield", // 50% more shield on a civilian kill
-	"Knife Expert",         // max knives; a knife kills in one hit, shield or not
+	[MODCAREER_PERM_PSYCHOSIS_KNIVES] = "Psychosis Knives",
+	[MODCAREER_PERM_KNIFE] = "Knife Expert",         // max knives; a knife kills in one hit, shield or not
 };
 static bool g_ModCareerPerm[MODCAREER_PERM_COUNT];
 static bool g_ModCareerPermNew[MODCAREER_PERM_COUNT]; // taken at the start of this mission
@@ -951,6 +954,11 @@ void modCareerTick(void)
 		modRunFillKnives();
 	}
 
+	if (g_ModCareerPerm[MODCAREER_PERM_PSYCHOSIS_KNIVES]) {
+		invGiveSingleWeapon(WEAPON_PSYCHOSIS_KNIFE);
+		bgunSetAmmoQuantity(AMMOTYPE_PSYCHOSIS_KNIFE, 3);
+	}
+
 	memset(g_ModCareerPermNew, 0, sizeof(g_ModCareerPermNew));
 
 	for (s32 i = 0; i < 2; i++) {
@@ -1160,6 +1168,19 @@ static void modCareerPoolBuild(void)
 				strcat(g_ModCareerOff, strlen(g_ModCareerOff) == 0 ? ",-4," : "-4,");
 			}
 		}
+
+		// Bunker 2 (2026-11-26): a designed level, off until ticked on the Gauntlet page
+		if (g_ModCareerPoolCount < MODCAREER_MAXPOOL) {
+			const bool firstBunker = strstr(g_ModCareerOff, ",-5,") == NULL;
+
+			modCareerPoolAdd(MODCAREER_KIND_GEN, LEVELGEN_POOLID(LG_LAYOUT_BUNKER2), "(GEN) Bunker 3");
+			if (firstBunker && !wason) {
+				modCareerPoolSetPicked(g_ModCareerPoolCount - 1, false);
+			}
+			if (firstBunker && strlen(g_ModCareerOff) + 4 < sizeof(g_ModCareerOff)) {
+				strcat(g_ModCareerOff, strlen(g_ModCareerOff) == 0 ? ",-5," : "-5,");
+			}
+		}
 	}
 #endif
 }
@@ -1208,6 +1229,7 @@ bool modCareerPoolMapVisible(s32 index)
 	static const s32 funStages[] = {
 		STAGE_DEFECTION, STAGE_INVESTIGATION, STAGE_VILLA, STAGE_CHICAGO,
 		STAGE_G5BUILDING, STAGE_AIRFORCEONE, STAGE_DEFENSE,
+		STAGE_AIRBASE, STAGE_INFILTRATION,
 		STAGE_MP_SKEDAR, STAGE_MP_PIPES, STAGE_MP_RAVINE, STAGE_MP_G5BUILDING,
 		STAGE_MP_SEWERS, STAGE_MP_WAREHOUSE, STAGE_MP_GRID, STAGE_MP_RUINS,
 		STAGE_MP_AREA52, STAGE_MP_BASE, STAGE_MP_FORTRESS, STAGE_MP_VILLA,
@@ -1421,6 +1443,16 @@ s32 modCareerGrenadierChance(void)
 	return g_ModCareerOn && g_ModCareerModOn[MOD_GRENADIERS] ? 20 : 0;
 }
 
+/** True when the Gauntlet's "20% of enemies throw grenades" gave [chr] its grenades. */
+bool modCareerChrIsGrenadier(struct chrdata *chr)
+{
+	s32 i = chr - g_ChrSlots;
+
+	return g_ModCareerOn && g_ModCareerModOn[MOD_GRENADIERS] && i >= 0 && i < MODCAREER_MAXMEMO && i < g_NumChrSlots
+		&& g_ModCareerMemo[i].chrnum == chr->chrnum && g_ModCareerMemo[i].model == chr->model
+		&& g_ModCareerMemo[i].grenadier;
+}
+
 /** Percent of guards that dual wield: the ramp's steps (Difficulty Increase). */
 s32 modCareerAkimboChance(void)
 {
@@ -1585,7 +1617,7 @@ static bool modCareerEnter(void)
 		sysLogPrintf(LOG_NOTE, "gauntlet: generated level, layout %d, seed %u", layout, genseed);
 
 		// the entry's layout, for this level only (-1, an old entry: the seed's)
-		modLevelGenForceTheme((layout >= 0 && layout < LG_LAYOUT_COUNT) || layout == LG_LAYOUT_STATION ? layout : -1, -1);
+		modLevelGenForceTheme((layout >= 0 && layout < LG_LAYOUT_COUNT) || layout == LG_LAYOUT_STATION || layout == LG_LAYOUT_BUNKER2 ? layout : -1, -1);
 		started = levelgenStart(genseed, g_LevelGenSizeSetting);
 		modLevelGenForceTheme(-1, -1);
 

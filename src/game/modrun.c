@@ -17,6 +17,7 @@
 #include "game/modrandom.h"
 #include "game/modcareer.h"
 #include "game/modrun.h"
+#include "game/modcustommodel.h" // MOD: custom models
 #include "game/modbounds.h"
 #include "game/modstress.h"
 #include "game/modspawnedit.h"
@@ -3447,6 +3448,9 @@ void modRunTick(void)
 
 	// a generated level says which one it is (levelgenstage.c)
 	levelgenTick();
+
+	// --custommodel-shot: pictures of a custom body (modcustommodel.c)
+	customModelShotTick();
 
 	// --selftest-stress: the guard-cap stress test (modstress.c)
 	if (g_StressGuards > 0) {

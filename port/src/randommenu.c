@@ -11,6 +11,8 @@
 #include "game/modcareer.h"
 #include "game/modghost.h"
 #include "game/modoptions.h"
+#include "game/modheads.h"
+#include "config.h"
 #include "game/modrandom.h"
 #include "game/modrun.h"
 #include "game/modspawnedit.h"
@@ -134,7 +136,7 @@ static s32 levelGenMenuLayout(s32 option)
 			return layout;
 		}
 	}
-	return LG_LAYOUT_STATION;
+	return option == LG_LAYOUT_COUNT ? LG_LAYOUT_BUNKER2 : LG_LAYOUT_STATION;   // (the last two: the station, then Bunker 2)
 }
 
 static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct menuitem *item, union handlerdata *data)
@@ -143,7 +145,7 @@ static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct men
 	case MENUOP_CHECKDISABLED:
 		return !levelgenIsStage(LEVELGEN_STAGENUM);
 	case MENUOP_GETOPTIONCOUNT:
-		data->dropdown.value = LG_LAYOUT_COUNT;   // Random, the layouts but the two removed, the station
+		data->dropdown.value = LG_LAYOUT_COUNT + 1;   // Random, the layouts but the two removed, the station, Bunker 2
 		break;
 	case MENUOP_GETOPTIONTEXT:
 		return (intptr_t)(data->dropdown.value == 0 ? "Random" : modLevelGenLayoutName(levelGenMenuLayout((s32)data->dropdown.value)));
@@ -154,7 +156,7 @@ static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct men
 		s32 k;
 
 		data->dropdown.value = 0;
-		for (k = 1; k < LG_LAYOUT_COUNT; k++) {
+		for (k = 1; k <= LG_LAYOUT_COUNT; k++) {
 			if (levelGenMenuLayout(k) == g_LevelGenLayoutSetting) {
 				data->dropdown.value = k;
 			}
@@ -844,7 +846,7 @@ static MenuItemHandlerResult menuhandlerGauntletPerm(s32 operation, struct menui
 static struct menuitem g_GauntletPermItems[] = {
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Kept for the rest of the run.\n", 0, NULL },
-	PERMSLOT(0), PERMSLOT(1), PERMSLOT(2), PERMSLOT(3), PERMSLOT(4),
+	PERMSLOT(0), PERMSLOT(1), PERMSLOT(2), PERMSLOT(3), PERMSLOT(4), PERMSLOT(5),
 	{ MENUITEMTYPE_END },
 };
 
@@ -1714,21 +1716,58 @@ static MenuItemHandlerResult menuhandlerRandomGuardModels(s32 operation, struct 
 		else if (operation == MENUOP_SET) *slot = modRandomModelId((s32)data->dropdown.value - 1) + 1;
 		return 0;
 	}
-	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = role < 0 ? ARRAYCOUNT(presets) : modRandomModelCount();
-	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)(role < 0 ? presets[data->dropdown.value] : modRandomModelName(data->dropdown.value));
-	else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = role < 0 ? modRandomModelPreset() : MAX(0, modRandomModelIndex(g_RandomGuardModels[role]));
-	else if (operation == MENUOP_SET) {
-		if (role < 0) modRandomApplyModelPreset(data->dropdown.value);
-		else g_RandomGuardModels[role] = modRandomModelId(data->dropdown.value);
+	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = ARRAYCOUNT(presets);
+	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)presets[data->dropdown.value];
+	else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = modRandomModelPreset();
+	else if (operation == MENUOP_SET) modRandomApplyModelPreset(data->dropdown.value);
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerGuardModelPool(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->list.value = modRandomModelCount();
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		return (intptr_t)modRandomModelName(data->list.value);
+	case MENUOP_GETSELECTEDINDEX:
+		data->list.value = 0x000fffff;
+		break;
+	case MENUOP_GETLISTITEMCHECKBOX:
+		data->list.unk04 = modRandomGuardModelPicked(item->param, modRandomModelId(data->list.value));
+		break;
+	case MENUOP_SET:
+		if (data->list.unk04 == 0) {
+			modRandomToggleGuardModel(item->param, modRandomModelId(data->list.value));
+		}
+		break;
 	}
 	return 0;
 }
+
+#define GUARD_MODEL_DIALOG(name, role, title) \
+	static struct menuitem name##Items[] = { \
+		{MENUITEMTYPE_LIST, role, 0, 0xb4, 0x80, menuhandlerGuardModelPool}, \
+		{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL}, \
+		{MENUITEMTYPE_END}, \
+	}; \
+	static struct menudialogdef name = { \
+		MENUDIALOGTYPE_DEFAULT, (uintptr_t)title, name##Items, NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL, \
+	}
+
+GUARD_MODEL_DIALOG(g_StageGuardModels, 0, "Stage Guard Models");
+GUARD_MODEL_DIALOG(g_HunterModels, 1, "Hunter Models");
+GUARD_MODEL_DIALOG(g_PunishmentModels, 2, "Punishment Models");
+GUARD_MODEL_DIALOG(g_RespawnModels, 3, "Respawn Models");
+#undef GUARD_MODEL_DIALOG
+
 static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_DROPDOWN, -1, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Preset", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Stage guards", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 1, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Hunters", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 3, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Respawn", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 2, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Punishment", 0, menuhandlerRandomGuardModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Stage guards\n", 0, (void *)&g_StageGuardModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Hunters\n", 0, (void *)&g_HunterModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Respawn\n", 0, (void *)&g_RespawnModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Punishment\n", 0, (void *)&g_PunishmentModels},
 	{MENUITEMTYPE_DROPDOWN, 5, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Civilian", 0, menuhandlerRandomGuardModels},
 	{MENUITEMTYPE_DROPDOWN, 4, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Co-op Partners", 0, menuhandlerRandomGuardModels},
 	{MENUITEMTYPE_DROPDOWN, 6, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Kill target", 0, menuhandlerRandomGuardModels},
@@ -1788,6 +1827,13 @@ static MenuItemHandlerResult menuhandlerRandomDebugMaxGrenades(s32 operation, st
 {
 	if (operation == MENUOP_GET) return g_ModRandomDebugMaxGrenades;
 	if (operation == MENUOP_SET) g_ModRandomDebugMaxGrenades = data->checkbox.value;
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerModdedFacesOnly(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return g_ModHeadsOnly;
+	if (operation == MENUOP_SET) g_ModHeadsOnly = data->checkbox.value;
 	return 0;
 }
 
@@ -1851,6 +1897,8 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Max grenades", 0, menuhandlerRandomDebugMaxGrenades },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Modded faces only", 0, menuhandlerModdedFacesOnly },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Add Alien War (performance)", 0, menuhandlerRandomDebugAlienWar },
 	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG,
@@ -1903,7 +1951,122 @@ static struct menudialogdef g_GuardVoicePackDialog = {
 };
 #endif
 
+static s32 g_CustomHeadCursor[MAX_PLAYERS][2];
+
+static s32 customHeadMenuHead(bool female)
+{
+	s32 *cursor = &g_CustomHeadCursor[g_MpPlayerNum][female];
+	if (*cursor >= modHeadsChoiceCount(female)) *cursor = 0;
+	return modHeadsChoiceAt(female, *cursor);
+}
+
+static char *menutextCustomHead(struct menuitem *item)
+{
+	static char text[64];
+	const bool female = item->param != 0;
+	const s32 head = customHeadMenuHead(female);
+	const s32 slot = modHeadsSlotOf(head);
+	const char *name = slot >= 0 ? modHeadsLabel(slot) : NULL;
+	if (name && name[0]) {
+		snprintf(text, sizeof(text), "%.*s\n", (int)strcspn(name, ":"), name);
+	} else {
+		snprintf(text, sizeof(text), "Head %d of %d\n",
+				g_CustomHeadCursor[g_MpPlayerNum][female] + 1, modHeadsChoiceCount(female));
+	}
+	return text;
+}
+
+static MenuItemHandlerResult menuhandlerCustomHeadBrowse(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const bool female = item->param != 0;
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT: data->carousel.value = modHeadsChoiceCount(female); break;
+	case MENUOP_GETSELECTEDINDEX:
+		customHeadMenuHead(female);
+		data->carousel.value = g_CustomHeadCursor[g_MpPlayerNum][female];
+		break;
+	case MENUOP_SET:
+		g_CustomHeadCursor[g_MpPlayerNum][female] = data->carousel.value;
+		mpCharacterHeadPreview(operation, 0);
+		break;
+	case MENUOP_FOCUS:
+		mpCharacterHeadPreview(operation, 0);
+		break;
+	}
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCustomHeadEnabled(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const bool female = item->param != 0;
+	const s32 head = customHeadMenuHead(female);
+
+	if (operation == MENUOP_GET) return modHeadsChoiceEnabled(female, head);
+	if (operation == MENUOP_SET && modHeadsSetChoice(female, head, data->checkbox.value)) configSave(CONFIG_PATH);
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCustomHeadReset(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		memset(g_ModHeadChoices[item->param], 0, sizeof(g_ModHeadChoices[0]));
+		configSave(CONFIG_PATH);
+	}
+	return 0;
+}
+
+static MenuDialogHandlerResult menudialogCustomHeadPreview(s32 operation, struct menudialogdef *dialog, union handlerdata *data)
+{
+	if (operation == MENUOP_TICK && g_Menus[g_MpPlayerNum].curdialog
+			&& g_Menus[g_MpPlayerNum].curdialog->definition == dialog) {
+		const s32 head = customHeadMenuHead(dialog->items[0].param != 0);
+		if (head >= 0) {
+			mpCharacterHeadPreview(MENUOP_11, MENUMODELPARAMS_SET_HEAD(head));
+			g_Menus[g_MpPlayerNum].menumodel.newposy = -18;
+		}
+	}
+	return 0;
+}
+
+#define CUSTOM_HEAD_ITEMS(sex) \
+	{ MENUITEMTYPE_LABEL, sex, MENUITEMFLAG_SELECTABLE_CENTRE, (uintptr_t)menutextCustomHead, 0, NULL }, \
+	{ MENUITEMTYPE_CAROUSEL, sex, 0, 0, 0x00000038, menuhandlerCustomHeadBrowse }, \
+	{ MENUITEMTYPE_CHECKBOX, sex, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Appear in missions", 0, menuhandlerCustomHeadEnabled }, \
+	{ MENUITEMTYPE_SELECTABLE, sex, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Restore Defaults\n", 0, menuhandlerCustomHeadReset }, \
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL }, \
+	{ MENUITEMTYPE_END }
+
+static struct menuitem g_MaleHeadItems[] = { CUSTOM_HEAD_ITEMS(0) };
+static struct menuitem g_FemaleHeadItems[] = { CUSTOM_HEAD_ITEMS(1) };
+#undef CUSTOM_HEAD_ITEMS
+
+static struct menudialogdef g_MaleHeadDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Male", g_MaleHeadItems,
+	menudialogCustomHeadPreview, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_0002, NULL,
+};
+
+static struct menudialogdef g_FemaleHeadDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Female", g_FemaleHeadItems,
+	menudialogCustomHeadPreview, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_0002, NULL,
+};
+
+static struct menuitem g_CustomHeadItems[] = {
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Male\n", 0, (void *)&g_MaleHeadDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Female\n", 0, (void *)&g_FemaleHeadDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_CustomHeadDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Custom Head", g_CustomHeadItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
 static struct menuitem g_PerfectRandomOptionsMenuItems[] = {
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Custom Head\n", 0, (void *)&g_CustomHeadDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Character Models\n", 0, (void *)&g_RandomGuardModelDialog },
 #ifdef PD_PHYSICS

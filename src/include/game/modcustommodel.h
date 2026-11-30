@@ -1,0 +1,70 @@
+#ifndef _IN_GAME_MODCUSTOMMODEL_H
+#define _IN_GAME_MODCUSTOMMODEL_H
+#include <ultra64.h>
+#include "types.h"
+
+/**
+ * MOD: custom character models (see claude/custom-models-plan.md).
+ *
+ * data/models/models.txt maps body numbers to OBJ meshes:
+ *     body 0x68 camisole_woman.obj
+ * The body keeps its own skeleton, hit boxes and head spot; its geometry is
+ * replaced by the OBJ's, whose groups j<N> are attached to the joint with
+ * matrix index N, in the body's rest pose (model units).
+ *
+ * Own body slots (Perfect Random's look selector lists them):
+ *     model <slot 0-31> <template body> <obj> <name shown in the selector>
+ *     model 0 0x68 maid_torn.obj Maid (Torn)
+ * Slot N is body CUSTOMMODEL_FIRST + N, a copy of the template body's row
+ * (file, gender, flags) drawn with the OBJ; the template itself is unchanged.
+ * Add neck=<donor body> before the display name if the OBJ uses a different
+ * body's neck geometry. If present, head=<slot> comes before neck=<donor body>.
+ *
+ * --custommodel-dump           write data/models/dump/body-XX-skeleton.txt and
+ *                              body-XX.obj for every body loaded (before any
+ *                              replacement), for authoring
+ * --custommodel-force <body>   every chr spawned from a setup uses that body
+ */
+
+#define CUSTOMMODEL_FIRST 200   // free rows; fits the u8 body numbers in setups
+#define CUSTOMMODEL_MAX   40
+#define CUSTOMMODEL_HEAD_MAX 32 // signed setup head IDs have 32 reserved slots
+
+// Custom models with their own slot ("model" lines), in slot order
+s32 customModelCount(void);
+s32 customModelSlotAt(s32 index);     // the slot of the index-th one, or -1
+s32 customModelSlotIndex(s32 slot);   // its index, or -1 when not defined
+const char *customModelName(s32 slot);
+s32 customModelHead(s32 slot);        // its paired custom head ("head=" on its line), or -1
+s32 customModelModHeadCount(void);
+s32 customModelModHeadAt(s32 index);
+s32 customModelBody(s32 slot);        // CUSTOMMODEL_FIRST + slot, or -1
+s32 customModelNeckBody(s32 bodynum); // neck donor if the custom mesh is loaded
+bool customModelMakeHeadVerticesWritable(s32 headnum, struct modelrodata_dl *rodata);
+
+// Call right after a body's modeldef is loaded from its file
+void customModelOnBodyLoaded(s32 bodynum, struct modeldef *modeldef);
+
+// The body a setup chr should use (the forced one with --custommodel-force)
+s32 customModelSpawnBody(s32 bodynum);
+
+// --custommodel-shot <prefix>: test pictures of a custom body (each frame)
+void customModelShotTick(void);
+
+// The head for a forced chr: a bank head with --custommodel-head <slot>
+s32 customModelForcedHead(s32 headnum);
+
+// MOD: skin tint. After a chr's head is on: its body skin is tinted towards
+// the head's skin, for that chr only
+void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct modeldef *bodydef, struct modeldef *headdef);
+
+// MOD: --custommodel-hittest, from chr.c once a chr's matrices are set
+void customModelAfterMatrices(struct chrdata *chr);
+
+// Forget per-stage caches (from bodyreset.c)
+void customModelStageReset(void);
+
+// True when --custommodel-force is active
+bool customModelForcing(void);
+
+#endif

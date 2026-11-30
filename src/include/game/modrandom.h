@@ -88,7 +88,7 @@ void modRandomTacticsQueuePunishment(struct chrdata *chr);
 bool modRandomTacticsTint(struct chrdata *chr, s32 *colour); // the tactics debug tint
 bool modRandomExplosiveTint(struct chrdata *chr, s32 *colour); // Explosive Exit: the red blinks before a blast
 void modRandomOnSurrender(struct chrdata *chr); // a guard that gives up stays given up
-void modRandomOnGunShotOut(struct chrdata *chr); // may make the guard surrender
+void modRandomOnDisarmed(struct chrdata *chr, bool shotgun); // handle a lost weapon
 bool modRandomChrExplosionImmune(struct chrdata *chr); // the terrorist event's
 bool modRandomChrCarriesAssaultRifle(s32 chrnum);
 bool modRandomNpcAssaultRifle(s32 chrnum, s32 *weaponnum, s32 *modelnum); // one guard in five: swap in an assault rifle
@@ -110,6 +110,12 @@ s32 modRandomGetWarzoneReserve(void);
 s32 modRandomGetStartingWeapon(void);
 s32 modRandomGetUtilityWeapon(void);
 s32 modRandomGetObjectiveTarget(void);
+bool modRandomIsActiveTargetChr(struct chrdata *chr);
+#ifndef PLATFORM_N64
+extern bool g_ModRandomObjectiveTest;
+extern bool g_ModRandomObjectiveTestCrowded;
+void modRandomObjectiveTestRendered(struct chrdata *chr);
+#endif
 bool modRandomObjectiveTargetIsPacify(void); // the target is to be knocked out: blue on the radar
 s32 modRandomTargetStatus(s32 chrnum);
 u32 modRandomGetSeed(void);

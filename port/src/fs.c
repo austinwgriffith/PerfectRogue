@@ -89,6 +89,15 @@ const char *fsFullPath(const char *relPath)
 			return pathBuf;
 		}
 	}
+	// Custom character models live in an optional mod beside the executable.
+	// An explicitly selected mod can override individual files above.
+	if (strncmp(relPath, "models/", 7) == 0 && exeDir[0]) {
+		struct stat st;
+		snprintf(pathBuf, FS_MAXPATH, "%s/mods/CustomModels/%s", exeDir, relPath);
+		if (stat(pathBuf, &st) == 0 && S_ISREG(st.st_mode)) {
+			return pathBuf;
+		}
+	}
 	// fall back to basedir
 	snprintf(pathBuf, FS_MAXPATH, "%s/%s", baseDir, relPath);
 	return pathBuf;

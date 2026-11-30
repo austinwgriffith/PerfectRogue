@@ -32,6 +32,7 @@ char *mpMenuTextDamageDealt(struct menuitem *item);
 MenuItemHandlerResult mpMedalMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data);
 char *mpMenuTitleStatsForPlayerName(struct menudialogdef *dialogdef);
 char *mpMenuTextUsernamePassword(struct menuitem *item);
+void mpCharacterHeadPreview(s32 operation, u32 params);
 MenuItemHandlerResult mpCharacterHeadMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data, s32 mpheadnum, bool arg4);
 char *mpMenuTextBodyName(struct menuitem *item);
 void func0f17b8f0(void);

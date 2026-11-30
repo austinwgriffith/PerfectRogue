@@ -4466,7 +4466,7 @@ void objLand(struct prop *prop, struct coord *arg1, struct coord *arg2, bool *em
 
 		if (weapon->weaponnum == WEAPON_BOLT) {
 			boltLand(weapon, arg1);
-		} else if (weapon->weaponnum == WEAPON_COMBATKNIFE) {
+		} else if (WEAPON_IS_KNIFE(weapon->weaponnum)) {
 			knifeLand(obj, arg1, arg2);
 		} else {
 			objLand2(obj, arg1, arg2);
@@ -7429,7 +7429,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 									|| weapon2->weaponnum == WEAPON_TRACERBUG
 									|| weapon2->weaponnum == WEAPON_TARGETAMPLIFIER
 									|| weapon2->weaponnum == WEAPON_BOLT
-									|| weapon2->weaponnum == WEAPON_COMBATKNIFE
+									|| WEAPON_IS_KNIFE(weapon2->weaponnum)
 									|| weapon2->weaponnum == WEAPON_ECMMINE
 									|| gsetHasFunctionFlags(&weapon2->gset, FUNCFLAG_STICKTOWALL)) {
 								stick = true;
@@ -7457,7 +7457,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 								struct defaultobj *embedobj = g_EmbedProp->obj;
 
 								if (weapon
-										&& (weapon->weaponnum == WEAPON_BOLT || weapon->weaponnum == WEAPON_COMBATKNIFE)
+										&& (weapon->weaponnum == WEAPON_BOLT || WEAPON_IS_KNIFE(weapon->weaponnum))
 										&& embedobj->type == OBJTYPE_WEAPON) {
 									stick = false;
 								}
@@ -7477,7 +7477,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										stick = false;
 									}
 
-									if (weapon && (weapon->weaponnum == WEAPON_BOLT || weapon->weaponnum == WEAPON_COMBATKNIFE)) {
+									if (weapon && (weapon->weaponnum == WEAPON_BOLT || WEAPON_IS_KNIFE(weapon->weaponnum))) {
 #if VERSION < VERSION_NTSC_1_0
 										if (hitobj->type == OBJTYPE_WEAPON) {
 											stick = false;
@@ -7486,7 +7486,8 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										if (hitobj->type == OBJTYPE_GLASS || hitobj->type == OBJTYPE_TINTEDGLASS) {
 											bgunPlayGlassHitSound(&prop->pos, prop->rooms, -1);
 
-											if ((hitobj->flags2 & OBJFLAG2_IMMUNETOGUNFIRE) == 0) {
+											if (weapon->weaponnum != WEAPON_PSYCHOSIS_KNIFE
+													&& (hitobj->flags2 & OBJFLAG2_IMMUNETOGUNFIRE) == 0) {
 												objTakeGunfire(hitobj, 100, &prop->pos, weapon->weaponnum, g_Vars.currentplayernum);
 												objDropRecursively(hitprop, false);
 												stick = false;
@@ -7504,7 +7505,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 						if (!handled && g_EmbedProp && obj->type == OBJTYPE_WEAPON) {
 							struct weaponobj *weapon = (struct weaponobj *) obj;
 
-							if (weapon->weaponnum == WEAPON_BOLT || weapon->weaponnum == WEAPON_COMBATKNIFE) {
+							if (weapon->weaponnum == WEAPON_BOLT || WEAPON_IS_KNIFE(weapon->weaponnum)) {
 								if (hitprop->type == PROPTYPE_CHR || (hitprop->type == PROPTYPE_PLAYER && hitprop->chr)) {
 									struct chrdata *hitchr = hitprop->chr;
 
@@ -7526,7 +7527,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 											playerSetShieldFrac(frac > 1.0f ? 1.0f : frac);
 										}
 
-										if (ownershield <= 0.0f) {
+										if (ownershield <= 0.0f && weapon->weaponnum != WEAPON_PSYCHOSIS_KNIFE) {
 											chrEmitSparks(hitchr, g_EmbedProp, g_EmbedHitPart, &sp5e8, &sp5f4, ownerprop ? ownerprop->chr : NULL);
 
 											if (g_EmbedProp->flags & PROPFLAG_ONTHISSCREENTHISTICK) {
@@ -7873,7 +7874,8 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 					if (obj->type == OBJTYPE_WEAPON) {
 						struct weaponobj *weapon = (struct weaponobj *) obj;
 
-						if (weapon->weaponnum == WEAPON_COMBATKNIFE && weapon->gunfunc == FUNC_SECONDARY) {
+						if ((weapon->weaponnum == WEAPON_COMBATKNIFE && weapon->gunfunc == FUNC_SECONDARY)
+								|| weapon->weaponnum == WEAPON_PSYCHOSIS_KNIFE) {
 							knifePlayWooshSound(obj);
 						} else if (weapon->weaponnum == WEAPON_ROCKET) {
 							if (cdresult == CDRESULT_COLLISION) {
@@ -7950,7 +7952,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 #else
 							if (projectile->unk0a4 < g_Vars.lvframenum - 2) {
 #endif
-								if (weapon->weaponnum == WEAPON_COMBATKNIFE || weapon->weaponnum == WEAPON_COMBATKNIFE) {
+								if (WEAPON_IS_KNIFE(weapon->weaponnum)) {
 									psCreate(0, prop, SFX_808B, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
 								} else if (weapon->weaponnum == WEAPON_GRENADE && weapon->gunfunc == FUNC_SECONDARY) {
 									u16 sp100[] = {SFX_0027, SFX_0028, SFX_0029, SFX_002A};
@@ -14528,7 +14530,18 @@ void objRenderProp(struct prop *prop, struct modelrenderdata *renderdata, bool x
 		}
 
 		renderdata->gdl = gdl;
+#ifndef PLATFORM_N64
+		const bool psychosisknife = obj->type == OBJTYPE_WEAPON && prop->weapon->weaponnum == WEAPON_PSYCHOSIS_KNIFE;
+		if (psychosisknife) {
+			gSPSetExtraGeometryModeEXT(renderdata->gdl++, G_KNIFE_TIP_WORLD_EXT);
+		}
+#endif
 		modelRender(renderdata, model);
+#ifndef PLATFORM_N64
+		if (psychosisknife) {
+			gSPClearExtraGeometryModeEXT(renderdata->gdl++, G_KNIFE_TIP_WORLD_EXT);
+		}
+#endif
 		gdl = renderdata->gdl;
 
 		if (obj->type == OBJTYPE_DOOR) {
@@ -17932,7 +17945,7 @@ void weaponPlayPickupSound(s32 weaponnum)
 {
 	s32 sound;
 
-	if (weaponnum == WEAPON_COMBATKNIFE || weaponnum == WEAPON_COMBATKNIFE) {
+	if (WEAPON_IS_KNIFE(weaponnum)) {
 		sound = SFX_PICKUP_KNIFE;
 	} else if (weaponnum == WEAPON_REMOTEMINE
 			|| weaponnum == WEAPON_PROXIMITYMINE
@@ -17964,6 +17977,11 @@ void weaponPlayPickupSound(s32 weaponnum)
 
 void ammotypeGetPickupMessage(char *dst, s32 ammotype, s32 qty)
 {
+	if (ammotype == AMMOTYPE_PSYCHOSIS_KNIFE) {
+		strcpy(dst, qty == 1 ? "Picked up a Psychosis Knife.\n" : "Picked up Psychosis Knives.\n");
+		return;
+	}
+
 	s32 playercount = PLAYERCOUNT();
 	s32 full = playercount <= 2
 		&& !(playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()));
@@ -18104,7 +18122,7 @@ s32 weaponGetPickupAmmoQty(struct weaponobj *weapon)
 
 	ammotype = bgunGetAmmoTypeForWeapon(weapon->weaponnum, 0);
 
-	if (weapon->weaponnum == WEAPON_COMBATKNIFE || weapon->weaponnum == WEAPON_BOLT) {
+	if (WEAPON_IS_KNIFE(weapon->weaponnum) || weapon->weaponnum == WEAPON_BOLT) {
 		return 1;
 	}
 
@@ -18629,7 +18647,7 @@ s32 objTestForPickup(struct prop *prop)
 		if (weapon->weaponnum == WEAPON_ROCKET
 				|| weapon->weaponnum == WEAPON_HOMINGROCKET
 				|| weapon->weaponnum == WEAPON_BOLT
-				|| weapon->weaponnum == WEAPON_COMBATKNIFE) {
+				|| WEAPON_IS_KNIFE(weapon->weaponnum)) {
 			if (obj->hidden & OBJHFLAG_PROJECTILE) {
 				return TICKOP_NONE;
 			}
@@ -20064,6 +20082,9 @@ bool doorIsUnlocked(struct prop *playerprop, struct prop *doorprop)
 {
 	struct doorobj *door = doorprop->door;
 	bool canopen = false;
+#ifndef PLATFORM_N64
+	if (modSpawnDoorLocked(door)) return false; // locked in the Spawn Customizer: "This door is locked."
+#endif
 	if (modAreMissionDoorsUnlocked()
 			&& (door->base.hidden & OBJHFLAG_LIFTDOOR) == 0) return true;
 
@@ -20994,6 +21015,14 @@ void doorFinishClose(struct doorobj *door)
  */
 void doorSetMode(struct doorobj *door, s32 newmode)
 {
+#ifndef PLATFORM_N64
+	// MOD: a door the Spawn Customizer locked does not open, whoever asks
+	// (the player, a guard, a script, a lift)
+	if (newmode == DOORMODE_OPENING && modSpawnDoorLocked(door)) {
+		return;
+	}
+#endif
+
 	if (newmode == DOORMODE_OPENING) {
 		if (door->mode == DOORMODE_IDLE || door->mode == DOORMODE_WAITING) {
 			doorStartOpen(door);

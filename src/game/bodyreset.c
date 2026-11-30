@@ -11,6 +11,7 @@
 #include "lib/rng.h"
 #include "data.h"
 #include "types.h"
+#include "game/modcustommodel.h"
 
 void bodiesReset(s32 stagenum)
 {
@@ -27,6 +28,8 @@ void bodiesReset(s32 stagenum)
 	for (i = 0; i < ARRAYCOUNT(g_HeadsAndBodies); i++) {
 		g_HeadsAndBodies[i].modeldef = NULL;
 	}
+
+	customModelStageReset(); // MOD: custom models' per-stage caches
 
 	var80062c80 = rngRandom() % g_NumBondBodies;
 	var80062b14 = 0;
