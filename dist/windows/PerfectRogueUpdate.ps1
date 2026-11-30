@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$repo = 'austinwgriffith/PerfectRouge'
+$repo = 'austinwgriffith/PerfectRogue'
 $asset = 'PerfectRogue-Windows-x86_64.zip'
 $headers = @{ 'User-Agent' = 'PerfectRogue-Updater'; Accept = 'application/vnd.github+json' }
 $stage = Join-Path $Work 'package'

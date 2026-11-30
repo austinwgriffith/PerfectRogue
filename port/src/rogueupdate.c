@@ -9,7 +9,7 @@
 #include "types.h"
 #include "versioninfo.h"
 
-#define ROGUE_RELEASES_URL "https://github.com/austinwgriffith/PerfectRouge/releases"
+#define ROGUE_RELEASES_URL "https://github.com/austinwgriffith/PerfectRogue/releases"
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>
