@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy and verify all non-system DLL imports for a Windows package."""
+"""Copy and verify the Windows package's non-system DLL dependencies."""
 
 import os
 import re
@@ -29,7 +29,11 @@ while pending:
         continue
     checked.add(binary.name.lower())
     output = subprocess.check_output(["objdump", "-p", str(binary)], text=True)
-    for name in imports.findall(output):
+    dependencies = imports.findall(output)
+    # sdl2-compat loads SDL3 at runtime, outside the PE import table.
+    if binary.name.lower() == "sdl2.dll" and b"sdl2-compat" in binary.read_bytes():
+        dependencies.append("SDL3.dll")
+    for name in dependencies:
         key = name.lower()
         if key in system_files or key.startswith(("api-ms-win-", "ext-ms-win-")):
             continue

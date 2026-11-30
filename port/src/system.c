@@ -102,7 +102,7 @@ void sysInit(void)
 {
 	startTick = sysGetMicroseconds();
 
-	if (!sysArgCheck("--no-log")) {
+	if (sysArgCheck("--log") && !sysArgCheck("--no-log")) {
 		sysLogSetPath(LOG_FNAME);
 	}
 

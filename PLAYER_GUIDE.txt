@@ -21,8 +21,9 @@ Contents
 -------------
   1. Put your own Perfect Dark ROM in the data folder, named
      pd.ntsc-final.z64 (NTSC 1.1 / "final"). The ROM isn't included.
-  2. Run pd.x86_64.exe. To report a problem, use run_with_log.bat instead:
-     it also writes pd.log next to the exe.
+  2. Run pd.x86_64.exe. Logging is off by default. To report a problem, use
+     run_with_log.bat or start the game with --log to write pd.log next to
+     the exe.
 
   Settings are saved in pd.ini. To go back to this build's defaults, delete
   pd.ini (or use Options > Extended > Physics > Preset > Default for the

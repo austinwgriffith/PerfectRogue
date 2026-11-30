@@ -19,7 +19,7 @@ jobs:
           update: true
           install: >-
             git make zip mingw-w64-x86_64-toolchain mingw-w64-x86_64-python
-            mingw-w64-x86_64-SDL2 mingw-w64-x86_64-zlib mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-SDL2 mingw-w64-x86_64-sdl3 mingw-w64-x86_64-zlib mingw-w64-x86_64-cmake
       - uses: actions/checkout@v4
       - name: Check source checkout for personal content
         run: python3 tools/check_release_checkout.py
@@ -33,6 +33,7 @@ jobs:
           cp build/pd.x86_64.exe build/PerfectRogueUpdate.ps1 package/
           export PD_MINGW_BIN="$(cygpath -w "$MINGW_PREFIX/bin")"
           python tools/package_windows_deps.py package
+          (cd package && python -c 'import ctypes, pathlib; ctypes.CDLL(str(pathlib.Path("SDL2.dll").resolve())).SDL_GetVersion')
           cmake -DDEST=package/data -P cmake/CopyReleaseData.cmake
           cmake -DDEST=package -P cmake/CopyReleaseFonts.cmake
           cp README.md PLAYER_GUIDE.txt LICENSE package/
@@ -122,9 +123,12 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Perfect Rogue build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Perfect Rogue beta build ${{ github.run_number }}
           body: |
             Windows, Linux, and macOS builds of Perfect Rogue.
+
+            Windows packages now include SDL3 when required by SDL2. Routine logging is off by default. Start the game with `--log` to enable it for troubleshooting.
 
             Place your own Perfect Dark NTSC 1.1 ROM in the data folder as `pd.ntsc-final.z64`. GoldenEye content requires a compatible GoldenEye 007 ROM in the same folder.
           files: releases/*
