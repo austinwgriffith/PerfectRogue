@@ -56,6 +56,7 @@
 #ifndef PLATFORM_N64
 #include <string.h>
 #include <stdio.h>
+#include "game/hudmsg.h"
 #include "game/artifact.h" // MOD: gun blocks glares - by joshuarwood (perfect_dark PR #714)
 #include "game/stagetable.h"
 #include "video.h"
@@ -13659,6 +13660,9 @@ Gfx *bgunDrawHud(Gfx *gdl)
 		}
 		x = viGetViewLeft() / g_ScaleX + (playercount == 1 ? 24 : 9);
 		y = bottom - textheight + 1;
+		if (hudmsgIsMissionTimerVisible()) {
+			y -= 16;
+		}
 		gdl = textRenderProjected(gdl, &x, &y, label, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				count ? 0x55ffffff : 0x999999a0, viGetWidth(), viGetHeight(), 0, 0);
 		if (align) {

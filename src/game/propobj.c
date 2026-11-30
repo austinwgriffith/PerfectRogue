@@ -134,10 +134,15 @@ u32 g_PlayersDetonatingMines = 0x00000000;
 s32 g_NextWeaponSlot = 0;
 s32 g_NextHatSlot = 0;
 struct linkliftdoorobj *g_LiftDoors = NULL;
-// Keep NPC calls from changing a lift's destination while it answers a player call.
+// Track accepted lift calls and NPCs holding lift doors open.
 static struct {
 	struct prop *lift;
 	s8 stopnum;
+	s32 arrived60;
+	s32 requested60;
+	struct prop *blocker;
+	s32 blocked60;
+	s32 blockerlast60;
 } g_LiftPlayerCalls[10];
 struct padlockeddoorobj *g_PadlockedDoors = NULL;
 struct safeitemobj *g_SafeItems = NULL;
@@ -210,15 +215,12 @@ bool doorCallLift(struct prop *doorprop, bool allowclose)
 					}
 #endif
 					for (liftnum = 0; liftnum < ARRAYCOUNT(g_Lifts); liftnum++) {
-						if (g_LiftPlayerCalls[liftnum].lift == link->lift) {
-							if (lift->levelcur == g_LiftPlayerCalls[liftnum].stopnum
-									&& lift->levelaim == g_LiftPlayerCalls[liftnum].stopnum) {
-								g_LiftPlayerCalls[liftnum].lift = NULL;
-							} else if (!allowclose) {
-								playercallblocked = true;
-							}
-							break;
-						}
+						if (g_Lifts[liftnum] == link->lift) break;
+					}
+					if (liftnum < ARRAYCOUNT(g_Lifts) && !allowclose
+							&& g_LiftPlayerCalls[liftnum].lift == link->lift
+							&& g_LiftPlayerCalls[liftnum].stopnum != link->stopnum) {
+						playercallblocked = true;
 					}
 
 					if (!playercallblocked) {
@@ -231,10 +233,7 @@ bool doorCallLift(struct prop *doorprop, bool allowclose)
 							handled = false;
 						} else {
 							bool vacant = true;
-							bool playerCanCallWithNpc = allowclose && g_Vars.stagenum == STAGE_AIRBASE && modRandomIsOn();
-#ifndef PLATFORM_N64
-							playerCanCallWithNpc |= allowclose && levelgenIsStage(g_Vars.stagenum);
-#endif
+							bool playerCanCallWithNpc = allowclose;
 							s32 numchrslots = chrsGetNumSlots();
 							s32 i;
 
@@ -244,14 +243,10 @@ bool doorCallLift(struct prop *doorprop, bool allowclose)
 								}
 							}
 
-							// Player calls take priority over NPC riders on these maps.
+							// Player calls take priority over NPC riders.
 							if (vacant && !playerCanCallWithNpc) {
 								for (i = 0; i < numchrslots; i++) {
-									/**
-									 * @bug: This is missing a chrIsDead check.
-									 * If a chr dies in a lift it can no longer be called.
-									 */
-									if (g_ChrSlots[i].prop && g_ChrSlots[i].lift == link->lift) {
+									if (g_ChrSlots[i].prop && !chrIsDead(&g_ChrSlots[i]) && g_ChrSlots[i].lift == link->lift) {
 										vacant = false;
 										break;
 									}
@@ -259,16 +254,17 @@ bool doorCallLift(struct prop *doorprop, bool allowclose)
 							}
 
 							if (vacant) {
-								if (allowclose) {
-									for (liftnum = 0; liftnum < ARRAYCOUNT(g_Lifts); liftnum++) {
-										if (g_Lifts[liftnum] == link->lift) {
-											g_LiftPlayerCalls[liftnum].lift = link->lift;
-											g_LiftPlayerCalls[liftnum].stopnum = link->stopnum;
-											break;
-										}
-									}
-								}
+								s32 oldaim = lift->levelaim;
 								liftGoToStop(lift, link->stopnum);
+								if (liftnum < ARRAYCOUNT(g_Lifts) && lift->levelaim == link->stopnum
+										&& (oldaim != link->stopnum || allowclose)
+										&& (g_LiftPlayerCalls[liftnum].lift != link->lift
+											|| g_LiftPlayerCalls[liftnum].stopnum != link->stopnum)) {
+									g_LiftPlayerCalls[liftnum].lift = link->lift;
+									g_LiftPlayerCalls[liftnum].stopnum = link->stopnum;
+									g_LiftPlayerCalls[liftnum].requested60 = g_Vars.lvframe60;
+									g_LiftPlayerCalls[liftnum].arrived60 = -1;
+								}
 							}
 							}
 						}
@@ -8832,6 +8828,23 @@ void liftTick(struct prop *prop)
 	s16 propnums[256];
 	s32 stop;
 
+	// A call owns the car until it arrives, then leaves time to board. If a
+	// script changes its destination or it cannot arrive, release the claim.
+	for (s32 i = 0; i < ARRAYCOUNT(g_Lifts); i++) {
+		if (g_LiftPlayerCalls[i].lift == prop) {
+			if (lift->levelaim != g_LiftPlayerCalls[i].stopnum
+					|| g_Vars.lvframe60 - g_LiftPlayerCalls[i].requested60 > TICKS(1800)) {
+				g_LiftPlayerCalls[i].lift = NULL;
+			} else if (lift->levelcur == lift->levelaim && lift->dist == 0 && lift->speed == 0) {
+				if (g_LiftPlayerCalls[i].arrived60 < 0) {
+					g_LiftPlayerCalls[i].arrived60 = g_Vars.lvframe60;
+				} else if (g_Vars.lvframe60 - g_LiftPlayerCalls[i].arrived60 >= TICKS(180)) {
+					g_LiftPlayerCalls[i].lift = NULL;
+				}
+			}
+			break;
+		}
+	}
 	lift->prevpos.x = prop->pos.x;
 	lift->prevpos.y = prop->pos.y;
 	lift->prevpos.z = prop->pos.z;
@@ -21400,6 +21413,54 @@ bool doorCalcIntendedFrac(struct doorobj *door)
  *
  * Chrs who are blocking a lift door may be warped out of the way.
  */
+#ifndef PLATFORM_N64
+static void liftClearDoorBlocker(struct doorobj *door, struct chrdata *chr)
+{
+	struct linkliftdoorobj *link;
+	s32 slot;
+
+	if (door->mode != DOORMODE_CLOSING || chrIsDead(chr) || !chr->model) return;
+	for (link = g_LiftDoors; link; link = link->next) {
+		if (link->door == door->base.prop && link->lift) break;
+	}
+	if (!link) return;
+	for (slot = 0; slot < ARRAYCOUNT(g_Lifts); slot++) {
+		if (g_Lifts[slot] == link->lift) break;
+	}
+	if (slot == ARRAYCOUNT(g_Lifts)) return;
+
+	if (g_LiftPlayerCalls[slot].blocker != chr->prop
+			|| g_Vars.lvframe60 - g_LiftPlayerCalls[slot].blockerlast60 > TICKS(2)) {
+		g_LiftPlayerCalls[slot].blocker = chr->prop;
+		g_LiftPlayerCalls[slot].blocked60 = g_Vars.lvframe60;
+	}
+	g_LiftPlayerCalls[slot].blockerlast60 = g_Vars.lvframe60;
+	if (g_Vars.lvframe60 - g_LiftPlayerCalls[slot].blocked60 < TICKS(120)) return;
+
+	// Move to a checked point on the same side of the doorway, never through
+	// a wall or onto an invalid floor. If no point is clear, leave the NPC.
+	struct pad pad;
+	struct coord pos;
+	RoomNum rooms[8];
+	f32 side;
+	padUnpack(door->base.pad, PADFIELD_NORMAL, &pad);
+	side = (chr->prop->pos.x - door->base.prop->pos.x) * pad.normal.x
+			+ (chr->prop->pos.z - door->base.prop->pos.z) * pad.normal.z;
+	side = side < 0 ? -1.0f : 1.0f;
+	pos = chr->prop->pos;
+	pos.x += pad.normal.x * side * 120.0f;
+	pos.z += pad.normal.z * side * 120.0f;
+	propSetPerimEnabled(chr->prop, false);
+	if (cdTestLos11(&chr->prop->pos, chr->prop->rooms, &pos, rooms, CDTYPE_BG)
+			&& cdFindGroundAtCyl(&pos, chr->radius, rooms, NULL, NULL) > -100000
+			&& cdTestVolume(&pos, chr->radius, rooms, CDTYPE_ALL, CHECKVERTICAL_YES, 180, -20) != CDRESULT_COLLISION) {
+		chrMoveToCheckedPos(chr, &pos, rooms, chrGetInverseTheta(chr));
+		g_LiftPlayerCalls[slot].blocker = NULL;
+	}
+	propSetPerimEnabled(chr->prop, true);
+}
+#endif
+
 void doorsCalcFrac(struct doorobj *door)
 {
 	bool checkcollision = false;
@@ -21459,6 +21520,12 @@ void doorsCalcFrac(struct doorobj *door)
 						struct chrdata *chr = blockerprop->chr;
 
 						chr->hidden |= CHRHFLAG_BLOCKINGDOOR;
+
+#ifndef PLATFORM_N64
+						if (loopdoor->base.hidden & OBJHFLAG_LIFTDOOR) {
+							liftClearDoorBlocker(loopdoor, chr);
+						}
+#endif
 
 #if VERSION >= VERSION_NTSC_1_0
 						// Consider warping the chr past the lift door

@@ -88,6 +88,33 @@ u8 hudmsgsAreActive(void)
 	return g_HudmsgsActive;
 }
 
+#ifndef PLATFORM_N64
+bool hudmsgIsMissionTimerVisible(void)
+{
+	bool allplayers = (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0)
+			&& g_InCutscene && g_MainIsEndscreen == 0 && g_Vars.currentplayernum == 0;
+
+	if (!optionsGetShowMissionTime(g_Vars.currentplayerstats->mpindex)
+			|| var80075d60 != 2 || g_Vars.normmplayerisrunning
+			|| g_Vars.stagenum == STAGE_CITRAINING
+			|| g_Vars.currentplayer->cameramode == CAMERAMODE_EYESPY
+			|| g_Vars.currentplayer->cameramode == CAMERAMODE_THIRDPERSON) {
+		return false;
+	}
+
+	for (s32 i = 0; i < g_NumHudMessages; i++) {
+		struct hudmessage *msg = &g_HudMessages[i];
+		if (msg->opacity && msg->alignv == 6
+				&& (msg->state == HUDMSGSTATE_FADINGIN || msg->state == HUDMSGSTATE_ONSCREEN
+					|| msg->state == HUDMSGSTATE_FADINGOUT)
+				&& (allplayers || msg->playernum == g_Vars.currentplayernum)) {
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
 s32 hudmsgIsZoomRangeVisible(void)
 {
 	return optionsGetShowZoomRange(g_Vars.currentplayerstats->mpindex)

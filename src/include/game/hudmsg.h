@@ -6,6 +6,9 @@
 
 u8 hudmsgsAreActive(void);
 s32 hudmsgIsZoomRangeVisible(void);
+#ifndef PLATFORM_N64
+bool hudmsgIsMissionTimerVisible(void);
+#endif
 Gfx *hudmsgRenderMissionTimer(Gfx *gdl, u32 alpha);
 Gfx *hudmsgRenderZoomRange(Gfx *gdl, u32 alpha);
 Gfx *hudmsgRenderBox(Gfx *gdl, s32 x1, s32 y1, s32 x2, s32 y2, f32 bgopacity, u32 bordercolour, f32 textopacity);

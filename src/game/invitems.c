@@ -2639,7 +2639,7 @@ struct weaponfunc_shootauto invfunc_reaper_shoot = {
 	&invrecoilsettings_reaper,
 	0, // recoverytime60
 	1.2, // damage
-	56, // spread
+	28, // spread
 	3, 9, 32, 28,
 	0, // recoildist
 	0, // recoilangle
