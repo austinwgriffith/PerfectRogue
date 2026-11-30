@@ -6,25 +6,27 @@
 #include "types.h"
 extern s32 g_RandomGuardModels[4]; // default, reinforcement, punishment, returning
 #define MOD_RANDOM_MODEL_POOL_SIZE 272
-extern char g_RandomGuardPools[4][MOD_RANDOM_MODEL_POOL_SIZE];
+enum {
+	MOD_MODEL_PARTNER = 4,
+	MOD_MODEL_CIVILIAN,
+	MOD_MODEL_KILL_TARGET,
+	MOD_MODEL_KO_TARGET,
+	MOD_MODEL_ROLE_COUNT
+};
+extern char g_RandomModelPools[MOD_MODEL_ROLE_COUNT][MOD_RANDOM_MODEL_POOL_SIZE];
 extern s32 g_RandomAllyModel; // co-op partners: 0 Velvet Dark, n the guard look n - 1
 // Civilian (slot 0), Kill target (1), KO target (2): 0 is the mode's own look,
 // n is look n - 1 of the guard list
 extern s32 g_RandomExtraModels[3];
-const char *modRandomExtraModelName(s32 value);
-s32 modRandomExtraBody(s32 slot, s32 defbody);
-s32 modRandomExtraHead(s32 slot, s32 defhead);
-s32 modRandomAllyModelCount(void);
-const char *modRandomAllyModelName(s32 value);
-s32 modRandomAllyBody(void);
-s32 modRandomAllyHead(void);
+const char *modRandomNpcLook(s32 role, s32 *body, s32 *head);
+const char *modRandomNpcLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head);
 s32 modRandomModelCount(void);
 s32 modRandomModelId(s32 index);
 s32 modRandomModelIndex(s32 id);
 s32 modRandomModelMax(void);
 const char *modRandomModelName(s32 model);
-bool modRandomGuardModelPicked(s32 role, s32 id);
-void modRandomToggleGuardModel(s32 role, s32 id);
+bool modRandomModelPicked(s32 role, s32 id);
+void modRandomToggleModel(s32 role, s32 id);
 void modRandomGuardLook(s32 role, s32 *body, s32 *head);
 void modRandomGuardLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head);
 bool modRandomBodyTakesFemaleHead(s32 bodynum); // a female body with a head socket

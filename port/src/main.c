@@ -325,10 +325,14 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomReinforcementModel", &g_RandomGuardModels[1], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomPunishmentModel", &g_RandomGuardModels[2], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomReturningGuardModel", &g_RandomGuardModels[3], 0, modRandomModelMax() - 1);
-	configRegisterString("Mod.RandomGuardModels", g_RandomGuardPools[0], sizeof(g_RandomGuardPools[0]));
-	configRegisterString("Mod.RandomReinforcementModels", g_RandomGuardPools[1], sizeof(g_RandomGuardPools[1]));
-	configRegisterString("Mod.RandomPunishmentModels", g_RandomGuardPools[2], sizeof(g_RandomGuardPools[2]));
-	configRegisterString("Mod.RandomReturningGuardModels", g_RandomGuardPools[3], sizeof(g_RandomGuardPools[3]));
+	configRegisterString("Mod.RandomGuardModels", g_RandomModelPools[0], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomReinforcementModels", g_RandomModelPools[1], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomPunishmentModels", g_RandomModelPools[2], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomReturningGuardModels", g_RandomModelPools[3], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomAllyModels", g_RandomModelPools[MOD_MODEL_PARTNER], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomCivilianModels", g_RandomModelPools[MOD_MODEL_CIVILIAN], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomKillTargetModels", g_RandomModelPools[MOD_MODEL_KILL_TARGET], MOD_RANDOM_MODEL_POOL_SIZE);
+	configRegisterString("Mod.RandomKOTargetModels", g_RandomModelPools[MOD_MODEL_KO_TARGET], MOD_RANDOM_MODEL_POOL_SIZE);
 	configRegisterInt("Mod.RandomAllyModel", &g_RandomAllyModel, 0, modRandomModelMax());
 	configRegisterInt("Mod.RandomCivilianModel", &g_RandomExtraModels[0], 0, modRandomModelMax());
 	configRegisterInt("Mod.RandomKillTargetModel", &g_RandomExtraModels[1], 0, modRandomModelMax());
@@ -390,5 +394,6 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 		configRegisterUInt(strFmt("Game.Player%d.CrosshairSize", i), &g_PlayerExtCfg[j].crosshairsize, 0, 4);
 		configRegisterInt(strFmt("Game.Player%d.CrosshairHealth", i), &g_PlayerExtCfg[j].crosshairhealth, 0, CROSSHAIR_HEALTH_ON_WHITE);
 		configRegisterInt(strFmt("Game.Player%d.UseKeyReloads", i), &g_PlayerExtCfg[j].usereloads, 0, false);
+		configRegisterInt(strFmt("Game.Player%d.HideThrowablesFromQuickSelect", i), &g_PlayerExtCfg[j].hidethrowables, 0, 1);
 	}
 }

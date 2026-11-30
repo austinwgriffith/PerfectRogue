@@ -1698,24 +1698,6 @@ static MenuItemHandlerResult menuhandlerRandomRespawn(s32 operation, struct menu
 static MenuItemHandlerResult menuhandlerRandomGuardModels(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	static const char *presets[] = {"Jo", "Maian", "Skedar", "dataDyne", "Carrington", "Femme Fatale", "Custom"};
-	s32 role = item->param == 255 ? -1 : item->param;
-	if (role == 4) {
-		// the co-op partners: Velvet Dark, then the same looks the guards have
-		if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = modRandomAllyModelCount();
-		else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)modRandomAllyModelName(data->dropdown.value);
-		else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = modRandomModelIndex(g_RandomAllyModel - 1) + 1;
-		else if (operation == MENUOP_SET) g_RandomAllyModel = modRandomModelId((s32)data->dropdown.value - 1) + 1;
-		return 0;
-	}
-	if (role >= 5 && role <= 7) {
-		// civilian, kill target, KO target: the mode's own look, then the guard looks
-		s32 *slot = &g_RandomExtraModels[role - 5];
-		if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = modRandomAllyModelCount();
-		else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)modRandomExtraModelName(data->dropdown.value);
-		else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = modRandomModelIndex(*slot - 1) + 1;
-		else if (operation == MENUOP_SET) *slot = modRandomModelId((s32)data->dropdown.value - 1) + 1;
-		return 0;
-	}
 	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = ARRAYCOUNT(presets);
 	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)presets[data->dropdown.value];
 	else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = modRandomModelPreset();
@@ -1725,21 +1707,28 @@ static MenuItemHandlerResult menuhandlerRandomGuardModels(s32 operation, struct 
 
 static MenuItemHandlerResult menuhandlerGuardModelPool(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+	const s32 role = item->param;
+	const s32 offset = role >= MOD_MODEL_PARTNER;
+
 	switch (operation) {
 	case MENUOP_GETOPTIONCOUNT:
-		data->list.value = modRandomModelCount();
+		data->list.value = modRandomModelCount() + offset;
 		break;
-	case MENUOP_GETOPTIONTEXT:
-		return (intptr_t)modRandomModelName(data->list.value);
+	case MENUOP_GETOPTIONTEXT: {
+		const s32 index = (s32)data->list.value - offset;
+		return (intptr_t)(index < 0
+				? (role == MOD_MODEL_PARTNER ? "Velvet Dark" : "Default")
+				: modRandomModelName(index));
+	}
 	case MENUOP_GETSELECTEDINDEX:
 		data->list.value = 0x000fffff;
 		break;
 	case MENUOP_GETLISTITEMCHECKBOX:
-		data->list.unk04 = modRandomGuardModelPicked(item->param, modRandomModelId(data->list.value));
+		data->list.unk04 = modRandomModelPicked(role, modRandomModelId((s32)data->list.value - offset));
 		break;
 	case MENUOP_SET:
 		if (data->list.unk04 == 0) {
-			modRandomToggleGuardModel(item->param, modRandomModelId(data->list.value));
+			modRandomToggleModel(role, modRandomModelId((s32)data->list.value - offset));
 		}
 		break;
 	}
@@ -1760,6 +1749,10 @@ GUARD_MODEL_DIALOG(g_StageGuardModels, 0, "Stage Guard Models");
 GUARD_MODEL_DIALOG(g_HunterModels, 1, "Hunter Models");
 GUARD_MODEL_DIALOG(g_PunishmentModels, 2, "Punishment Models");
 GUARD_MODEL_DIALOG(g_RespawnModels, 3, "Respawn Models");
+GUARD_MODEL_DIALOG(g_PartnerModels, MOD_MODEL_PARTNER, "Co-op Partner Models");
+GUARD_MODEL_DIALOG(g_CivilianModels, MOD_MODEL_CIVILIAN, "Civilian Models");
+GUARD_MODEL_DIALOG(g_KillTargetModels, MOD_MODEL_KILL_TARGET, "Kill Target Models");
+GUARD_MODEL_DIALOG(g_KoTargetModels, MOD_MODEL_KO_TARGET, "KO Target Models");
 #undef GUARD_MODEL_DIALOG
 
 static struct menuitem g_RandomGuardModelItems[] = {
@@ -1768,10 +1761,10 @@ static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Hunters\n", 0, (void *)&g_HunterModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Respawn\n", 0, (void *)&g_RespawnModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Punishment\n", 0, (void *)&g_PunishmentModels},
-	{MENUITEMTYPE_DROPDOWN, 5, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Civilian", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 4, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Co-op Partners", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 6, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Kill target", 0, menuhandlerRandomGuardModels},
-	{MENUITEMTYPE_DROPDOWN, 7, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"KO target", 0, menuhandlerRandomGuardModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Civilian\n", 0, (void *)&g_CivilianModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Co-op Partners\n", 0, (void *)&g_PartnerModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Kill target\n", 0, (void *)&g_KillTargetModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"KO target\n", 0, (void *)&g_KoTargetModels},
 	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL},
 	{MENUITEMTYPE_END},

@@ -55,8 +55,9 @@ static const s32 g_RandomGuardPresets[6][4] = {
 	{16,17,18,19}, {21,22,20,23}, {24,25,26,27},
 };
 s32 g_RandomGuardModels[4] = {16,17,18,19}; // dataDyne
-// Indexed by stable model ID. An empty string uses the legacy single choice.
-char g_RandomGuardPools[4][MOD_RANDOM_MODEL_POOL_SIZE];
+// Guard pools use stable model IDs. Other roles reserve position 0 for their
+// default look. An empty string uses the legacy single choice for that role.
+char g_RandomModelPools[MOD_MODEL_ROLE_COUNT][MOD_RANDOM_MODEL_POOL_SIZE];
 // The co-op partners' look: 0 is Velvet Dark, n is look n - 1 of the guard list
 s32 g_RandomAllyModel = 0;
 // Civilian, Kill target and KO target. Zero keeps the mission's default look.
@@ -69,7 +70,7 @@ s32 g_RandomExtraModels[3] = {0, 0, 0};
  * when models are added or removed. In the dropdown they come straight after
  * the fixed looks. */
 #define FIRST_CUSTOM_LOOK (FIRST_MP_LOOK + 128)
-_Static_assert(FIRST_CUSTOM_LOOK + CUSTOMMODEL_MAX < sizeof(g_RandomGuardPools[0]), "guard model pool storage");
+_Static_assert(FIRST_CUSTOM_LOOK + CUSTOMMODEL_MAX + 1 < MOD_RANDOM_MODEL_POOL_SIZE, "NPC model pool storage");
 
 static bool randomIsMpLook(s32 id)
 {
@@ -115,53 +116,64 @@ s32 modRandomModelIndex(s32 id)
 	return id >= 0 && id < (s32)NUM_FIXED_LOOKS ? id : -1;
 }
 
-static s32 randomGuardDefault(s32 role)
+static s32 randomModelDefault(s32 role)
 {
-	s32 id = g_RandomGuardModels[role];
-	return modRandomModelIndex(id) >= 0 ? id : 0;
+	s32 id;
+	if (role < MOD_MODEL_PARTNER) {
+		id = g_RandomGuardModels[role];
+		return modRandomModelIndex(id) >= 0 ? id : 0;
+	}
+	id = (role == MOD_MODEL_PARTNER ? g_RandomAllyModel
+			: g_RandomExtraModels[role - MOD_MODEL_CIVILIAN]) - 1;
+	return modRandomModelIndex(id) >= 0 ? id : -1;
 }
 
-static s32 randomGuardPool(s32 role, s32 *ids)
+static s32 randomModelPool(s32 role, s32 *ids)
 {
-	const char *pool = g_RandomGuardPools[role];
+	const char *pool = g_RandomModelPools[role];
+	const s32 offset = role >= MOD_MODEL_PARTNER;
 	s32 count = 0;
 
-	for (s32 id = 0; pool[id] && id < modRandomModelMax(); id++) {
-		if (pool[id] == '1' && modRandomModelIndex(id) >= 0) {
+	for (s32 i = 0; i < modRandomModelMax() + offset && pool[i]; i++) {
+		const s32 id = i - offset;
+		if (pool[i] == '1' && (id == -1 || modRandomModelIndex(id) >= 0)) {
 			ids[count++] = id;
 		}
 	}
 
 	if (count == 0) {
-		ids[count++] = randomGuardDefault(role);
+		ids[count++] = randomModelDefault(role);
 	}
 	return count;
 }
 
-bool modRandomGuardModelPicked(s32 role, s32 id)
+bool modRandomModelPicked(s32 role, s32 id)
 {
-	const char *pool = g_RandomGuardPools[role];
-
-	if (id >= 0 && id < strlen(pool) && pool[id] == '1') return true;
-	if (id != randomGuardDefault(role)) return false;
+	const char *pool = g_RandomModelPools[role];
+	const s32 index = id + (role >= MOD_MODEL_PARTNER);
+	if (index >= 0 && (size_t)index < strlen(pool) && pool[index] == '1') return true;
+	if (id != randomModelDefault(role)) return false;
 
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
-	s32 count = randomGuardPool(role, ids);
+	const s32 count = randomModelPool(role, ids);
 	return count == 1 && ids[0] == id;
 }
 
-void modRandomToggleGuardModel(s32 role, s32 id)
+void modRandomToggleModel(s32 role, s32 id)
 {
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
-	s32 count = randomGuardPool(role, ids);
-	char *pool = g_RandomGuardPools[role];
+	const s32 count = randomModelPool(role, ids);
+	const s32 offset = role >= MOD_MODEL_PARTNER;
+	const s32 length = modRandomModelMax() + offset;
+	char *pool = g_RandomModelPools[role];
 
-	if (modRandomModelIndex(id) < 0 || (count == 1 && ids[0] == id)) return;
+	if ((modRandomModelIndex(id) < 0 && !(offset && id == -1))
+			|| (count == 1 && ids[0] == id)) return;
 
-	for (s32 i = 0; i < modRandomModelMax(); i++) pool[i] = '0';
-	pool[modRandomModelMax()] = '\0';
-	for (s32 i = 0; i < count; i++) pool[ids[i]] = '1';
-	pool[id] = pool[id] == '1' ? '0' : '1';
+	memset(pool, '0', length);
+	pool[length] = '\0';
+	for (s32 i = 0; i < count; i++) pool[ids[i] + offset] = '1';
+	pool[id + offset] = pool[id + offset] == '1' ? '0' : '1';
 }
 
 static const char *randomModelName(s32 id)
@@ -179,15 +191,6 @@ static const char *randomModelName(s32 id)
 }
 
 const char *modRandomModelName(s32 index) { return randomModelName(modRandomModelId(index)); }
-s32 modRandomAllyModelCount(void) { return 1 + modRandomModelCount(); }
-const char *modRandomAllyModelName(s32 value)
-{
-	return value <= 0 ? "Velvet Dark" : modRandomModelName(value - 1);
-}
-const char *modRandomExtraModelName(s32 value)
-{
-	return value <= 0 ? "Default" : modRandomModelName(value - 1);
-}
 
 static s32 randomModelBody(s32 id, s32 fallback)
 {
@@ -245,17 +248,26 @@ static s32 randomModelHead(s32 id, s32 fallback)
 	return g_RandomGuardLooks[id].head;
 }
 
-s32 modRandomAllyBody(void) { return randomModelBody(g_RandomAllyModel - 1, BODY_DARK_COMBAT); }
-s32 modRandomAllyHead(void) { return randomModelHead(g_RandomAllyModel - 1, HEAD_VD); }
-
-s32 modRandomExtraBody(s32 slot, s32 defbody)
+static const char *randomResolveNpcLook(s32 id, s32 *body, s32 *head)
 {
-	return randomModelBody(slot >= 0 && slot < 3 ? g_RandomExtraModels[slot] - 1 : -1, defbody);
+	if (id < 0) return NULL;
+	*body = randomModelBody(id, *body);
+	*head = randomModelHead(id, *head);
+	return randomModelName(id);
 }
 
-s32 modRandomExtraHead(s32 slot, s32 defhead)
+const char *modRandomNpcLook(s32 role, s32 *body, s32 *head)
 {
-	return randomModelHead(slot >= 0 && slot < 3 ? g_RandomExtraModels[slot] - 1 : -1, defhead);
+	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
+	const s32 count = randomModelPool(role, ids);
+	return randomResolveNpcLook(ids[count > 1 ? rngRandom() % count : 0], body, head);
+}
+
+const char *modRandomNpcLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head)
+{
+	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
+	const s32 count = randomModelPool(role, ids);
+	return randomResolveNpcLook(ids[roll % count], body, head);
 }
 
 // The faces a Perfect Random female guard can wear: the stock female heads,
@@ -316,14 +328,14 @@ static void randomGuardResolveLook(s32 id, s32 *body, s32 *head)
 void modRandomGuardLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head)
 {
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
-	s32 count = randomGuardPool(role, ids);
+	s32 count = randomModelPool(role, ids);
 	randomGuardResolveLook(ids[roll % count], body, head);
 }
 
 void modRandomGuardLook(s32 role, s32 *body, s32 *head)
 {
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
-	s32 count = randomGuardPool(role, ids);
+	s32 count = randomModelPool(role, ids);
 	randomGuardResolveLook(ids[count > 1 ? rngRandom() % count : 0], body, head);
 }
 /**
@@ -340,14 +352,14 @@ void modRandomApplyModelPreset(s32 preset) {
 	if (preset < 0 || preset >= 6) return;
 	for (s32 i = 0; i < 4; i++) {
 		g_RandomGuardModels[i] = g_RandomGuardPresets[preset][i];
-		g_RandomGuardPools[i][0] = '\0';
+		g_RandomModelPools[i][0] = '\0';
 	}
 }
 s32 modRandomModelPreset(void) {
 	s32 looks[4];
 	for (s32 role = 0; role < 4; role++) {
 		s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
-		if (randomGuardPool(role, ids) != 1) return 6;
+		if (randomModelPool(role, ids) != 1) return 6;
 		looks[role] = ids[0];
 	}
 	for (s32 p = 0; p < 6; p++) {

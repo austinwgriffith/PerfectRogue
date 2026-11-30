@@ -119,6 +119,38 @@ jobs:
         run: |
           mkdir releases
           find artifacts -type f -exec cp {} releases/ \;
+          python3 - <<'PY'
+          import re
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          font_file = re.compile(r"mods/HD Text/(?:bottomup\.txt|(?:fonthandelgothic(?:sm|md|lg|xs)|fontnumeric)/(?:outlines/)?[0-9a-fA-F]{2}\.png)")
+          font_dir = re.compile(r"mods(?:/HD Text(?:/(?:fonthandelgothic(?:sm|md|lg|xs)|fontnumeric)(?:/outlines)?)?)?")
+
+          def check(path, entries):
+              files = set()
+              for name, is_dir, is_file in entries:
+                  name = name.removeprefix("./").rstrip("/")
+                  if not any(part.casefold() == "mods" for part in name.split("/")):
+                      continue
+                  if is_dir and font_dir.fullmatch(name):
+                      continue
+                  if not is_file or not font_file.fullmatch(name) or name in files:
+                      raise SystemExit(f"{path}: unexpected mod entry {name!r}")
+                  files.add(name)
+              if "mods/HD Text/bottomup.txt" not in files or len(files) != 723:
+                  raise SystemExit(f"{path}: incomplete HD font pack ({len(files)} files)")
+              print(f"{path}: verified {len(files)} HD font files")
+
+          for path in sorted(Path("releases").iterdir()):
+              if path.suffix == ".zip":
+                  with zipfile.ZipFile(path) as archive:
+                      check(path, ((item.filename, item.is_dir(), not item.is_dir() and (item.external_attr >> 28) != 0xA) for item in archive.infolist()))
+              elif path.name.endswith(".tar.gz"):
+                  with tarfile.open(path) as archive:
+                      check(path, ((item.name, item.isdir(), item.isfile()) for item in archive))
+          PY
           (cd releases && sha256sum * > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:
@@ -128,7 +160,11 @@ jobs:
           body: |
             Windows, Linux, and macOS builds of Perfect Rogue.
 
-            Windows packages now include SDL3 when required by SDL2. Routine logging is off by default. Start the game with `--log` to enable it for troubleshooting.
+            - Civilians, co-op partners, and kill and KO targets now support model pools. Kill and Pacify objectives name the selected model.
+            - Disarmed Pacify targets stay surrendered for the rest of the mission.
+            - Player Game Options can hide throwables from quick select. The option is enabled by default.
+
+            HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
 
             Place your own Perfect Dark NTSC 1.1 ROM in the data folder as `pd.ntsc-final.z64`. GoldenEye content requires a compatible GoldenEye 007 ROM in the same folder.
           files: releases/*

@@ -561,8 +561,9 @@ static void modSpawnEditModelLook(u8 kind, s32 *body, s32 *head)
 		modRandomGuardLookFromRoll(1, 0, body, head);
 		break;
 	case MODSPAWN_OBJECTIVE:
-		*body = modRandomExtraBody(1, BODY_CASSANDRA);
-		*head = modRandomExtraHead(1, HEAD_CASSANDRA);
+		*body = BODY_CASSANDRA;
+		*head = HEAD_CASSANDRA;
+		modRandomNpcLookFromRoll(MOD_MODEL_KILL_TARGET, 0, body, head);
 		break;
 	case MODSPAWN_ESCAPE:
 		*body = BODY_DARK_COMBAT;

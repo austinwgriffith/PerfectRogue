@@ -1795,6 +1795,19 @@ static MenuItemHandlerResult menuhandlerUseKeyReloads(s32 operation, struct menu
 	return 0;
 }
 
+static MenuItemHandlerResult menuhandlerHideThrowables(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GET:
+		return g_PlayerExtCfg[g_ExtMenuPlayer].hidethrowables;
+	case MENUOP_SET:
+		g_PlayerExtCfg[g_ExtMenuPlayer].hidethrowables = data->checkbox.value;
+		break;
+	}
+
+	return 0;
+}
+
 static MenuItemHandlerResult menuhandlerCrouchMode(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	static const char *opts[] = {
@@ -2130,6 +2143,14 @@ struct menuitem g_ExtendedGameMenuItems[] = {
 		(uintptr_t)"Use Key Reloads",
 		0,
 		menuhandlerUseKeyReloads,
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Hide throwables from quick select",
+		0,
+		menuhandlerHideThrowables,
 	},
 	{
 		MENUITEMTYPE_SELECTABLE,

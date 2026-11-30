@@ -283,6 +283,7 @@ bool modRandomAlienWarActive(void)
 #define MODRANDOM_STREAM_ALLY     11 // how many guards become buddy allies
 #define MODRANDOM_STREAM_FEMALE   12 // female model assigned to each guard
 #define MODRANDOM_STREAM_GUARDLOOK 14
+#define MODRANDOM_STREAM_TARGETLOOK 15
 #define MODRANDOM_STREAM_STARTGUN 13 // the player's one starting gun
 #define MODRANDOM_MAX_ALLIES       3
 #define MODRANDOM_BASE_CIVILIANS   3
@@ -306,6 +307,7 @@ struct modrandomtarget {
 	bool complete;
 	bool pacify; // knock her out rather than kill her
 	bool armed;  // she has been seen holding a gun (she surrenders once it is gone)
+	bool mustsurrender; // disarmed or surrendered, even after the objective completes
 	bool killedbyplayer; // a pacify target the player killed rather than knocked out
 	bool relocated;
 	bool relocateRequested;
@@ -3226,6 +3228,7 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 		g_ModRandomTargets[i].spawned = false;
 		g_ModRandomTargets[i].complete = false;
 		g_ModRandomTargets[i].armed = false;
+		g_ModRandomTargets[i].mustsurrender = false;
 		g_ModRandomTargets[i].killedbyplayer = false;
 		g_ModRandomTargets[i].pacify = false;
 		g_ModRandomTargets[i].relocated = false;
@@ -3280,22 +3283,16 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 			chr->headnum = g_ModRandomTargetProfiles[profile].headnum;
 			g_ModRandomTargets[i].name = g_ModRandomTargetProfiles[profile].name;
 		}
-		// the player's own pick for Kill target / KO target, if they made one
-		const s32 modelslot = g_ModRandomTargets[i].pacify ? 2 : 1;
-		const s32 model = g_RandomExtraModels[modelslot];
-		g_ModRandomTargets[i].bodynum = chr->bodynum = modRandomExtraBody(modelslot, chr->bodynum);
-		{
-			// (the setup record's headnum is an s8: a bank head, 512 and up, goes
-			// in packed - stored whole it wrapped round to a stock number, head
-			// 514 to 2, a body model, and the chr went headless and crashed the
-			// renderer, 2026-11-16)
-			const s32 head = modRandomExtraHead(modelslot, modHeadsUnpack(chr->headnum));
-			g_ModRandomTargets[i].headnum = head;
-			chr->headnum = modHeadsPack(head);
-		}
-		if (modRandomModelIndex(model - 1) >= 0) {
-			g_ModRandomTargets[i].name = modRandomExtraModelName(modRandomModelIndex(model - 1) + 1);
-		}
+		const s32 role = g_ModRandomTargets[i].pacify ? MOD_MODEL_KO_TARGET : MOD_MODEL_KILL_TARGET;
+		struct modrandomstream lookrng;
+		s32 body = chr->bodynum;
+		s32 head = modHeadsUnpack(chr->headnum);
+		modRandomOpen(&lookrng, MODRANDOM_STREAM_TARGETLOOK, i);
+		const char *name = modRandomNpcLookFromRoll(role, modRandomNext(&lookrng), &body, &head);
+		g_ModRandomTargets[i].bodynum = chr->bodynum = body;
+		g_ModRandomTargets[i].headnum = head;
+		chr->headnum = modHeadsPack(head);
+		if (name) g_ModRandomTargets[i].name = name;
 	}
 
 	g_ModRandomNumTargets = wanted;
@@ -3950,8 +3947,13 @@ static s32 modRandomSpawnAlliesAt(s32 count, bool atplayer, struct coord *where,
 		s32 ailistnum = modRandomGetVersion() >= 12
 			? GAILIST_INIT_DEFAULT_BUDDY
 			: GAILIST_BUDDY_MAIN;
-		s32 allybody = modRandomGetVersion() >= 17 ? modRandomAllyBody() : profile->bodynum;
-		s32 allyhead = modRandomGetVersion() >= 17 ? modRandomAllyHead() : profile->headnum;
+		s32 allybody = profile->bodynum;
+		s32 allyhead = profile->headnum;
+		if (modRandomGetVersion() >= 17) {
+			allybody = BODY_DARK_COMBAT;
+			allyhead = HEAD_VD;
+			modRandomNpcLook(MOD_MODEL_PARTNER, &allybody, &allyhead);
+		}
 		struct prop *prop = chrSpawnAtCoord(allybody, allyhead, &pos, rooms, angle,
 				ailistFindById(ailistnum), SPAWNFLAG_ALLOWONSCREEN);
 
@@ -4599,9 +4601,10 @@ static void modRandomTickCivilians(void)
 				room = modRandomPadRoom(padnum);
 				if ((!onconfig && (!waypoints[w].neighbours || waypoints[w].neighbours[0] < 0)) || room <= 0
 						|| room >= g_Vars.roomcount || (g_ModRandomReached && !g_ModRandomReached[room])) continue;
-				prop = modRandomSpawnRoundNpc(padnum,
-					modRandomExtraBody(0, secretary ? BODY_SECRETARY : BODY_STEWARDESS),
-					modRandomExtraHead(0, secretary ? HEAD_SECRETARY : HEAD_RANDOM), TEAM_NONCOMBAT);
+				s32 body = secretary ? BODY_SECRETARY : BODY_STEWARDESS;
+				s32 head = secretary ? HEAD_SECRETARY : HEAD_RANDOM;
+				modRandomNpcLook(MOD_MODEL_CIVILIAN, &body, &head);
+				prop = modRandomSpawnRoundNpc(padnum, body, head, TEAM_NONCOMBAT);
 				if (!prop || !prop->chr) continue;
 				chr = prop->chr;
 				chr->ailist = ailistFindById(GAILIST_IDLE);
@@ -5884,9 +5887,10 @@ static void modRandomTickArmedCivArrivals(void)
 		if (used) continue;
 
 		const bool secretary = (g_ModRandomArmCivsNext & 1) != 0;
-		struct prop *prop = modRandomSpawnRoundNpc(padnum,
-			modRandomExtraBody(0, secretary ? BODY_SECRETARY : BODY_STEWARDESS),
-			modRandomExtraHead(0, secretary ? HEAD_SECRETARY : HEAD_RANDOM), TEAM_ALLY);
+		s32 body = secretary ? BODY_SECRETARY : BODY_STEWARDESS;
+		s32 head = secretary ? HEAD_SECRETARY : HEAD_RANDOM;
+		modRandomNpcLook(MOD_MODEL_CIVILIAN, &body, &head);
+		struct prop *prop = modRandomSpawnRoundNpc(padnum, body, head, TEAM_ALLY);
 		if (!prop || !prop->chr) continue;
 
 		struct modrandomcivilian *civilian = &g_ModRandomCivilians[g_ModRandomArmCivsNext++];
@@ -6021,13 +6025,13 @@ void modRandomOnDisarmed(struct chrdata *chr, bool shotgun)
 		return;
 	}
 
-	// The active pacify target always gives up after losing her weapon. Record
-	// the loss even if it happened before the objective tick saw her armed;
-	// that tick waits for the held weapon to leave her hand, then surrenders her.
+	// Remember the disarm even if the target is knocked out before she can
+	// surrender. She must still give up when she recovers.
 	for (i = 0; g_ModRandomTargets && i < g_ModRandomNumTargets; i++) {
 		struct modrandomtarget *target = &g_ModRandomTargets[i];
 		if (target->spawned && target->pacify && target->chrnum == chr->chrnum) {
 			target->armed = true;
+			target->mustsurrender = true;
 			return;
 		}
 	}
@@ -6059,7 +6063,22 @@ void modRandomOnDisarmed(struct chrdata *chr, bool shotgun)
 
 void modRandomOnSurrender(struct chrdata *chr)
 {
-	if (chr && chr->chrnum >= 0 && modRandomIsOn() && !modCareerIsOn() && !modRandomIsCivilianChr(chr)) {
+	if (!chr || chr->chrnum < 0 || !modRandomIsOn()) {
+		return;
+	}
+
+	for (s32 i = 0; g_ModRandomTargets && i < g_ModRandomNumTargets; i++) {
+		struct modrandomtarget *target = &g_ModRandomTargets[i];
+		if (target->spawned && target->pacify && target->chrnum == chr->chrnum) {
+			target->mustsurrender = true;
+			chr->gunprop = NULL;
+			chr->ailist = ailistFindById(GAILIST_IDLE);
+			chr->aioffset = 0;
+			return;
+		}
+	}
+
+	if (!modCareerIsOn() && !modRandomIsCivilianChr(chr)) {
 		g_ModRandomSurrendered[chr->chrnum & 1023] = 1;
 	}
 }
@@ -6075,6 +6094,24 @@ static void modRandomTickSurrendered(void)
 
 	if (lvIsPaused()) {
 		return;
+	}
+
+	// Keep completed Pacify targets out of combat and restore the pose after a
+	// reaction, once the character can take orders again.
+	for (i = 0; g_ModRandomTargets && i < g_ModRandomNumTargets; i++) {
+		const struct modrandomtarget *target = &g_ModRandomTargets[i];
+		if (!target->mustsurrender) continue;
+
+		struct chrdata *chr = chrFindByLiteralId(target->chrnum);
+		if (modRandomTargetGone(target, chr) || chrIsDead(chr)) continue;
+
+		chr->gunprop = NULL;
+		chr->ailist = ailistFindById(GAILIST_IDLE);
+		chr->aioffset = 0;
+		if (chr->actiontype != ACT_SURRENDER && !(chr->hidden & CHRHFLAG_DROPPINGITEM)
+				&& chrIsReadyForOrders(chr)) {
+			chrSurrender(chr);
+		}
 	}
 
 	for (i = 0; i < g_NumChrSlots; i++) {
@@ -8597,8 +8634,9 @@ static s32 modRandomSpawnWarzoneNpc(s32 padnum, bool ally)
 
 	s32 body, head;
 	if (ally) {
-		body = modRandomAllyBody();
-		head = modRandomAllyHead();
+		body = BODY_DARK_COMBAT;
+		head = HEAD_VD;
+		modRandomNpcLook(MOD_MODEL_PARTNER, &body, &head);
 	} else {
 		modRandomGuardLook(1, &body, &head);
 	}

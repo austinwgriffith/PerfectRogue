@@ -146,6 +146,7 @@ struct mpweapon g_MpWeapons[NUM_MPWEAPONS] = {
 	.crosshairedgeboundary = 0.7f, \
 	.crosshairhealth = CROSSHAIR_HEALTH_OFF, \
 	.usereloads = false, \
+	.hidethrowables = true, \
 }
 
 #define PLAYER_EXT_CFG_DEFAULT PLAYER_EXT_CFG_DEFAULT_FOV(60.f)

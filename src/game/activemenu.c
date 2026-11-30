@@ -34,17 +34,6 @@
 #include "game/modrules.h"
 #include "game/modrandom.h"
 
-/**
- * In a Gauntlet the grenade and the mines are thrown with the quick throw
- * (and Mine Layer would fill the menu with them), so the weapon menu leaves
- * them out.
- */
-static bool amHiddenInGauntlet(s32 weaponnum)
-{
-	return modCareerIsOn() && (weaponnum == WEAPON_GRENADE || weaponnum == WEAPON_TIMEDMINE
-			|| weaponnum == WEAPON_PROXIMITYMINE || weaponnum == WEAPON_REMOTEMINE);
-}
-
 struct activemenu g_AmMenus[MAX_PLAYERS];
 struct fontchar *g_AmFont1;
 struct font *g_AmFont2;
@@ -683,6 +672,10 @@ void amChangeScreen(s32 step)
 void amAssignWeaponSlots(void)
 {
 	s32 numitems = invGetCount();
+	bool hidethrowables = false;
+#ifndef PLATFORM_N64
+	hidethrowables = PLAYER_EXTCFG().hidethrowables;
+#endif
 	u8 weaponnum;
 	s32 i;
 	s32 j;
@@ -704,7 +697,7 @@ void amAssignWeaponSlots(void)
 				|| weaponnum == WEAPON_COMMSRIDER || weaponnum == WEAPON_PSYCHOSIS_KNIFE
 				|| weaponnum == WEAPON_SUICIDEPILL
 				|| weaponnum == WEAPON_BACKUPDISK
-				|| weaponnum == WEAPON_SUITCASE) && !amHiddenInGauntlet(weaponnum)) {
+				|| weaponnum == WEAPON_SUITCASE) && !(hidethrowables && weaponHasFlag(weaponnum, WEAPONFLAG_THROWABLE))) {
 			for (j = 0; j < ARRAYCOUNT(g_AmMenus[g_AmIndex].favourites); j++) {
 				if (g_AmMenus[g_AmIndex].favourites[j] == weaponnum) {
 					if (g_AmMenus[g_AmIndex].invindexes[j] == 0xff) {
@@ -736,7 +729,7 @@ void amAssignWeaponSlots(void)
 					|| weaponnum == WEAPON_TESTER || weaponnum == WEAPON_PRESIDENTSCANNER
 					|| weaponnum == WEAPON_COMMSRIDER || weaponnum == WEAPON_PSYCHOSIS_KNIFE
 					|| weaponnum == WEAPON_SUICIDEPILL
-					|| weaponnum == WEAPON_SUITCASE) && !amHiddenInGauntlet(weaponnum)) {
+					|| weaponnum == WEAPON_SUITCASE) && !(hidethrowables && weaponHasFlag(weaponnum, WEAPONFLAG_THROWABLE))) {
 				s32 useindex = -1;
 				s32 j;
 
