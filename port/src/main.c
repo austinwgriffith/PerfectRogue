@@ -377,6 +377,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomDebugCloak", &g_ModRandomDebugCloak, 0, 1);
 	configRegisterInt("Mod.RandomDebugShotguns", &g_ModRandomDebugShotguns, 0, 1);
 	configRegisterInt("Mod.RandomDebugMaxGrenades", &g_ModRandomDebugMaxGrenades, 0, 1);
+	configRegisterInt("Mod.RandomDebugAllGuns", &g_ModRandomDebugAllGuns, 0, 1);
 	configRegisterInt("Mod.ModdedFacesOnly", &g_ModHeadsOnly, 0, 1);
 	for (s32 j = 0; j < MAX_PLAYERS; ++j) {
 		const s32 i = j + 1;

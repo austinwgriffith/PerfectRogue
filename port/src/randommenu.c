@@ -1823,6 +1823,13 @@ static MenuItemHandlerResult menuhandlerRandomDebugMaxGrenades(s32 operation, st
 	return 0;
 }
 
+static MenuItemHandlerResult menuhandlerRandomDebugAllGuns(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return g_ModRandomDebugAllGuns;
+	if (operation == MENUOP_SET) g_ModRandomDebugAllGuns = data->checkbox.value;
+	return 0;
+}
+
 static MenuItemHandlerResult menuhandlerModdedFacesOnly(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_GET) return g_ModHeadsOnly;
@@ -1889,6 +1896,8 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 		(uintptr_t)"All Super Shotguns", 0, menuhandlerRandomDebugShotguns },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Max grenades", 0, menuhandlerRandomDebugMaxGrenades },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"All guns. infinite ammo", 0, menuhandlerRandomDebugAllGuns },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Modded faces only", 0, menuhandlerModdedFacesOnly },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,

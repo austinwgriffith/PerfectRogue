@@ -1720,6 +1720,12 @@ void handTickAttack(s32 handnum)
 					shotCreate(handnum, true, true, 1, true);
 					shotCreate(handnum, true, true, 1, true);
 #endif
+				} else if (weaponnum == WEAPON_CYCLONE && gset.weaponfunc == FUNC_SECONDARY) {
+					// Each discharged bullet gets its own spread and hit check.
+					s32 shots = bgunGetShotsToTake(handnum);
+					for (s32 i = 0; i < shots; i++) {
+						shotCreate(handnum, true, true, 1, g_Vars.mplayerisrunning);
+					}
 				} else {
 					shotCreate(handnum, true, true, bgunGetShotsToTake(handnum), g_Vars.mplayerisrunning);
 				}

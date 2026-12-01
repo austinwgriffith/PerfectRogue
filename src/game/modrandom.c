@@ -2439,6 +2439,7 @@ s32 g_ModRandomDebugStateCount = 0;
 s32 g_ModRandomDebugCloak = 0; // debug: the player is under a constant cloaking device effect
 s32 g_ModRandomDebugShotguns = 0; // debug: every gun a chr carries is a shotgun, and the player has one
 s32 g_ModRandomDebugMaxGrenades = 0;
+s32 g_ModRandomDebugAllGuns = 0;
 
 /** True when either usable held weapon fires automatically in primary mode. */
 bool modRandomChrHasAutomaticWeapon(struct chrdata *chr)

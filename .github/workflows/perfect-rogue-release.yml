@@ -160,9 +160,8 @@ jobs:
           body: |
             Windows, Linux, and macOS builds of Perfect Rogue.
 
-            - Halved the Reaper's shot spread.
-            - Moved the quick grenade indicator above the mission timer when the timer is visible.
-            - Reduced elevator contention with committed calls, player priority, boarding time, and a way to clear NPCs blocking doors.
+            - Cyclone Magazine Discharge fires twice as many shots per magazine, with increased damage, penetration and dismemberment, tighter spread, and a rising-pitch firing sound.
+            - Added an All guns. infinite ammo option to the Perfect Random debug menu.
 
             HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
 

@@ -57,6 +57,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "game/hudmsg.h"
+#include "game/modrandom.h"
 #include "game/artifact.h" // MOD: gun blocks glares - by joshuarwood (perfect_dark PR #714)
 #include "game/stagetable.h"
 #include "video.h"
@@ -2011,7 +2012,8 @@ s32 bgun0f09a3f8(struct hand *hand, struct weaponfunc *func)
 		smallburst = true;
 	}
 
-	if ((func->flags & FUNCFLAG_BURST50) && hand->burstbullets < 50) {
+	if ((func->flags & FUNCFLAG_BURST50) && hand->burstbullets <
+			(hand->gset.weaponnum == WEAPON_CYCLONE && hand->gset.weaponfunc == FUNC_SECONDARY ? 100 : 50)) {
 		burst = true;
 	}
 
@@ -2145,6 +2147,16 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 		}
 	}
 
+	// Each pair of Magazine Discharge shots uses one round. Count actual
+	// bullets so they are spaced at the configured firing rate.
+	bool cyclonedischarge = hand->gset.weaponnum == WEAPON_CYCLONE
+			&& hand->gset.weaponfunc == FUNC_SECONDARY;
+	s32 previousburst = hand->burstbullets;
+	if (cyclonedischarge) {
+		s32 maxshots = hand->loadedammo[func->ammoindex] * 2 - (previousburst & 1);
+		if (maxshots > 100 - previousburst) maxshots = 100 - previousburst;
+		if (hand->shotstotake > maxshots) hand->shotstotake = maxshots;
+	}
 	hand->burstbullets += hand->shotstotake;
 
 	if (func->flags & FUNCFLAG_NOMUZZLEFLASH) {
@@ -2175,7 +2187,9 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 		bgunRumble(handnum, info->weaponnum);
 
 		if (usesammo && func->ammoindex >= 0) {
-			hand->loadedammo[func->ammoindex] -= hand->shotstotake;
+			s32 usedammo = cyclonedischarge
+				? hand->burstbullets / 2 - previousburst / 2 : hand->shotstotake;
+			hand->loadedammo[func->ammoindex] -= usedammo;
 
 			if (hand->loadedammo[func->ammoindex] < 0) {
 				// Note: loadedammo is negative
@@ -2247,6 +2261,12 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 					tmp = 1.0f - frac * 0.4f;
 
 					audioPostEvent(handle, AL_SNDP_PITCH_EVT, *(s32 *) &tmp);
+				}
+				if (hand->gset.weaponnum == WEAPON_CYCLONE
+						&& hand->gset.weaponfunc == FUNC_SECONDARY && handle) {
+					// Pitch the original discharge sound up as the magazine empties.
+					f32 pitch = 1.25f + 0.35f * (hand->burstbullets < 100 ? hand->burstbullets : 100) / 100.0f;
+					audioPostEvent(handle, AL_SNDP_PITCH_EVT, *(s32 *)&pitch);
 				}
 
 			}
@@ -12675,6 +12695,32 @@ void bgunTickGameplay(bool triggeron)
 	s32 gunsfiring[2] = {false, false};
 	struct player *player = g_Vars.currentplayer;
 	s32 i;
+
+#ifndef PLATFORM_N64
+	// Use the virtual all-guns inventory without changing the actual cheat.
+	// Refill reserves, leaving reloads and the loaded magazine intact.
+	static bool debugAllGunsApplied[MAX_PLAYERS];
+	bool debugAllGuns = g_ModRandomDebugAllGuns && modRandomIsOn() && !player->gunctrl.passivemode;
+	if (debugAllGuns && !player->equipallguns) {
+		invSetAllGuns(true);
+		debugAllGunsApplied[g_Vars.currentplayernum] = true;
+	} else if (!debugAllGuns && debugAllGunsApplied[g_Vars.currentplayernum]) {
+		if (player->equipallguns && !cheatIsActive(CHEAT_ALLGUNS)) invSetAllGuns(false);
+		debugAllGunsApplied[g_Vars.currentplayernum] = false;
+	}
+	if (debugAllGuns) {
+		for (s32 weaponnum = WEAPON_FALCON2; weaponnum <= WEAPON_PSYCHOSISGUN; weaponnum++) {
+			struct weapon *weapon = weaponFindById(weaponnum);
+			if (!weapon) continue;
+			for (s32 ammoindex = 0; ammoindex < 2; ammoindex++) {
+				if (weapon->ammos[ammoindex] && weapon->ammos[ammoindex]->type > 0) {
+					s32 type = weapon->ammos[ammoindex]->type;
+					bgunSetAmmoQuantity(type, bgunGetCapacityByAmmotype(type));
+				}
+			}
+		}
+	}
+#endif
 
 	// Remove weapons if in passive mode
 	if (g_Vars.currentplayer->gunctrl.passivemode) {

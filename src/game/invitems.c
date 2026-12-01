@@ -1521,8 +1521,8 @@ struct weaponfunc_shootauto invfunc_cyclone_magazinedischarge = {
 	FUNCFLAG_BURST50,
 	&invrecoilsettings_default,
 	0, // recoverytime60
-	1.4, // damage
-	25, // spread
+	2.8, // damage
+	20, // spread
 	6, 18, 2, 8,
 	5, // recoildist
 	2, // recoilangle
@@ -1530,9 +1530,9 @@ struct weaponfunc_shootauto invfunc_cyclone_magazinedischarge = {
 	4, // impactforce
 	4, // duration60
 	SFX_8075, // shootsound
-	1, // penetration
-	2000, // initialrpm
-	2000, // maxrpm
+	5, // penetration, like the shotgun and magnum
+	1415.7f, // initialrpm
+	1415.7f, // maxrpm
 	NULL, // vibrationstart
 	NULL, // vibrationmax
 	0, // turretaccel

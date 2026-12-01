@@ -70,6 +70,7 @@ extern s32 g_ModRandomDebugStateCount;
 extern s32 g_ModRandomDebugCloak;
 extern s32 g_ModRandomDebugShotguns;
 extern s32 g_ModRandomDebugMaxGrenades;
+extern s32 g_ModRandomDebugAllGuns;
 void modRandomDebugGiveGrenades(void);
 bool modRandomChrHasAutomaticWeapon(struct chrdata *chr);
 bool modRandomDebugShotgun(s32 *weaponnum, s32 *modelnum);

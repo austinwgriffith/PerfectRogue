@@ -1594,7 +1594,9 @@ void ragdollTryDismemberShot(struct ragdoll *rd, s32 hitpart, struct coord *dir,
 	// damage threshold. It is nevertheless one of the weapons that can sever
 	// limbs, so keep it in the explicit dismember-capable set.
 	strong = damage >= g_RagdollDismemberDamage || gset->weaponnum == WEAPON_REAPER
-		|| gset->weaponnum == WEAPON_K7AVENGER || laserstream;
+		|| gset->weaponnum == WEAPON_K7AVENGER
+		|| (gset->weaponnum == WEAPON_CYCLONE && gset->weaponfunc == FUNC_SECONDARY)
+		|| laserstream;
 
 	// (The Reaper's blades always cut: they're a grinder)
 	if (!strong || (gset->weaponnum != WEAPON_REAPER

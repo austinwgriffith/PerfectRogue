@@ -1,5 +1,8 @@
 #include <ultra64.h>
 #include "game/modoptions.h"
+#ifndef PLATFORM_N64
+#include "game/modrandom.h"
+#endif
 #include "constants.h"
 #include "game/cheats.h"
 #include "game/bondgun.h"
@@ -279,6 +282,9 @@ bool invHasSingleWeaponOrProp(s32 weaponnum)
 
 s32 invAddOneIfCantHaveSlayer(s32 index)
 {
+#ifndef PLATFORM_N64
+	if (g_ModRandomDebugAllGuns && modRandomIsOn()) return index;
+#endif
 	if (mainGetStageNum());
 
 	if (mainGetStageNum() != STAGE_ATTACKSHIP
@@ -298,6 +304,9 @@ s32 invAddOneIfCantHaveSlayer(s32 index)
 
 s32 currentStageForbidsSlayer(void)
 {
+#ifndef PLATFORM_N64
+	if (g_ModRandomDebugAllGuns && modRandomIsOn()) return 0;
+#endif
 	bool value = VERSION >= VERSION_JPN_FINAL ? 1 : 0;
 
 	if (mainGetStageNum() != STAGE_ATTACKSHIP && mainGetStageNum() != STAGE_SKEDARRUINS) {
@@ -319,6 +328,9 @@ bool invCanHaveAllGunsWeapon(s32 weaponnum)
 
 	if (weaponnum == WEAPON_SLAYER) {
 		canhave = false;
+#ifndef PLATFORM_N64
+		if (g_ModRandomDebugAllGuns && modRandomIsOn()) canhave = true;
+#endif
 	}
 
 	// @bug: The stage conditions need an OR. This condition can never pass.
