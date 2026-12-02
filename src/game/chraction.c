@@ -2480,12 +2480,26 @@ static void chrDecloakForAttack(struct chrdata *chr, bool firing)
 	}
 }
 
+#ifndef PLATFORM_N64
+static void chrMercyStartBurst(struct chrdata *chr, s16 animnum)
+{
+	chr->mercyBurstSerial++;
+	if (chr->mercyBurstSerial == 0) {
+		chr->mercyBurstSerial++;
+	}
+	chr->mercyBurstAnimNum = animnum;
+}
+#endif
+
 void chrAttackWalkChooseAnimation(struct chrdata *chr)
 {
 	if (chr->aibot == NULL) {
 		chrDecloakForAttack(chr, chr->act_attackwalk.firegun[HAND_LEFT] || chr->act_attackwalk.firegun[HAND_RIGHT]);
 		modelSetAnimation(chr->model, chr->act_attackwalk.animcfg->animnum,
 				chr->act_attackwalk.flip, chr->act_attackwalk.animcfg->unk10, 0.5, 16);
+#ifndef PLATFORM_N64
+		chrMercyStartBurst(chr, chr->act_attackwalk.animcfg->animnum);
+#endif
 	}
 }
 
@@ -2644,6 +2658,9 @@ void chrAttackRollChooseAnimation(struct chrdata *chr)
 			&& (chr->act_attack.firegun[HAND_LEFT] || chr->act_attack.firegun[HAND_RIGHT]));
 	modelSetAnimation(chr->model, chr->act_attack.animcfg->animnum, chr->act_attack.flip,
 			chr->act_attack.animcfg->unk10, chrGetRangedSpeed(chr, 0.5, 0.8), 16);
+#ifndef PLATFORM_N64
+	chrMercyStartBurst(chr, chr->act_attack.animcfg->animnum);
+#endif
 
 	if (chr->act_attack.onehanded == false) {
 		if (chr->act_attack.dorecoil) {
@@ -2998,6 +3015,10 @@ void chrAttack(struct chrdata *chr, struct attackanimgroup **animgroups, bool fl
 			index = rngRandom() % animgroups[groupindex]->len;
 			animcfg = &animgroups[groupindex]->animcfg[index];
 		}
+
+#ifndef PLATFORM_N64
+		chrMercyStartBurst(chr, animcfg->animnum);
+#endif
 
 		for (i = 0; i < 2; i++) {
 			if (firing[i]) {
@@ -4656,6 +4677,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	f32 armourscale = 1;
 	bool isshoot = true;
 	bool forceapplydamage = false;
+	bool mercyNoDamage = false;
 	struct weaponfunc *func;
 	f32 amount;
 	bool canchoke = true;
@@ -5253,6 +5275,37 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 
 		// Handle situations where the player is the one being shot, then return
 		if (vprop->type == PROPTYPE_PLAYER) {
+		#ifndef PLATFORM_N64
+			// Perfect Random: count hits within the attack animation instance that
+			// started the firing burst. This avoids resetting the count when the
+			// animation loops or transitions during the same attack.
+			if (damage > 0 && aprop
+					&& aprop->type == PROPTYPE_CHR && aprop->chr
+					&& chrCompareTeams(aprop->chr, chr, COMPARE_ENEMIES)) {
+				struct chrdata *attacker = aprop->chr;
+				s16 animnum = modelGetAnimNum(attacker->model);
+
+				if (attacker->mercyBurstTarget != vprop
+						|| attacker->mercyBurstHitSerial != attacker->mercyBurstSerial
+						|| (attacker->mercyBurstSerial == 0 && attacker->mercyBurstAnimNum != animnum)) {
+					attacker->mercyBurstTarget = vprop;
+					attacker->mercyBurstHitSerial = attacker->mercyBurstSerial;
+					attacker->mercyBurstHitCount = 0;
+				}
+
+				attacker->mercyBurstAnimNum = animnum;
+				if (attacker->mercyBurstHitCount < 4) {
+					attacker->mercyBurstHitCount++;
+				}
+
+				if (gset->weaponnum == WEAPON_FARSIGHT) {
+					mercyNoDamage = attacker->mercyBurstHitCount > 1;
+				} else {
+					mercyNoDamage = attacker->mercyBurstHitCount > 3;
+				}
+			}
+		#endif
+
 			s32 prevplayernum = g_Vars.currentplayernum;
 			setCurrentPlayerNum(playermgrGetPlayerNumByProp(vprop));
 
@@ -5264,12 +5317,12 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				f32 boostscale;
 
 				// Handle player losing gun
-				if (gsetHasFunctionFlags(gset, FUNCFLAG_DISARM)) {
+				if (!mercyNoDamage && gsetHasFunctionFlags(gset, FUNCFLAG_DISARM)) {
 					bgunDisarm(aprop);
 				}
 
 				// Handle player dizziness
-				if (makedizzy && g_Vars.currentplayer->invincible == false) {
+				if (!mercyNoDamage && makedizzy && g_Vars.currentplayer->invincible == false) {
 					f32 blurscale = 1;
 					struct chrdata *achr = NULL;
 
@@ -5292,7 +5345,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				}
 
 				// Handle player damage
-				if (g_Vars.currentplayer->invincible == false && damage > 0) {
+				if (g_Vars.currentplayer->invincible == false && damage > 0 && !mercyNoDamage) {
 					f32 statsamount = amount = damage * 0.125f;
 
 					if (statsamount > g_Vars.currentplayer->bondhealth) {
@@ -5326,6 +5379,12 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 						chrChoke(chr, choketype);
 					}
 
+				} else if (g_Vars.currentplayer->invincible == false && mercyNoDamage) {
+					// Keep the hit readable even though it no longer costs health.
+					showdamage = true;
+					if (!lvIsPaused() && canchoke) {
+						chrChoke(chr, choketype);
+					}
 					if (g_Vars.currentplayer->haschrbody) {
 						chrFlinchBody(chr);
 					}

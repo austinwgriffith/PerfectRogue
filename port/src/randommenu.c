@@ -1778,6 +1778,7 @@ static MenuItemHandlerResult menuhandlerRandomDebug(s32 operation, struct menuit
 	static s32 *const settings[] = {
 		&g_ModRandomDebug, &g_ModRandomDebugTint, &g_ModRandomDebugRadar,
 		&g_ModRandomDebugDefendersRadar, &g_ModRandomDebugStateCount,
+		&g_ModRandomDebugLodTint,
 	};
 	s32 *setting = settings[item->param];
 
@@ -1786,6 +1787,13 @@ static MenuItemHandlerResult menuhandlerRandomDebug(s32 operation, struct menuit
 	}
 	if (operation == MENUOP_SET) {
 		*setting = data->checkbox.value;
+
+		// AI state shading and LoD state shading both tint chrs: only one at a time
+		if (data->checkbox.value && setting == &g_ModRandomDebugTint) {
+			g_ModRandomDebugLodTint = 0;
+		} else if (data->checkbox.value && setting == &g_ModRandomDebugLodTint) {
+			g_ModRandomDebugTint = 0;
+		}
 	}
 	return 0;
 }
@@ -1884,6 +1892,8 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 		(uintptr_t)"Debug Text", 0, menuhandlerRandomDebug },
 	{ MENUITEMTYPE_CHECKBOX, 1, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Enemy AI State Shading", 0, menuhandlerRandomDebug },
+	{ MENUITEMTYPE_CHECKBOX, 5, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"LoD States", 0, menuhandlerRandomDebug },
 	{ MENUITEMTYPE_CHECKBOX, 4, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"AI state count", 0, menuhandlerRandomDebug },
 	{ MENUITEMTYPE_CHECKBOX, 2, MENUITEMFLAG_LITERAL_TEXT,

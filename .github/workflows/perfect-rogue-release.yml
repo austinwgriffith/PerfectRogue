@@ -160,8 +160,7 @@ jobs:
           body: |
             Windows, Linux, and macOS builds of Perfect Rogue.
 
-            - Cyclone Magazine Discharge fires twice as many shots per magazine, with increased damage, penetration and dismemberment, tighter spread, and a rising-pitch firing sound.
-            - Added an All guns. infinite ammo option to the Perfect Random debug menu.
+            - Monumental performance improvments
 
             HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
 

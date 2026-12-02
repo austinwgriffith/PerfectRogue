@@ -588,11 +588,31 @@ s32 g_UnlimitedDecals = 1; // MOD: no limit on bullet holes/blood (wallhitreset.
 // alpha opaque shiny room surfaces keep in the dark: 255 = solid, 0 = vanilla fade
 s32 g_RoomShinyAlphaFloor = 255;
 s32 g_DecalClamp = 1; // MOD: decal edge clamp - decals stop at the surface's edges like on N64 (fast3d gfx_opengl.cpp)
+// MOD: perf (2026-12-01) - draw batching. To undo without a rebuild, set in pd.ini:
+// Video.BatchTris=256, Video.VertexUpload=0, Video.SkipSameTexture=0 (the old behaviour).
+s32 g_GfxBatchTris = 2048;     // triangles buffered before a forced draw call (gfx_pc.cpp; was a fixed 256)
+// MOD: perf - 2 for every build: glBufferSubData into one ring buffer (fastest
+// on the user's PC; 0 flickered models there). The pd.ini key was renamed from
+// Video.StreamBuffer to Video.VertexUpload so old ini values don't keep 1 or 0.
+s32 g_GfxStreamBuffer = 2;     // 0: a new glBufferData per draw, 1: ring buffer mapped, 2: ring buffer + glBufferSubData
+s32 g_GfxSkipSameTexture = 1;  // 1: reloading the texture that is already bound doesn't end the batch (gfx_pc.cpp)
 
 PD_CONSTRUCTOR static void videoConfigInit(void)
 {
 	configRegisterInt("Video.UnlimitedDecals", &g_UnlimitedDecals, 0, 1);
 	configRegisterInt("Video.DecalClamp", &g_DecalClamp, 0, 1); // MOD: decal edge clamp
+	configRegisterInt("Video.BatchTris", &g_GfxBatchTris, 64, 4096); // MOD: perf
+	configRegisterInt("Video.VertexUpload", &g_GfxStreamBuffer, 0, 2); // MOD: perf (was Video.StreamBuffer)
+	configRegisterInt("Video.SkipSameTexture", &g_GfxSkipSameTexture, 0, 1); // MOD: perf
+	{
+		// MOD: perf - detail levels for custom models (modcustommodel.c):
+		// ModelLod=0 draws them in full at any distance (as before)
+		extern s32 g_ModelLod, g_ModelLodNear, g_ModelLodFar, g_ModelStockMerge;
+		configRegisterInt("Video.ModelLod", &g_ModelLod, 0, 1);
+		configRegisterInt("Video.StockMerge", &g_ModelStockMerge, 0, 1);
+		configRegisterInt("Video.DetailNear", &g_ModelLodNear, 100, 100000);
+		configRegisterInt("Video.DetailFar", &g_ModelLodFar, 100, 100000);
+	}
 	configRegisterInt("Video.ShinyAlphaFloor", &g_RoomShinyAlphaFloor, 0, 255); // MOD: shiny alpha fix
 	configRegisterInt("Video.DefaultFullscreen", &vidFullscreen, 0, 1);
 	configRegisterInt("Video.DefaultMaximize", &vidMaximize, 0, 1);

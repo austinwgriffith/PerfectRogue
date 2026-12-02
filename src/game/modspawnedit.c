@@ -2312,7 +2312,7 @@ static bool modSpawnEditHasBuiltinDefault(s32 stagenum)
 			|| stagenum == STAGE_DEFENSE || stagenum == STAGE_INFILTRATION
 			|| stagenum == STAGE_DEFECTION || stagenum == STAGE_INVESTIGATION
 			|| stagenum == STAGE_ATTACKSHIP || stagenum == STAGE_RESCUE
-			|| stagenum == STAGE_MP_AREA52;
+			|| stagenum == STAGE_MP_AREA52 || stagenum == STAGE_MP_PIPES;
 }
 
 static bool modSpawnEditLoadBuiltinDefault(s32 stagenum, bool updateDefaults)

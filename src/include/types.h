@@ -1357,6 +1357,11 @@ struct chrdata {
 	s32 lastfootcheck240; // MOD: footsteps - g_Vars.lvframe240 of its last normal footstep check
 	s32 lastawake60; // MOD: high framerates - g_Vars.lvframe60 of its last tick that completed a 60th awake (chraTick)
 	u32 deathSerial; // Order in which this character died, for the corpse draw limit.
+	struct prop *mercyBurstTarget; // Perfect Random: target tracked for the current incoming burst.
+	u32 mercyBurstSerial; // Perfect Random: incremented when a new firing animation starts.
+	u32 mercyBurstHitSerial; // Perfect Random: burst serial used by the current hit count.
+	s16 mercyBurstAnimNum; // Perfect Random: firing animation for the current burst.
+	u8 mercyBurstHitCount; // Perfect Random: hits dealt to the target in the current burst.
 #endif
 #ifdef PD_PHYSICS
 	u32 distantcorpseSerial;

@@ -3341,6 +3341,11 @@ s32 chrTick(struct prop *prop)
 
 			modelSetMatricesWithAnim(&sp210, model);
 
+			// MOD: perf - detail levels: a body with cut-off limbs is drawn
+			// in full detail (only the full lists carry the cuts)
+			// (and one level for the whole chr, from its root joint)
+			customModelLodSync(model, ragdollHasCutPieces(chr));
+
 			if (restore) {
 				anim->frac = prevfrac;
 				anim->framea = prevframea;
@@ -4080,6 +4085,18 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 		}
 
 #ifndef PLATFORM_N64
+		if (!speb && g_ModRandomDebugLodTint && !g_ModRandomDebugTint && chr->model) {
+			// MOD: debug - LoD States: green full, yellow medium, red low detail
+			s32 lvl = customModelShownLevel(chr->model);
+
+			if (lvl >= 0) {
+				colour[0] = lvl == 0 ? 0 : 255;
+				colour[1] = lvl == 2 ? 0 : (lvl == 1 ? 220 : 220);
+				colour[2] = lvl == 0 ? 60 : 0;
+				colour[3] = 120;
+				speb = true;
+			}
+		}
 		if (!speb && modRandomIsOn() && modRandomTacticsTint(chr, colour)) {
 			speb = true; // the tactics debug tint
 		}
@@ -4723,11 +4740,10 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 	s32 spac = 0;
 	struct modelnode *searchnode = node;
 
-	// Custom mesh display lists follow their hit box as siblings.
-	if (node && (node->type & 0xff) == MODELNODETYPE_BBOX && node->next
-			&& (node->next->type & 0xff) == MODELNODETYPE_DL
-			&& node->next->rodata->dl.opagdl == SEGADDR(SPSEGMENT_MODEL_COL1 << 24)) {
-		searchnode = node->next;
+	// Custom mesh display lists follow their hit box as siblings (MOD: perf -
+	// with detail levels, the one showing now).
+	if (node && (node->type & 0xff) == MODELNODETYPE_BBOX && customModelMeshAfterBbox(model, node)) {
+		searchnode = customModelMeshAfterBbox(model, node);
 	}
 
 	modelNodeGetModelRelativePosition(model, modelNodeFindMtxNode(node), &relpos);

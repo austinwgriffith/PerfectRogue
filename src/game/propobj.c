@@ -96,6 +96,7 @@
 #endif
 #ifdef PD_GRAVITY
 #include "gravity.h" // MOD: gravity
+#include "game/modcustommodel.h" // MOD: perf - detail levels
 #endif
 
 void rng2SetSeed(u32 seed);
@@ -3099,7 +3100,7 @@ bool func0f06bea0(struct model *model, struct modelnode *endnode, struct modelno
 			}
 			break;
 		case MODELNODETYPE_DL:
-			if (s7) {
+			if (s7 && customModelDlKind(node) != CM_DL_RENDERONLY) { // MOD: perf - drawn-only list
 				rodata = node->rodata;
 				rwdata = modelGetNodeRwData(model, node);
 

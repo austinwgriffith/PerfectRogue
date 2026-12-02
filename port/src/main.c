@@ -371,6 +371,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.GauntletStepDamage", &g_ModCareerStepDamage, 0, 100);
 	configRegisterInt("Mod.RandomDebug", &g_ModRandomDebug, 0, 1);
 	configRegisterInt("Mod.RandomDebugTint", &g_ModRandomDebugTint, 0, 1);
+	configRegisterInt("Mod.RandomDebugLodTint", &g_ModRandomDebugLodTint, 0, 1);
 	configRegisterInt("Mod.RandomDebugRadar", &g_ModRandomDebugRadar, 0, 1);
 	configRegisterInt("Mod.RandomDebugDefendersRadar", &g_ModRandomDebugDefendersRadar, 0, 1);
 	configRegisterInt("Mod.RandomDebugStateCount", &g_ModRandomDebugStateCount, 0, 1);

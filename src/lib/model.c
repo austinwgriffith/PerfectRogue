@@ -20,6 +20,7 @@
 #include "lib/model.h"
 #include "data.h"
 #include "types.h"
+#include "game/modcustommodel.h" // MOD: perf - detail levels
 
 /**
  * -- Model Definitions --
@@ -1297,7 +1298,9 @@ void modelUpdateDistanceRelations(struct model *model, struct modelnode *node)
 	Mtxf *mtx = modelFindNodeMtx(model, node, 0);
 	f32 distance;
 
-	if (g_ModelDistanceDisabled || !mtx) {
+	// MOD: perf - custom models' detail levels switch even though the port
+	// turns the game's own model LODs off (pdmain.c)
+	if ((g_ModelDistanceDisabled && customModelLodLevel(node) < 0) || !mtx) {
 		distance = 0;
 	} else {
 		distance = -mtx->m[3][2] * camGetLodScaleZ();
@@ -3293,11 +3296,37 @@ void modelRenderNodeGundl(struct modelrenderdata *renderdata, struct model *mode
 	}
 }
 
+// MOD: perf - render mode for one group of a stock body drawn texture-grouped
+static void modelStockApplyMode(struct modelrenderdata *renderdata, s32 mcount)
+{
+	if (renderdata->cullmode) {
+		modelApplyCullMode(renderdata);
+	}
+
+	switch (mcount) {
+	case 1: modelApplyRenderModeType1(renderdata); break;
+	case 3: modelApplyRenderModeType3(renderdata, true); break;
+	case 4: modelApplyRenderModeType4(renderdata, true); break;
+	case 2: modelApplyRenderModeType2(renderdata); break;
+	}
+}
+
 void modelRenderNodeDl(struct modelrenderdata *renderdata, struct model *model, struct modelnode *node)
 {
 	union modelrodata *rodata = node->rodata;
 
+	// MOD: perf - a custom model's hit-test-only list (its level is drawn as one list)
+	if (customModelDlKind(node) == CM_DL_HITONLY) {
+		return;
+	}
+
 	if (var8005efc4 && !var8005efc4(model, node)) {
+		return;
+	}
+
+	// MOD: perf - a stock body at distance: all its lists drawn regrouped by texture
+	if (!var8005efc4 && (renderdata->flags & MODELRENDERFLAG_OPA) && !(renderdata->flags & MODELRENDERFLAG_XLU)
+			&& customModelStockRender(renderdata, model, node, modelStockApplyMode)) {
 		return;
 	}
 

@@ -2132,7 +2132,7 @@ struct weaponfunc_shootauto invfunc_ar34_usescope = {
 	&invrecoilsettings_default,
 	0, // recoverytime60
 	1.4, // damage
-	8, // spread
+	0, // spread
 	6, 18, 2, 8,
 	5, // recoildist
 	2, // recoilangle
@@ -2607,7 +2607,7 @@ struct guncmd invanim_reaper_shoot[] = {
 };
 
 struct guncmd invanim_reaper_reload[] = {
-	gunscript_playanimation(ANIM_GUN_REAPER_RELOAD, 0, 10000)
+	gunscript_playanimation(ANIM_GUN_REAPER_RELOAD, 0, 12000)
 	gunscript_playsound(49, SFX_05C7)
 	gunscript_hidepart(70, MODELPART_REAPER_MAGAZINE1)
 	gunscript_showpart(90, MODELPART_REAPER_MAGAZINE2)
@@ -2639,7 +2639,7 @@ struct weaponfunc_shootauto invfunc_reaper_shoot = {
 	&invrecoilsettings_reaper,
 	0, // recoverytime60
 	1.2, // damage
-	28, // spread
+	24, // spread
 	3, 9, 32, 28,
 	0, // recoildist
 	0, // recoilangle
@@ -2664,7 +2664,7 @@ struct weaponfunc_melee invfunc_reaper_grind = {
 	&invnoisesettings_default,
 	NULL, // fire animation
 	FUNCFLAG_NOMUZZLEFLASH,
-	0.05, // damage
+	0.1, // damage
 	80, // range
 	105, // unused
 	105, // unused

@@ -50,6 +50,18 @@ extern void stbi_image_free(void *retval_from_stbi_load);
 #define CM_TEXMAX      65536 // texels a texture may have (256x256; larger than
                             // 2048 loads as a tile, which the PC renderer takes whole)
 
+// MOD: detail levels (see "detail levels" below). Level 1 from
+// Video.ModelLodNear, level 2 from Video.ModelLodFar (world units, cm)
+#define CM_LODS        2
+#define CM_LODVERSION  1
+static const f32 g_CmLodRatio[CM_LODS] = { 0.35f, 0.15f }; // target share of the triangles
+static const f32 g_CmLodError[CM_LODS] = { 0.006f, 0.015f }; // most the surface may move (share of the mesh's size)
+s32 g_ModelLod = 1;          // Video.ModelLod: 0 draws every model in full at any distance
+s32 g_ModelLodNear = 1500;   // Video.DetailNear (15 m)
+s32 g_ModelLodFar = 3500;    // Video.DetailFar (35 m)
+static s32 g_CmLodMade = 0;  // levels worked out this session (for the log)
+static s32 g_CmLodCached = 0;
+
 struct cmjoint {
 	struct modelnode *node;
 	s32 mtx;          // matrix index (mtxindexes[0] / chrinfo mtxindex)
@@ -81,6 +93,13 @@ struct cmmesh {
 	s32 numoverrides;              // "joint <N> x y z" lines: moved joints
 	s32 overridemtx[CM_MAXJOINTS];
 	f32 overrideabs[CM_MAXJOINTS][3];
+	s32 numtris;                   // MOD: detail levels - the full mesh's triangles
+	s32 lodlevels;                 // reduced copies made (0: always drawn in full)
+	s32 lodtris[CM_LODS];
+	s32 lodnumpieces[CM_LODS];
+	struct cmpiece lodpieces[CM_LODS][CM_MAXJOINTS];
+	bool lodhasmerged[CM_LODS];    // MOD: perf - each level also as one list, by material (what's drawn)
+	struct cmpiece lodmerged[CM_LODS];
 };
 
 static struct cmmesh g_CmMeshes[CM_MAXBODIES];
@@ -775,6 +794,9 @@ static s32 cmLog2(s32 v)
 }
 
 static struct cmtex *g_CmTexList[64];
+static bool g_CmLodPrepass = false; // MOD: perf - customModelPrepareLods() is reading OBJs
+static struct cmtex g_CmStubTexWrap = { NULL, 0, 0, 0, 0, true };
+static struct cmtex g_CmStubTexClamp = { NULL, 0, 0, 0, 0, false };
 static s32 g_CmTexListCount = 0;
 
 static struct cmtex *cmLoadTexture(const char *path)
@@ -894,10 +916,16 @@ static void cmLoadMtl(struct cmobj *obj, const char *objpath, const char *mtlnam
 				snprintf(texpath, sizeof(texpath), "%s", texname);
 			}
 
-			obj->mattex[cur] = cmLoadTexture(texpath);
+			// MOD: perf - the game-start detail pass only needs to know which
+			// pictures tile, not the pictures
+			if (g_CmLodPrepass) {
+				obj->mattex[cur] = wrap ? &g_CmStubTexWrap : &g_CmStubTexClamp;
+			} else {
+				obj->mattex[cur] = cmLoadTexture(texpath);
 
-			if (obj->mattex[cur]) {
-				obj->mattex[cur]->wrap = wrap;
+				if (obj->mattex[cur]) {
+					obj->mattex[cur]->wrap = wrap;
+				}
 			}
 		} else if (cur >= 0 && sscanf(line, "Kd %f %f %f", &r, &g, &b) == 3) {
 			obj->matrgb[cur][0] = r;
@@ -1200,7 +1228,11 @@ static void cmBuildPiece(struct cmpiece *piece, struct cmobj *obj, const f32 *no
 	// This group's triangles, by material
 	for (k = -1; k < obj->nummats; k++) {
 		for (t = 0; t < obj->numtris; t++) {
-			if (obj->tris[t * CM_TRI + 4] == piecejoint && obj->tris[t * CM_TRI + 3] == k) {
+			// MOD: perf - piecejoint < 0: every triangle of a known joint (one
+			// list for the whole mesh, by material)
+			if ((piecejoint >= 0 ? obj->tris[t * CM_TRI + 4] == piecejoint
+						: cmFindJoint(joints, numjoints, obj->tris[t * CM_TRI + 4]) != NULL)
+					&& obj->tris[t * CM_TRI + 3] == k) {
 				order[numtris++] = t;
 			}
 		}
@@ -1240,7 +1272,7 @@ static void cmBuildPiece(struct cmpiece *piece, struct cmobj *obj, const f32 *no
 				bool found = false;
 
 				cv[c] = obj->tris[t * CM_TRI + c];
-				cj[c] = cmCornerJoint(obj, cv[c], piecejoint, joints, numjoints);
+				cj[c] = cmCornerJoint(obj, cv[c], piecejoint >= 0 ? piecejoint : obj->tris[t * CM_TRI + 4], joints, numjoints);
 				ccol[c] = cmCornerColour(obj, cv[c], mat, normals);
 				cuv[c] = tex ? obj->tris[t * CM_TRI + 5 + c] : -1;
 
@@ -1468,6 +1500,1022 @@ static void cmApplyOverrides(struct cmmesh *mesh, struct cmjoint *joints, s32 nu
 	}
 }
 
+/* ------------------------------------------------------------ detail levels */
+
+/**
+ * MOD: model detail levels. A reduced copy of a mesh's triangles, made when
+ * the model is first built, so no model needs to ship its own.
+ *
+ * Quadric error metric (Garland & Heckbert) with half-edge collapses: a
+ * vertex merges into a neighbour and takes that neighbour's place, so the
+ * mesh's positions, colours and joints stay the author's own; only the
+ * triangle list (and some texture positions) change. Collapses go in passes,
+ * cheapest first, each vertex touched at most once a pass, until the target
+ * count is reached or nothing more can go.
+ *
+ * Outlines are kept: an open edge (a hem, the neck, a sleeve end) or an edge
+ * where two materials meet is a feature line. A vertex on one may only slide
+ * along it into the next vertex of the same line, and the line's error
+ * counts heavily, so hems and colour borders keep their shape. Kept as they
+ * are (locked):
+ * - vertices where joint groups meet (where the pieces are stitched), and a
+ *   vertex only merges into one that follows the same joint
+ * - corners of feature lines (three or more feature edges meet)
+ * - vertices sitting on another vertex (seams the author made)
+ * - vertices of a clamped picture (a face or hair atlas) where its texture
+ *   positions split or another material meets it
+ * Tiled pictures (map_Kd -clamp off: the box-mapped fabrics) and plain
+ * colours don't lock: a moved corner gets the texture position its own
+ * triangle's mapping gives at the new spot. A collapse is refused when a
+ * remaining triangle would turn over or shrink to nothing, or when it would
+ * move the surface by more than maxerr of the mesh's size (every triangle
+ * counts the same, so hands and noses don't melt away for being small).
+ *
+ * in:  CM_TRI ints per triangle (v0 v1 v2 mat joint vt0 vt1 vt2); uvfree[mat]
+ *      true where texture positions may be worked out anew
+ * out: same layout, at most numtris triangles; returns how many. *outuv gets
+ *      the texture positions (the old ones, then new ones; caller frees)
+ */
+struct cmsquadric {
+	double a[10]; // xx xy xz xw yy yz yw zz zw ww
+};
+
+struct cmscand {
+	double cost;
+	s32 from, to;
+};
+
+struct cmshalf {
+	u64 key;
+	s32 face;
+};
+
+static void cmsQuadricAddPlane(struct cmsquadric *q, double a, double b, double c, double d, double w)
+{
+	q->a[0] += w * a * a; q->a[1] += w * a * b; q->a[2] += w * a * c; q->a[3] += w * a * d;
+	q->a[4] += w * b * b; q->a[5] += w * b * c; q->a[6] += w * b * d;
+	q->a[7] += w * c * c; q->a[8] += w * c * d;
+	q->a[9] += w * d * d;
+}
+
+static double cmsQuadricEval(const struct cmsquadric *q, const f32 *p)
+{
+	double x = p[0], y = p[1], z = p[2];
+
+	return q->a[0] * x * x + 2 * q->a[1] * x * y + 2 * q->a[2] * x * z + 2 * q->a[3] * x
+		+ q->a[4] * y * y + 2 * q->a[5] * y * z + 2 * q->a[6] * y
+		+ q->a[7] * z * z + 2 * q->a[8] * z
+		+ q->a[9];
+}
+
+static int cmsCandCmp(const void *a, const void *b)
+{
+	double ca = ((const struct cmscand *) a)->cost;
+	double cb = ((const struct cmscand *) b)->cost;
+
+	return ca < cb ? -1 : ca > cb ? 1 : 0;
+}
+
+static int cmsHalfCmp(const void *a, const void *b)
+{
+	u64 ka = ((const struct cmshalf *) a)->key;
+	u64 kb = ((const struct cmshalf *) b)->key;
+
+	return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+static int cmsKeyCmp(const void *a, const void *b)
+{
+	u64 ka = *(const u64 *) a;
+	u64 kb = *(const u64 *) b;
+
+	return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+static void cmsTriNormal(const f32 *pos, s32 a, s32 b, s32 c, double *n)
+{
+	const f32 *p0 = &pos[a * 3], *p1 = &pos[b * 3], *p2 = &pos[c * 3];
+	double u[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+	double v[3] = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+
+	n[0] = u[1] * v[2] - u[2] * v[1];
+	n[1] = u[2] * v[0] - u[0] * v[2];
+	n[2] = u[0] * v[1] - u[1] * v[0];
+}
+
+static u64 cmsEdgeKey(s32 a, s32 b)
+{
+	return a < b ? ((u64) (u32) a << 32) | (u32) b : ((u64) (u32) b << 32) | (u32) a;
+}
+
+// Texture position at point x in triangle tri's own mapping (carried past its
+// edges: x is a neighbouring vertex)
+static void cmsReprojectUv(const f32 *pos, const f32 *uv, const s32 *tri, const f32 *x, f32 *outuv)
+{
+	const f32 *p0 = &pos[tri[0] * 3], *p1 = &pos[tri[1] * 3], *p2 = &pos[tri[2] * 3];
+	double e0[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+	double e1[3] = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+	double e2[3] = { x[0] - p0[0], x[1] - p0[1], x[2] - p0[2] };
+	double d00 = e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2];
+	double d01 = e0[0] * e1[0] + e0[1] * e1[1] + e0[2] * e1[2];
+	double d11 = e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2];
+	double d20 = e2[0] * e0[0] + e2[1] * e0[1] + e2[2] * e0[2];
+	double d21 = e2[0] * e1[0] + e2[1] * e1[1] + e2[2] * e1[2];
+	double den = d00 * d11 - d01 * d01;
+	double b1, b2;
+	s32 k;
+
+	if (fabs(den) < 1e-12) {
+		outuv[0] = uv[tri[5] * 2];
+		outuv[1] = uv[tri[5] * 2 + 1];
+		return;
+	}
+
+	b1 = (d11 * d20 - d01 * d21) / den;
+	b2 = (d00 * d21 - d01 * d20) / den;
+
+	for (k = 0; k < 2; k++) {
+		outuv[k] = (f32) ((1 - b1 - b2) * uv[tri[5] * 2 + k] + b1 * uv[tri[6] * 2 + k] + b2 * uv[tri[7] * 2 + k]);
+	}
+}
+
+// The feature edges of the live triangles (sorted keys) and how many meet at
+// each vertex. Returns the count.
+static s32 cmsFeatures(const s32 *t, const bool *alive, s32 numtris, s32 numpos, struct cmshalf *half, u64 *fkeys, s32 *fdeg)
+{
+	s32 nh = 0, nf = 0;
+	s32 f, k, i;
+
+	for (f = 0; f < numtris; f++) {
+		if (alive[f]) {
+			for (k = 0; k < 3; k++) {
+				half[nh].key = cmsEdgeKey(t[f * CM_TRI + k], t[f * CM_TRI + (k + 1) % 3]);
+				half[nh].face = f;
+				nh++;
+			}
+		}
+	}
+
+	qsort(half, nh, sizeof(struct cmshalf), cmsHalfCmp);
+	memset(fdeg, 0, numpos * sizeof(s32));
+
+	for (i = 0; i < nh; ) {
+		s32 j = i + 1;
+		bool feature;
+
+		while (j < nh && half[j].key == half[i].key) {
+			j++;
+		}
+
+		feature = j - i != 2 || t[half[i].face * CM_TRI + 3] != t[half[i + 1].face * CM_TRI + 3];
+
+		if (feature) {
+			fkeys[nf++] = half[i].key;
+			fdeg[(s32) (half[i].key >> 32)]++;
+			fdeg[(s32) (half[i].key & 0xffffffff)]++;
+		}
+
+		i = j;
+	}
+
+	return nf;
+}
+
+static s32 cmSimplify(const f32 *pos, s32 numpos, const s32 *vj, const s32 *tris, s32 numtris,
+		const f32 *uvin, s32 numuv, const bool *uvfree, s32 target, f32 maxerr,
+		s32 *out, f32 **outuv, s32 *outnumuv)
+{
+	double maxcost;
+	s32 capuv = numuv + numtris + 16;
+	f32 *uv = malloc(capuv * 2 * sizeof(f32));
+	s32 *t = malloc(numtris * CM_TRI * sizeof(s32));
+	bool *alive = malloc(numtris * sizeof(bool));
+	bool *locked = calloc(numpos, sizeof(bool));
+	bool *clamped = calloc(numpos, sizeof(bool));
+	bool *touched = malloc(numpos * sizeof(bool));
+	s32 *firstface = malloc((numpos + 1) * sizeof(s32));
+	s32 *fill = malloc((numpos + 1) * sizeof(s32));
+	s32 *facelist = malloc(numtris * 3 * sizeof(s32));
+	s32 *vmat = malloc(numpos * sizeof(s32));
+	s32 *vjoint = malloc(numpos * sizeof(s32));
+	s32 *vuv = malloc(numpos * sizeof(s32));
+	s32 *fdeg = malloc(numpos * sizeof(s32));
+	struct cmsquadric *q = calloc(numpos, sizeof(struct cmsquadric));
+	struct cmscand *cand = malloc(numtris * 3 * 2 * sizeof(struct cmscand));
+	struct cmshalf *half = malloc(numtris * 3 * sizeof(struct cmshalf));
+	u64 *fkeys = malloc(numtris * 3 * sizeof(u64));
+	s32 live = numtris;
+	s32 i, k, f, pass, nf;
+
+	*outuv = NULL;
+	*outnumuv = 0;
+
+	if (!uv || !t || !alive || !locked || !clamped || !touched || !firstface || !fill || !facelist
+			|| !vmat || !vjoint || !vuv || !fdeg || !q || !cand || !half || !fkeys) {
+		live = 0;
+		goto done;
+	}
+
+	memcpy(t, tris, numtris * CM_TRI * sizeof(s32));
+
+	// The most a collapse may move the surface: maxerr of the mesh's size
+	{
+		f32 mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+		double size;
+
+		for (i = 0; i < numpos; i++) {
+			for (k = 0; k < 3; k++) {
+				mn[k] = pos[i * 3 + k] < mn[k] ? pos[i * 3 + k] : mn[k];
+				mx[k] = pos[i * 3 + k] > mx[k] ? pos[i * 3 + k] : mx[k];
+			}
+		}
+
+		size = sqrt((mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[1] - mn[1]) * (mx[1] - mn[1]) + (mx[2] - mn[2]) * (mx[2] - mn[2]));
+		maxcost = (maxerr * size) * (maxerr * size) * 4;
+	}
+
+	if (numuv > 0) {
+		memcpy(uv, uvin, numuv * 2 * sizeof(f32));
+	}
+
+	for (i = 0; i < numpos; i++) {
+		vmat[i] = vjoint[i] = vuv[i] = -2;
+	}
+
+	// Locks, and each triangle's plane in its corners' quadrics
+	for (f = 0; f < numtris; f++) {
+		s32 *tri = &t[f * CM_TRI];
+		bool clampedmat = tri[3] >= 0 && !uvfree[tri[3]];
+		double n[3], len;
+
+		alive[f] = tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2];
+
+		if (!alive[f]) {
+			live--;
+			continue;
+		}
+
+		for (k = 0; k < 3; k++) {
+			s32 v = tri[k];
+
+			if (clampedmat) {
+				clamped[v] = true;
+			}
+
+			if (vmat[v] == -2) {
+				vmat[v] = tri[3];
+				vjoint[v] = tri[4];
+				vuv[v] = tri[5 + k];
+			} else {
+				if (vjoint[v] != tri[4]) {
+					locked[v] = true; // pieces stitched here
+				}
+
+				if (vmat[v] != tri[3]) {
+					vmat[v] = -3; // materials meet (fine unless a clamped picture is one)
+				} else if (vuv[v] != tri[5 + k] && clampedmat) {
+					locked[v] = true;
+				}
+			}
+		}
+
+		cmsTriNormal(pos, tri[0], tri[1], tri[2], n);
+		len = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+
+		if (len > 1e-9) {
+			const f32 *p0 = &pos[tri[0] * 3];
+			double a = n[0] / len, b = n[1] / len, c = n[2] / len;
+			double d = -(a * p0[0] + b * p0[1] + c * p0[2]);
+
+			for (k = 0; k < 3; k++) {
+				cmsQuadricAddPlane(&q[tri[k]], a, b, c, d, 1);
+			}
+		}
+	}
+
+	for (i = 0; i < numpos; i++) {
+		if (clamped[i] && vmat[i] == -3) {
+			locked[i] = true;
+		}
+	}
+
+	// Feature lines weigh heavily: a plane through each feature edge, upright
+	// on its triangle
+	nf = cmsFeatures(t, alive, numtris, numpos, half, fkeys, fdeg);
+
+	for (f = 0; f < numtris && nf > 0; f++) {
+		s32 *tri = &t[f * CM_TRI];
+
+		if (!alive[f]) {
+			continue;
+		}
+
+		for (k = 0; k < 3; k++) {
+			s32 a = tri[k];
+			s32 b = tri[(k + 1) % 3];
+			u64 key = cmsEdgeKey(a, b);
+			double n[3], e[3], p[3], len, elen;
+
+			if (!bsearch(&key, fkeys, nf, sizeof(u64), cmsKeyCmp)) {
+				continue;
+			}
+
+			cmsTriNormal(pos, tri[0], tri[1], tri[2], n);
+			e[0] = pos[b * 3] - pos[a * 3];
+			e[1] = pos[b * 3 + 1] - pos[a * 3 + 1];
+			e[2] = pos[b * 3 + 2] - pos[a * 3 + 2];
+			elen = sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+			p[0] = e[1] * n[2] - e[2] * n[1];
+			p[1] = e[2] * n[0] - e[0] * n[2];
+			p[2] = e[0] * n[1] - e[1] * n[0];
+			len = sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+
+			if (len > 1e-9 && elen > 1e-6) {
+				double d;
+
+				p[0] /= len;
+				p[1] /= len;
+				p[2] /= len;
+				d = -(p[0] * pos[a * 3] + p[1] * pos[a * 3 + 1] + p[2] * pos[a * 3 + 2]);
+				cmsQuadricAddPlane(&q[a], p[0], p[1], p[2], d, 2);
+				cmsQuadricAddPlane(&q[b], p[0], p[1], p[2], d, 2);
+			}
+		}
+	}
+
+	// Vertices sitting on another one: a seam the author made
+	{
+		s32 *order = malloc(numpos * sizeof(s32));
+
+		if (order) {
+			for (i = 0; i < numpos; i++) {
+				order[i] = i;
+			}
+
+			for (s32 gap = numpos / 2; gap > 0; gap /= 2) {
+				for (i = gap; i < numpos; i++) {
+					s32 tmp = order[i];
+					s32 j = i;
+
+					while (j >= gap && pos[order[j - gap] * 3] > pos[tmp * 3]) {
+						order[j] = order[j - gap];
+						j -= gap;
+					}
+
+					order[j] = tmp;
+				}
+			}
+
+			for (i = 0; i < numpos; i++) {
+				for (k = i + 1; k < numpos && pos[order[k] * 3] - pos[order[i] * 3] < 0.01f; k++) {
+					const f32 *a = &pos[order[i] * 3], *b = &pos[order[k] * 3];
+
+					if (fabsf(a[1] - b[1]) < 0.01f && fabsf(a[2] - b[2]) < 0.01f) {
+						locked[order[i]] = true;
+						locked[order[k]] = true;
+					}
+				}
+			}
+
+			free(order);
+		}
+	}
+
+	for (pass = 0; pass < 64 && live > target; pass++) {
+		s32 nc = 0;
+		s32 done = 0;
+
+		if (pass > 0) {
+			nf = cmsFeatures(t, alive, numtris, numpos, half, fkeys, fdeg);
+		}
+
+		// Vertex -> triangles
+		memset(firstface, 0, (numpos + 1) * sizeof(s32));
+
+		for (f = 0; f < numtris; f++) {
+			if (alive[f]) {
+				for (k = 0; k < 3; k++) {
+					firstface[t[f * CM_TRI + k] + 1]++;
+				}
+			}
+		}
+
+		for (i = 0; i < numpos; i++) {
+			firstface[i + 1] += firstface[i];
+		}
+
+		memcpy(fill, firstface, numpos * sizeof(s32));
+
+		for (f = 0; f < numtris; f++) {
+			if (alive[f]) {
+				for (k = 0; k < 3; k++) {
+					facelist[fill[t[f * CM_TRI + k]]++] = f;
+				}
+			}
+		}
+
+		// Candidates: every edge, both ways. An inside vertex goes anywhere;
+		// one on a feature line only along it
+		for (f = 0; f < numtris; f++) {
+			if (!alive[f]) {
+				continue;
+			}
+
+			for (k = 0; k < 3; k++) {
+				s32 a = t[f * CM_TRI + k];
+				s32 b = t[f * CM_TRI + (k + 1) % 3];
+				s32 dir;
+
+				for (dir = 0; dir < 2; dir++) {
+					s32 from = dir ? b : a;
+					s32 to = dir ? a : b;
+					struct cmsquadric sum;
+
+					if (locked[from] || (vj && vj[from] != vj[to]) || vjoint[from] != vjoint[to]) {
+						continue;
+					}
+
+					if (fdeg[from] != 0) {
+						u64 key = cmsEdgeKey(from, to);
+
+						if (fdeg[from] != 2 || clamped[from] || !bsearch(&key, fkeys, nf, sizeof(u64), cmsKeyCmp)) {
+							continue;
+						}
+					}
+
+					for (i = 0; i < 10; i++) {
+						sum.a[i] = q[from].a[i] + q[to].a[i];
+					}
+
+					cand[nc].cost = cmsQuadricEval(&sum, &pos[to * 3]);
+
+					if (cand[nc].cost > maxcost) {
+						continue;
+					}
+
+					cand[nc].from = from;
+					cand[nc].to = to;
+					nc++;
+				}
+			}
+		}
+
+		if (nc == 0) {
+			break;
+		}
+
+		qsort(cand, nc, sizeof(struct cmscand), cmsCandCmp);
+		memset(touched, 0, numpos * sizeof(bool));
+
+		for (i = 0; i < nc && live > target; i++) {
+			s32 from = cand[i].from;
+			s32 to = cand[i].to;
+			bool ok = true;
+			bool shared = false;
+			s32 touv = -1;
+			s32 j;
+
+			if (touched[from] || touched[to]) {
+				continue;
+			}
+
+			// The triangles around "from" after the move: none may turn over
+			// or collapse; the ones holding both ends go
+			for (j = firstface[from]; j < firstface[from + 1] && ok; j++) {
+				s32 *tri;
+				double n0[3], n1[3], l0, l1;
+				s32 c[3];
+				bool hasto = false;
+
+				f = facelist[j];
+
+				if (!alive[f]) {
+					continue;
+				}
+
+				tri = &t[f * CM_TRI];
+
+				for (k = 0; k < 3; k++) {
+					c[k] = tri[k];
+
+					if (c[k] == to) {
+						hasto = true;
+						touv = tri[5 + k];
+					}
+				}
+
+				if (hasto) {
+					shared = true;
+					continue;
+				}
+
+				cmsTriNormal(pos, c[0], c[1], c[2], n0);
+
+				for (k = 0; k < 3; k++) {
+					if (c[k] == from) {
+						c[k] = to;
+					}
+				}
+
+				cmsTriNormal(pos, c[0], c[1], c[2], n1);
+				l0 = sqrt(n0[0] * n0[0] + n0[1] * n0[1] + n0[2] * n0[2]);
+				l1 = sqrt(n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]);
+
+				if (l1 < 1e-6 * (l0 + 1e-6) || n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < 0.3 * l0 * l1) {
+					ok = false;
+				}
+			}
+
+			if (!ok || !shared) {
+				continue;
+			}
+
+			for (j = firstface[from]; j < firstface[from + 1]; j++) {
+				s32 *tri;
+				bool hasto = false;
+
+				f = facelist[j];
+
+				if (!alive[f]) {
+					continue;
+				}
+
+				tri = &t[f * CM_TRI];
+
+				for (k = 0; k < 3; k++) {
+					if (tri[k] == to) {
+						hasto = true;
+					}
+				}
+
+				if (hasto) {
+					alive[f] = false;
+					live--;
+					continue;
+				}
+
+				for (k = 0; k < 3; k++) {
+					if (tri[k] != from) {
+						continue;
+					}
+
+					if (tri[3] < 0 || uvfree[tri[3]]) {
+						// Tiled picture or plain colour: where this triangle's
+						// own mapping puts "to"
+						if (tri[5] >= 0 && tri[6] >= 0 && tri[7] >= 0) {
+							if (numuv + 1 > capuv) {
+								f32 *grown = realloc(uv, capuv * 2 * 2 * sizeof(f32));
+
+								if (grown) {
+									uv = grown;
+									capuv *= 2;
+								}
+							}
+
+							if (numuv + 1 <= capuv) {
+								cmsReprojectUv(pos, uv, tri, &pos[to * 3], &uv[numuv * 2]);
+								tri[5 + k] = numuv++;
+							}
+						}
+					} else {
+						tri[5 + k] = touv; // the texture position "to" has on this side
+					}
+
+					tri[k] = to;
+				}
+			}
+
+			for (k = 0; k < 10; k++) {
+				q[to].a[k] += q[from].a[k];
+			}
+
+			touched[from] = touched[to] = true;
+
+			for (j = firstface[from]; j < firstface[from + 1]; j++) {
+				for (k = 0; k < 3; k++) {
+					touched[t[facelist[j] * CM_TRI + k]] = true;
+				}
+			}
+
+			for (j = firstface[to]; j < firstface[to + 1]; j++) {
+				for (k = 0; k < 3; k++) {
+					touched[t[facelist[j] * CM_TRI + k]] = true;
+				}
+			}
+
+			locked[from] = true; // gone
+			done++;
+		}
+
+		if (done == 0) {
+			break;
+		}
+	}
+
+	{
+		s32 n = 0;
+
+		for (f = 0; f < numtris; f++) {
+			if (alive[f]) {
+				memcpy(&out[n * CM_TRI], &t[f * CM_TRI], CM_TRI * sizeof(s32));
+				n++;
+			}
+		}
+
+		live = n;
+		*outuv = uv;
+		*outnumuv = numuv;
+		uv = NULL;
+	}
+
+done:
+	free(uv);
+	free(t);
+	free(alive);
+	free(locked);
+	free(clamped);
+	free(touched);
+	free(firstface);
+	free(fill);
+	free(facelist);
+	free(vmat);
+	free(vjoint);
+	free(vuv);
+	free(fdeg);
+	free(q);
+	free(cand);
+	free(half);
+	free(fkeys);
+
+	return live;
+}
+
+/*
+ * The reduced triangle lists are kept in $S/cache/models/, one file per
+ * model, so each is worked out once: a file whose key (the OBJ's bytes, which
+ * pictures tile, the level settings and this code's version) doesn't match
+ * is made again.
+ */
+#define CM_LODCACHE_PARENT "$S/cache"
+#define CM_LODCACHE_DIR    CM_LODCACHE_PARENT "/models"
+#define CM_LODCACHE_MAGIC  0x444f4c4d // "MLOD"
+
+static u64 cmFnv(u64 h, const void *data, size_t len)
+{
+	const u8 *p = data;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= p[i];
+		h *= 0x100000001b3ull;
+	}
+
+	return h;
+}
+
+static void cmLodCachePath(const char *objfile, char *out, size_t outlen)
+{
+	char name[CM_PATHLEN];
+	size_t i;
+
+	snprintf(name, sizeof(name), "%s", objfile);
+
+	for (i = 0; name[i]; i++) {
+		if (name[i] == '/' || name[i] == '\\' || name[i] == ':' || name[i] == '$') {
+			name[i] = '_';
+		}
+	}
+
+	snprintf(out, outlen, "%s", fsFullPath(CM_LODCACHE_DIR "/"));
+	strncat(out, name, outlen - strlen(out) - 1);
+	strncat(out, ".lod", outlen - strlen(out) - 1);
+}
+
+struct cmlodlevel {
+	s32 numtris;
+	s32 *tris;       // CM_TRI ints each
+	s32 numuv;       // texture positions in all (the OBJ's, then new ones)
+	f32 *uv;
+};
+
+static bool cmLodCacheRead(const char *objfile, u64 key, s32 objnumuv, struct cmlodlevel *levels)
+{
+	char path[FS_MAXPATH + 1];
+	FILE *f;
+	u32 head[4];
+	u64 filekey;
+	s32 l;
+	bool ok = true;
+
+	cmLodCachePath(objfile, path, sizeof(path));
+	f = fopen(path, "rb");
+
+	if (!f) {
+		return false;
+	}
+
+	if (fread(head, sizeof(head), 1, f) != 1 || head[0] != CM_LODCACHE_MAGIC || head[1] != CM_LODVERSION
+			|| head[2] != CM_LODS || fread(&filekey, sizeof(filekey), 1, f) != 1 || filekey != key) {
+		fclose(f);
+		return false;
+	}
+
+	for (l = 0; l < CM_LODS && ok; l++) {
+		s32 counts[2];
+		s32 extra;
+
+		if (fread(counts, sizeof(counts), 1, f) != 1 || counts[0] < 0 || counts[0] > 1000000
+				|| counts[1] < objnumuv || counts[1] > 4000000) {
+			ok = false;
+			break;
+		}
+
+		levels[l].numtris = counts[0];
+		levels[l].numuv = counts[1];
+		levels[l].tris = malloc((counts[0] + 1) * CM_TRI * sizeof(s32));
+		levels[l].uv = malloc((counts[1] + 1) * 2 * sizeof(f32));
+		extra = counts[1] - objnumuv;
+
+		if (!levels[l].tris || !levels[l].uv
+				|| fread(levels[l].tris, CM_TRI * sizeof(s32), counts[0], f) != (size_t) counts[0]
+				|| (extra > 0 && fread(&levels[l].uv[objnumuv * 2], 2 * sizeof(f32), extra, f) != (size_t) extra)) {
+			ok = false;
+		}
+	}
+
+	fclose(f);
+
+	return ok;
+}
+
+static void cmLodCacheWrite(const char *objfile, u64 key, s32 objnumuv, struct cmlodlevel *levels)
+{
+	char path[FS_MAXPATH + 1];
+	FILE *f;
+	u32 head[4] = { CM_LODCACHE_MAGIC, CM_LODVERSION, CM_LODS, 0 };
+	s32 l;
+
+	if (fsFileSize(CM_LODCACHE_PARENT) < 0) {
+		fsCreateDir(CM_LODCACHE_PARENT);
+	}
+
+	if (fsFileSize(CM_LODCACHE_DIR) < 0) {
+		fsCreateDir(CM_LODCACHE_DIR);
+	}
+
+	cmLodCachePath(objfile, path, sizeof(path));
+	f = fopen(path, "wb");
+
+	if (!f) {
+		return;
+	}
+
+	fwrite(head, sizeof(head), 1, f);
+	fwrite(&key, sizeof(key), 1, f);
+
+	for (l = 0; l < CM_LODS; l++) {
+		s32 counts[2] = { levels[l].numtris, levels[l].numuv };
+		s32 extra = levels[l].numuv - objnumuv;
+
+		fwrite(counts, sizeof(counts), 1, f);
+		fwrite(levels[l].tris, CM_TRI * sizeof(s32), levels[l].numtris, f);
+
+		if (extra > 0) {
+			fwrite(&levels[l].uv[objnumuv * 2], 2 * sizeof(f32), extra, f);
+		}
+	}
+
+	fclose(f);
+}
+
+/**
+ * The mesh's reduced levels: triangle lists (from the cache or worked out
+ * now), then display lists the same way as the full mesh's. A level that
+ * barely saves anything over the one before is left out.
+ */
+// The levels' triangle lists for an OBJ: from the cache, or worked out now
+// and written to it. False when they couldn't be made (levels freed).
+static bool cmLodTriLists(const char *file, struct cmobj *obj, struct cmlodlevel *levels, bool *cached)
+{
+	bool uvfree[CM_MAXMATS];
+	char *text;
+	u64 key = 0xcbf29ce484222325ull;
+	s32 l, i;
+
+	memset(levels, 0, sizeof(struct cmlodlevel) * CM_LODS);
+
+	for (i = 0; i < CM_MAXMATS; i++) {
+		uvfree[i] = i >= obj->nummats || !obj->mattex[i] || obj->mattex[i]->wrap;
+	}
+
+	text = cmLoadText(file);
+
+	if (text) {
+		key = cmFnv(key, text, strlen(text));
+		free(text);
+	}
+
+	key = cmFnv(key, uvfree, sizeof(uvfree));
+	key = cmFnv(key, g_CmLodRatio, sizeof(g_CmLodRatio));
+	key = cmFnv(key, g_CmLodError, sizeof(g_CmLodError));
+	key = cmFnv(key, &obj->numtris, sizeof(obj->numtris));
+	key = cmFnv(key, &obj->numuv, sizeof(obj->numuv));
+
+	*cached = cmLodCacheRead(file, key, obj->numuv, levels);
+
+	if (*cached) {
+		for (l = 0; l < CM_LODS; l++) {
+			if (obj->numuv > 0) {
+				memcpy(levels[l].uv, obj->uv, obj->numuv * 2 * sizeof(f32));
+			}
+		}
+	} else {
+		for (l = 0; l < CM_LODS; l++) {
+			free(levels[l].tris);
+			free(levels[l].uv);
+			levels[l].tris = malloc((obj->numtris + 1) * CM_TRI * sizeof(s32));
+			levels[l].uv = NULL;
+
+			if (!levels[l].tris) {
+				goto fail;
+			}
+
+			// Each level from the full mesh (reducing the level before would
+			// add up both levels' errors)
+			levels[l].numtris = cmSimplify(obj->pos, obj->numpos, obj->vj, obj->tris, obj->numtris,
+					obj->uv, obj->numuv, uvfree, (s32) (obj->numtris * g_CmLodRatio[l]), g_CmLodError[l],
+					levels[l].tris, &levels[l].uv, &levels[l].numuv);
+
+			if (levels[l].numtris <= 0 || !levels[l].uv) {
+				goto fail;
+			}
+		}
+
+		cmLodCacheWrite(file, key, obj->numuv, levels);
+	}
+
+	return true;
+
+fail:
+	for (l = 0; l < CM_LODS; l++) {
+		free(levels[l].tris);
+		free(levels[l].uv);
+		levels[l].tris = NULL;
+		levels[l].uv = NULL;
+	}
+
+	return false;
+}
+
+static void cmBuildLods(struct cmmesh *mesh, struct cmobj *obj, const f32 *normals,
+		struct cmjoint *joints, s32 numjoints, s32 fulltris)
+{
+	struct cmlodlevel levels[CM_LODS];
+	u32 start = sysGetMicroseconds();
+	bool cached = false;
+	s32 l, i, t;
+
+	mesh->lodlevels = 0;
+
+	if (!g_ModelLod || fulltris < 600 || !cmLodTriLists(mesh->file, obj, levels, &cached)) {
+		return;
+	}
+
+	for (l = 0; l < CM_LODS; l++) {
+		struct cmobj lodobj = *obj;
+		s32 prev = l == 0 ? obj->numtris : levels[l - 1].numtris;
+
+		if (levels[l].numtris > prev * 85 / 100) {
+			break;
+		}
+
+		lodobj.tris = levels[l].tris;
+		lodobj.numtris = levels[l].numtris;
+		lodobj.uv = levels[l].uv;
+		lodobj.numuv = levels[l].numuv;
+		mesh->lodnumpieces[l] = 0;
+		mesh->lodtris[l] = 0;
+
+		for (i = 0; i < numjoints && mesh->lodnumpieces[l] < CM_MAXJOINTS; i++) {
+			bool used = false;
+
+			for (t = 0; t < lodobj.numtris; t++) {
+				if (lodobj.tris[t * CM_TRI + 4] == joints[i].mtx) {
+					used = true;
+					break;
+				}
+			}
+
+			if (used) {
+				struct cmpiece *piece = &mesh->lodpieces[l][mesh->lodnumpieces[l]++];
+				cmBuildPiece(piece, &lodobj, normals, joints[i].mtx, joints, numjoints);
+				mesh->lodtris[l] += piece->numtris;
+			}
+		}
+
+		// MOD: perf - the whole level as one list sorted by material: drawn
+		// instead of the per-joint lists (which stay for hit tests), so a
+		// guard costs a draw call per material, not per joint and material
+		mesh->lodhasmerged[l] = false;
+
+		if (mesh->lodnumpieces[l] > 0) {
+			cmBuildPiece(&mesh->lodmerged[l], &lodobj, normals, -1, joints, numjoints);
+			mesh->lodhasmerged[l] = mesh->lodmerged[l].numtris > 0;
+		}
+
+		mesh->lodlevels = l + 1;
+	}
+
+	if (cached) {
+		g_CmLodCached++;
+	} else {
+		g_CmLodMade++;
+	}
+
+	if (mesh->lodlevels == 0) {
+		sysLogPrintf(LOG_NOTE, "customModel: detail levels for %s: none (%d tris barely reduce)", mesh->file, fulltris);
+	} else if (mesh->lodlevels == 1) {
+		sysLogPrintf(LOG_NOTE, "customModel: detail levels for %s: %d tris, then %d from %d m (no far level: it barely saves more); %s in %d ms",
+				mesh->file, fulltris, mesh->lodtris[0], g_ModelLodNear / 100,
+				cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
+	} else {
+		sysLogPrintf(LOG_NOTE, "customModel: detail levels for %s: %d tris, then %d from %d m, %d from %d m; %s in %d ms",
+				mesh->file, fulltris, mesh->lodtris[0], g_ModelLodNear / 100, mesh->lodtris[1], g_ModelLodFar / 100,
+				cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
+	}
+
+	for (l = 0; l < CM_LODS; l++) {
+		free(levels[l].tris);
+		free(levels[l].uv);
+	}
+}
+
+static void cmPrepareLodFile(const char *file, s32 *made, s32 *cached)
+{
+	struct cmobj obj;
+	struct cmlodlevel levels[CM_LODS];
+	bool wascached = false;
+	s32 l;
+
+	if (fsFileSize(file) <= 0) {
+		return;
+	}
+
+	g_CmLodPrepass = true;
+
+	if (cmLoadObj(&obj, file) && obj.numtris >= 600 && cmLodTriLists(file, &obj, levels, &wascached)) {
+		if (wascached) {
+			(*cached)++;
+		} else {
+			(*made)++;
+		}
+
+		for (l = 0; l < CM_LODS; l++) {
+			free(levels[l].tris);
+			free(levels[l].uv);
+		}
+	}
+
+	g_CmLodPrepass = false;
+	cmFreeObj(&obj);
+}
+
+/**
+ * MOD: perf - with the first body loaded (at boot), every custom model's and
+ * custom head's detail levels are made (once: they go in the cache), so none
+ * is worked out the first time a model shows up in a mission.
+ */
+void customModelPrepareLods(void)
+{
+	u64 start = sysGetMicroseconds();
+	s32 made = 0, cached = 0;
+	s32 i;
+
+	if (!g_ModelLod) {
+		return;
+	}
+
+	cmReadConfig();
+
+	for (i = 0; i < g_CmNumMeshes; i++) {
+		if (strcmp(g_CmMeshes[i].file, "models/-") != 0) {
+			cmPrepareLodFile(g_CmMeshes[i].file, &made, &cached);
+		}
+	}
+
+	for (i = 0; i < MODHEADS_MAX; i++) {
+		char path[CM_PATHLEN];
+
+		snprintf(path, sizeof(path), "models/heads/%02d.obj", i);
+		cmPrepareLodFile(path, &made, &cached);
+	}
+
+	if (made || cached) {
+		sysLogPrintf(LOG_NOTE, "customModel: detail levels ready for %d models (%d made now, %d from the cache) in %d ms",
+				made + cached, made, cached, (s32) ((sysGetMicroseconds() - start) / 1000));
+	}
+}
+
 static bool cmBuildMesh(struct cmmesh *mesh, struct modeldef *modeldef)
 {
 	struct cmjoint joints[CM_MAXJOINTS];
@@ -1553,6 +2601,9 @@ static bool cmBuildMesh(struct cmmesh *mesh, struct modeldef *modeldef)
 	sysLogPrintf(LOG_NOTE, "customModel: built %s for body 0x%02x: %d joints, %d tris",
 			mesh->file, mesh->bodynum, mesh->numpieces, totaltris);
 
+	mesh->numtris = totaltris;
+	cmBuildLods(mesh, &obj, normals, joints, numjoints, totaltris); // MOD: detail levels
+
 	free(normals);
 	cmFreeObj(&obj);
 
@@ -1583,12 +2634,129 @@ static void cmDisableDls(struct modelnode *node, s32 depth, s32 *mcount)
 	}
 }
 
+// MOD: detail levels - our distance nodes carry this after their own fields
+// (the rodata is a whole union, so there's room), to be told from a model's
+// own distance nodes
+#define CM_LODNODE_MAGIC 0x4c4f444e // "LODN"
+
+struct cmlodnodedata {
+	struct modelrodata_distance distance;
+	u32 magic;
+	s32 level;                     // 0 full, 1.. reduced
+	s32 lo, hi;                    // the levels it shows (a joint missing a level: the one before covers it)
+};
+
+// MOD: perf - our display list nodes say what they're for: CM_DL_HITONLY
+// (a reduced level's per-joint list: hit tests and bruises, never drawn),
+// CM_DL_RENDERONLY (a reduced level as one list: drawn, never hit-tested)
+#define CM_DLNODE_MAGIC 0x444c4e44 // "DLND"
+
+struct cmdlnodedata {
+	struct modelrodata_dl dl;
+	u32 magic;
+	s32 kind;
+};
+
+s32 customModelDlKind(struct modelnode *node)
+{
+	struct cmdlnodedata *data;
+
+	if (!node || (node->type & 0xff) != MODELNODETYPE_DL || !node->rodata) {
+		return 0;
+	}
+
+	data = (struct cmdlnodedata *) node->rodata;
+
+	return data->magic == CM_DLNODE_MAGIC ? data->kind : 0;
+}
+
+static struct modelnode *cmNewDlNode(struct cmpiece *piece, s32 mcount, struct modelnode *parent, s32 kind)
+{
+	size_t size = sizeof(union modelrodata) > sizeof(struct cmdlnodedata) ? sizeof(union modelrodata) : sizeof(struct cmdlnodedata);
+	struct modelnode *node = mempAlloc(ALIGN16(sizeof(struct modelnode)), MEMPOOL_STAGE);
+	struct modelrodata_dl *rodata = mempAlloc(ALIGN16(size), MEMPOOL_STAGE);
+
+	if (!node || !rodata) {
+		return NULL;
+	}
+
+	memset(node, 0, sizeof(*node));
+	memset(rodata, 0, size);
+
+	if (kind) {
+		((struct cmdlnodedata *) rodata)->magic = CM_DLNODE_MAGIC;
+		((struct cmdlnodedata *) rodata)->kind = kind;
+	}
+
+	rodata->colours = (Col *) piece->gdl;
+	rodata->opagdl = SEGADDR(SPSEGMENT_MODEL_COL1 << 24);
+	rodata->xlugdl = NULL;
+	rodata->vertices = piece->vtx;
+	rodata->numvertices = piece->numvtx;
+	rodata->numcolours = piece->numvtx;
+	rodata->mcount = mcount;
+
+	node->type = MODELNODETYPE_DL;
+	node->rodata = (union modelrodata *) rodata;
+	node->parent = parent;
+	node->child = NULL;
+
+	return node;
+}
+
+// A distance node showing target between near and far (world units, cm; the
+// game compares camera depth with these times the chr's own scale, about 0.1)
+static struct modelnode *cmNewLodNode(s32 level, s32 hi, f32 near, f32 far, struct modelnode *target, struct modelnode *parent)
+{
+	struct modelnode *node = mempAlloc(ALIGN16(sizeof(struct modelnode)), MEMPOOL_STAGE);
+	struct cmlodnodedata *rodata = mempAlloc(ALIGN16(sizeof(union modelrodata) > sizeof(struct cmlodnodedata)
+				? sizeof(union modelrodata) : sizeof(struct cmlodnodedata)), MEMPOOL_STAGE);
+
+	if (!node || !rodata) {
+		return NULL;
+	}
+
+	memset(node, 0, sizeof(*node));
+	memset(rodata, 0, sizeof(*rodata));
+
+	rodata->distance.near = near / 0.1f;
+	rodata->distance.far = far / 0.1f;
+	rodata->distance.target = target;
+	rodata->magic = CM_LODNODE_MAGIC;
+	rodata->level = level;
+	rodata->lo = level;
+	rodata->hi = hi;
+
+	node->type = MODELNODETYPE_DISTANCE;
+	node->rodata = (union modelrodata *) rodata;
+	node->parent = parent;
+	node->child = target;
+	target->parent = node;
+
+	return node;
+}
+
+static struct cmpiece *cmLodPiece(struct cmmesh *mesh, s32 level, s32 mtx)
+{
+	s32 i;
+
+	for (i = 0; i < mesh->lodnumpieces[level]; i++) {
+		if (mesh->lodpieces[level][i].mtx == mtx) {
+			return &mesh->lodpieces[level][i];
+		}
+	}
+
+	return NULL;
+}
+
 static void cmAttach(struct cmmesh *mesh, struct modeldef *modeldef)
 {
 	struct cmjoint joints[CM_MAXJOINTS];
 	s32 numjoints = cmCollectJoints(modeldef, joints);
 	s32 mcount = -1;
-	s32 i;
+	s32 levels = g_ModelLod ? mesh->lodlevels : 0;
+	f32 dist[CM_LODS + 2];
+	s32 i, l;
 
 	cmApplyOverrides(mesh, joints, numjoints, true);
 
@@ -1598,74 +2766,969 @@ static void cmAttach(struct cmmesh *mesh, struct modeldef *modeldef)
 		mcount = 3;
 	}
 
+	// MOD: detail levels - the distance each level starts at
+	dist[0] = 0;
+	dist[1] = g_ModelLodNear > 0 ? g_ModelLodNear : 600;
+	dist[2] = g_ModelLodFar > dist[1] ? g_ModelLodFar : dist[1] * 2.5f;
+
 	for (i = 0; i < mesh->numpieces; i++) {
 		struct cmpiece *piece = &mesh->pieces[i];
 		struct cmjoint *joint = cmFindJoint(joints, numjoints, piece->mtx);
-		struct modelnode *node;
-		struct modelrodata_dl *rodata;
+		struct modelnode *chain[CM_LODS + 1];
+		s32 numchain = 0;
 
 		if (!joint) {
 			continue;
 		}
 
-		node = mempAlloc(ALIGN16(sizeof(struct modelnode)), MEMPOOL_STAGE);
-		rodata = mempAlloc(ALIGN16(sizeof(union modelrodata)), MEMPOOL_STAGE);
+		// The full list, then each reduced level, each under a distance node
+		// (none with detail levels off: just the full list, as before). A
+		// level this joint has nothing in is skipped, the one before it
+		// reaching on to the next
+		for (l = 0; l <= levels; l++) {
+			struct cmpiece *src = l == 0 ? piece : cmLodPiece(mesh, l - 1, piece->mtx);
+			struct modelnode *dl;
+			struct modelnode *node;
+			s32 next = l + 1;
 
-		if (!node || !rodata) {
-			return;
+			if (!src) {
+				continue;
+			}
+
+			while (next <= levels && !cmLodPiece(mesh, next - 1, piece->mtx)) {
+				next++;
+			}
+
+			// MOD: perf - a reduced level drawn as one list: its per-joint
+			// lists are only for hit tests
+			dl = cmNewDlNode(src, mcount, joint->node,
+					l > 0 && mesh->lodhasmerged[l - 1] ? CM_DL_HITONLY : 0);
+
+			if (!dl) {
+				return;
+			}
+
+			if (levels == 0) {
+				node = dl;
+			} else {
+				node = cmNewLodNode(l, next - 1, dist[l], next <= levels ? dist[next] : 1e9f, dl, joint->node);
+
+				if (!node) {
+					return;
+				}
+			}
+
+			chain[numchain++] = node;
 		}
-
-		memset(node, 0, sizeof(*node));
-		memset(rodata, 0, sizeof(union modelrodata));
-
-		rodata->colours = (Col *) piece->gdl;
-		rodata->opagdl = SEGADDR(SPSEGMENT_MODEL_COL1 << 24);
-		rodata->xlugdl = NULL;
-		rodata->vertices = piece->vtx;
-		rodata->numvertices = piece->numvtx;
-		rodata->numcolours = piece->numvtx;
-		rodata->mcount = mcount;
-
-		node->type = MODELNODETYPE_DL;
-		node->rodata = (union modelrodata *) rodata;
-		node->parent = joint->node;
-		node->child = NULL;
 
 		{
 			// Hits: the game tests a display list's triangles under the hit
 			// box (BBOX) seen just before it in the node walk
-			// (func0f06bea0), so our list goes straight after the joint's
-			// own hit box; ahead of it, it was tested under whichever box
+			// (func0f06bea0), so our nodes go straight after the joint's
+			// own hit box; ahead of it, they were tested under whichever box
 			// came before and most shots went through
 			struct modelnode *bbox = joint->node->child;
+			struct modelnode *after;
+			s32 c;
 
 			while (bbox && (bbox->type & 0xff) != MODELNODETYPE_BBOX) {
 				bbox = bbox->next;
 			}
 
-			if (bbox) {
-				node->prev = bbox;
-				node->next = bbox->next;
+			for (c = 0; c < numchain; c++) {
+				struct modelnode *node = chain[c];
 
-				if (bbox->next) {
-					bbox->next->prev = node;
+				after = c > 0 ? chain[c - 1] : bbox;
+
+				if (after) {
+					node->prev = after;
+					node->next = after->next;
+
+					if (after->next) {
+						after->next->prev = node;
+					}
+
+					after->next = node;
+				} else {
+					node->prev = NULL;
+					node->next = joint->node->child;
+
+					if (joint->node->child) {
+						joint->node->child->prev = node;
+					}
+
+					joint->node->child = node;
 				}
-
-				bbox->next = node;
-			} else {
-				node->prev = NULL;
-				node->next = joint->node->child;
-
-				if (joint->node->child) {
-					joint->node->child->prev = node;
-				}
-
-				joint->node->child = node;
 			}
 		}
 	}
 
+	// MOD: perf - each reduced level drawn as one list sorted by material,
+	// under the root joint (first in the list: parents come first)
+	if (levels > 0 && numjoints > 0) {
+		struct modelnode *root = joints[0].node;
+
+		for (l = levels; l >= 1; l--) {
+			struct modelnode *dl;
+			struct modelnode *node;
+
+			if (!mesh->lodhasmerged[l - 1]) {
+				continue;
+			}
+
+			dl = cmNewDlNode(&mesh->lodmerged[l - 1], mcount, root, CM_DL_RENDERONLY);
+			node = dl ? cmNewLodNode(l, l, dist[l], l < levels ? dist[l + 1] : 1e9f, dl, root) : NULL;
+
+			if (!node) {
+				break;
+			}
+
+			node->prev = NULL;
+			node->next = root->child;
+
+			if (root->child) {
+				root->child->prev = node;
+			}
+
+			root->child = node;
+		}
+	}
+
 	modelAllocateRwData(modeldef);
+}
+
+s32 customModelLodLevel(struct modelnode *node)
+{
+	struct cmlodnodedata *data;
+
+	if (!node || (node->type & 0xff) != MODELNODETYPE_DISTANCE || !node->rodata) {
+		return -1;
+	}
+
+	data = (struct cmlodnodedata *) node->rodata;
+
+	return data->magic == CM_LODNODE_MAGIC ? data->level : -1;
+}
+
+/**
+ * The custom display list right after a hit box: our own list, or with detail
+ * levels the one showing now (chrBruise starts its search from it). NULL when
+ * the box isn't followed by ours.
+ */
+struct modelnode *customModelMeshAfterBbox(struct model *model, struct modelnode *bbox)
+{
+	struct modelnode *node = bbox ? bbox->next : NULL;
+
+	if (!node) {
+		return NULL;
+	}
+
+	if ((node->type & 0xff) == MODELNODETYPE_DL) {
+		return node->rodata->dl.opagdl == SEGADDR(SPSEGMENT_MODEL_COL1 << 24) ? node : NULL;
+	}
+
+	for (; node && customModelLodLevel(node) >= 0; node = node->next) {
+		struct modelrwdata_distance *rw = modelGetNodeRwData(model, node);
+
+		if (rw && rw->visible) {
+			return node->rodata->distance.target;
+		}
+	}
+
+	return NULL;
+}
+
+/**
+ * MOD: perf - one detail level for the whole chr, from its root joint's
+ * distance (each joint's own distance node would let a limb nearer the
+ * camera switch a frame apart from the rest, and the drawn single list
+ * belongs to the root), or the full level (a chr with cut-off limbs: only
+ * the full lists carry the cuts). Call after its matrices are set, before
+ * it's drawn.
+ */
+
+/**
+ * MOD: perf - stock (non-custom) bodies at distance.
+ *
+ * A stock body is ~15 display lists (one per joint), each switching texture
+ * several times, so a dead guard costs ~28 draw calls. At distance we draw
+ * the same commands regrouped by texture state across all of the body's
+ * lists: every piece of geometry is replayed with the vertex loads it
+ * depends on, after a canonical copy of the texture/render state it was
+ * drawn with. Pieces with identical state end up in one draw call.
+ * Hit tests, dismemberment and the node tree are untouched; up close the
+ * stock lists are drawn as before. Turn off: StockMerge=0 under [Video] in pd.ini.
+ */
+s32 g_ModelStockMerge = 1;
+
+#define CMS_MAXDEFS   96
+#define CMS_MAXNODES  40
+#define CMS_MAXLIVE   32
+#define CMS_MAXSTATE  96
+
+struct cmstockchunk {
+	s16 node;
+	s16 group;
+	Gfx *cmds;
+};
+
+struct cmstockgroup {
+	s16 mcount;
+	Gfx *pre;
+	s32 prelen;
+};
+
+struct cmstockdef {
+	struct modeldef *def;
+	bool ok;
+	s32 numnodes;
+	struct modelnode *nodes[CMS_MAXNODES];
+	s32 numgroups;
+	struct cmstockgroup *groups;
+	s32 numchunks;
+	struct cmstockchunk *chunks; // sorted by group
+};
+
+static struct cmstockdef g_CmStockDefs[CMS_MAXDEFS];
+static u32 g_CmStockFailOp;
+static s32 g_CmStockNumDefs;
+
+struct cmstockseen {
+	struct model *model;
+	s32 frame;
+	bool far;
+	s8 level;
+};
+
+static struct cmstockseen g_CmStockSeen[512];
+
+static void cmStockRecord(struct model *model, s32 level, bool forcefull)
+{
+	bool far = !forcefull; // MOD: grouped at any distance unless cut up
+	u32 h = (u32)(((uintptr_t) model) >> 4) & 511;
+	g_CmStockSeen[h].model = model;
+	g_CmStockSeen[h].frame = g_Vars.lvframenum;
+	g_CmStockSeen[h].far = far;
+	g_CmStockSeen[h].level = level;
+}
+
+/** MOD: debug - the detail level this model was last drawn at (0 full, 1 medium, 2 low), or -1 */
+s32 customModelShownLevel(struct model *model)
+{
+	u32 h = (u32)(((uintptr_t) model) >> 4) & 511;
+	struct cmstockseen *s = &g_CmStockSeen[h];
+
+	if (!model || s->model != model || g_Vars.lvframenum - s->frame > 1) {
+		return -1;
+	}
+
+	return s->level;
+}
+
+static bool cmStockIsFar(struct model *model)
+{
+	u32 h = (u32)(((uintptr_t) model) >> 4) & 511;
+	struct cmstockseen *s = &g_CmStockSeen[h];
+
+	return s->model == model && s->far && g_Vars.lvframenum - s->frame <= 1;
+}
+
+// growable Gfx buffer
+struct cmgfxbuf {
+	Gfx *g;
+	s32 len;
+	s32 cap;
+};
+
+static void cmGfxPush(struct cmgfxbuf *b, const Gfx *cmd)
+{
+	if (b->len >= b->cap) {
+		b->cap = b->cap ? b->cap * 2 : 64;
+		b->g = realloc(b->g, b->cap * sizeof(Gfx));
+	}
+
+	b->g[b->len++] = *cmd;
+}
+
+static void cmGfxEnd(struct cmgfxbuf *b)
+{
+	Gfx end;
+	end.words.w0 = (uintptr_t)(u8) G_ENDDL << 24;
+	end.words.w1 = 0;
+	cmGfxPush(b, &end);
+}
+
+#define CMS_OP(c) ((u32)((c)->words.w0 >> 24) & 0xff)
+
+// canonical state while walking one display list
+struct cmstate {
+	Gfx othermode[16]; bool hasothermode[16]; // by opcode/shift
+	u32 geoset, geoclear;
+	Gfx misc[8]; bool hasmisc[8]; // bb fc fa fb f8 f9
+	Gfx timg;   bool hastimg;
+	Gfx tile[8]; bool hastile[8];
+	Gfx tilesize[8]; bool hastilesize[8];
+	struct { Gfx timg, tile, load; u32 tmem; bool hastile; } loads[8]; s32 numloads;
+};
+
+static s32 cmStockMiscSlot(u32 op)
+{
+	switch (op) {
+	case (u8) G_TEXTURE: return 0;
+	case G_SETCOMBINE:   return 1;
+	case G_SETPRIMCOLOR: return 2;
+	case G_SETENVCOLOR:  return 3;
+	case G_SETFOGCOLOR:  return 4;
+	case G_SETBLENDCOLOR: return 5;
+	}
+	return -1;
+}
+
+static void cmStockStatePre(struct cmstate *st, struct cmgfxbuf *b)
+{
+	Gfx c;
+	s32 i;
+
+	c.words.w0 = (uintptr_t) G_RDPPIPESYNC << 24; c.words.w1 = 0;
+	cmGfxPush(b, &c);
+
+	for (i = 0; i < 16; i++) if (st->hasothermode[i]) cmGfxPush(b, &st->othermode[i]);
+
+	if (st->geoclear) {
+		c.words.w0 = (uintptr_t)(u8) G_CLEARGEOMETRYMODE << 24; c.words.w1 = st->geoclear;
+		cmGfxPush(b, &c);
+	}
+	if (st->geoset) {
+		c.words.w0 = (uintptr_t)(u8) G_SETGEOMETRYMODE << 24; c.words.w1 = st->geoset;
+		cmGfxPush(b, &c);
+	}
+
+	for (i = 0; i < 8; i++) if (st->hasmisc[i]) cmGfxPush(b, &st->misc[i]);
+
+	for (i = 0; i < st->numloads; i++) {
+		cmGfxPush(b, &st->loads[i].timg);
+		if (st->loads[i].hastile) cmGfxPush(b, &st->loads[i].tile);
+		cmGfxPush(b, &st->loads[i].load);
+	}
+
+	for (i = 0; i < 8; i++) if (st->hastile[i]) cmGfxPush(b, &st->tile[i]);
+	for (i = 0; i < 8; i++) if (st->hastilesize[i]) cmGfxPush(b, &st->tilesize[i]);
+	if (st->hastimg) cmGfxPush(b, &st->timg);
+
+	cmGfxEnd(b);
+}
+
+struct cmlive {
+	Gfx mtx, col, vtx;
+	bool hasmtx, hascol;
+	s32 v0, v1;
+};
+
+static void cmStockBuild(struct cmstockdef *sd, struct modeldef *def)
+{
+	struct modelnode *node = def->rootnode;
+	struct cmgfxbuf pres[64];
+	s16 premcount[64];
+	s32 numpres = 0;
+	struct cmgfxbuf chunkbufs[256];
+	s16 chunknode[256];
+	s16 chunkgroup[256];
+	s32 numchunks = 0;
+	s32 i, j, k;
+
+	memset(pres, 0, sizeof(pres));
+	memset(chunkbufs, 0, sizeof(chunkbufs));
+
+	sd->def = def;
+	sd->ok = false;
+	sd->numnodes = 0;
+
+	// collect the DL nodes, in render order; anything that can hide or swap
+	// geometry at runtime makes the body ineligible
+	while (node) {
+		u32 type = node->type & 0xff;
+
+		if (type == MODELNODETYPE_DISTANCE || type == MODELNODETYPE_TOGGLE
+				|| type == MODELNODETYPE_REORDER || type == MODELNODETYPE_GUNDL
+				|| type == MODELNODETYPE_STARGUNFIRE || type == MODELNODETYPE_CHRGUNFIRE) {
+			goto fail;
+		}
+
+		if (customModelLodLevel(node) >= 0 || customModelDlKind(node) > 0) {
+			goto fail;
+		}
+
+		if (type == MODELNODETYPE_DL) {
+			struct modelrodata_dl *ro = &node->rodata->dl;
+
+			if (ro->xlugdl || sd->numnodes >= CMS_MAXNODES) {
+				goto fail;
+			}
+
+			if (ro->opagdl) {
+				sd->nodes[sd->numnodes++] = node;
+			}
+		}
+
+		if (type != MODELNODETYPE_HEADSPOT && node->child) {
+			node = node->child;
+		} else {
+			while (node) {
+				if (node->next) {
+					node = node->next;
+					break;
+				}
+				node = node->parent;
+			}
+		}
+	}
+
+	if (sd->numnodes < 2) {
+		goto fail;
+	}
+
+	for (i = 0; i < sd->numnodes; i++) {
+		struct modelrodata_dl *ro = &sd->nodes[i]->rodata->dl;
+		Gfx *cmd = ro->opagdl;
+		uintptr_t addr = (uintptr_t) ro->opagdl;
+
+		// a stock list is addressed through the model file's segment
+		// (the one modelRenderNodeDl points at the node's colours)
+		if (addr & 1) {
+			if (((addr >> 24) & 0xf) != SPSEGMENT_MODEL_COL1 || !ro->colours) {
+				goto fail;
+			}
+			cmd = (Gfx *)((uintptr_t) ro->colours + (addr & 0x00fffffe));
+		}
+		struct cmstate st;
+		struct cmlive live[CMS_MAXLIVE];
+		s32 numlive = 0;
+		Gfx curmtx, curcol;
+		bool hasmtx = false, hascol = false;
+		s32 cur = -1; // current chunk
+		s32 guard = 0;
+
+		memset(&st, 0, sizeof(st));
+
+		for (;; cmd++) {
+			u32 op = CMS_OP(cmd);
+
+			if (++guard > 4000) {
+				goto fail;
+			}
+
+			if (op == (u8) G_ENDDL) {
+				break;
+			}
+
+			switch (op) {
+			case G_NOOP:
+			case G_RDPPIPESYNC:
+			case G_RDPLOADSYNC:
+			case G_RDPTILESYNC:
+				continue;
+			case G_MTX:
+				curmtx = *cmd; hasmtx = true;
+				if (cur >= 0) cmGfxPush(&chunkbufs[cur], cmd);
+				continue;
+			case G_COL:
+				curcol = *cmd; hascol = true;
+				if (cur >= 0) cmGfxPush(&chunkbufs[cur], cmd);
+				continue;
+			case G_VTX:
+				{
+					s32 n = (s32)(((u32) cmd->words.w0) & 0xffff) / (s32) sizeof(Vtx);
+					s32 v0 = (s32)(((u32) cmd->words.w0 >> 16) & 0xf);
+					s32 v1 = v0 + n;
+
+					// drop loads this one fully overwrites, keeping the rest in
+					// load order (a partly overwritten older load must be
+					// replayed before the newer one that overwrote part of it)
+					for (j = 0; j < numlive; ) {
+						if (live[j].v0 >= v0 && live[j].v1 <= v1) {
+							memmove(&live[j], &live[j + 1], (numlive - j - 1) * sizeof(live[0]));
+							numlive--;
+						} else {
+							j++;
+						}
+					}
+
+					if (numlive >= CMS_MAXLIVE) {
+						goto fail;
+					}
+
+					live[numlive].mtx = curmtx; live[numlive].hasmtx = hasmtx;
+					live[numlive].col = curcol; live[numlive].hascol = hascol;
+					live[numlive].vtx = *cmd;
+					live[numlive].v0 = v0; live[numlive].v1 = v1;
+					numlive++;
+
+					if (cur >= 0) cmGfxPush(&chunkbufs[cur], cmd);
+				}
+				continue;
+			case (u8) G_TRI1:
+			case (u8) G_TRI4:
+				if (cur < 0) {
+					// state is settled: find or make the group for it
+					struct cmgfxbuf pre = {0};
+					s32 g;
+
+					cmStockStatePre(&st, &pre);
+
+					for (g = 0; g < numpres; g++) {
+						if (premcount[g] == ro->mcount && pres[g].len == pre.len
+								&& memcmp(pres[g].g, pre.g, pre.len * sizeof(Gfx)) == 0) {
+							break;
+						}
+					}
+
+					if (g == numpres) {
+						if (numpres >= 64) {
+							free(pre.g);
+							goto fail;
+						}
+						pres[numpres] = pre;
+						premcount[numpres] = ro->mcount;
+						numpres++;
+					} else {
+						free(pre.g);
+					}
+
+					if (numchunks >= 256) {
+						goto fail;
+					}
+
+					cur = numchunks++;
+					chunknode[cur] = i;
+					chunkgroup[cur] = g;
+
+					// replay the vertex loads this geometry can still use
+					for (j = 0; j < numlive; j++) {
+						if (live[j].hasmtx) cmGfxPush(&chunkbufs[cur], &live[j].mtx);
+						if (live[j].hascol) cmGfxPush(&chunkbufs[cur], &live[j].col);
+						cmGfxPush(&chunkbufs[cur], &live[j].vtx);
+					}
+					if (hasmtx) cmGfxPush(&chunkbufs[cur], &curmtx);
+					if (hascol) cmGfxPush(&chunkbufs[cur], &curcol);
+				}
+
+				cmGfxPush(&chunkbufs[cur], cmd);
+				continue;
+			}
+
+			// everything else is state: close the current chunk
+			if (cur >= 0) {
+				cmGfxEnd(&chunkbufs[cur]);
+				cur = -1;
+			}
+
+			switch (op) {
+			case (u8) G_SETOTHERMODE_H:
+			case (u8) G_SETOTHERMODE_L:
+				{
+					u32 sh = ((u32) cmd->words.w0 >> 8) & 0xff;
+					s32 slot = (op == (u8) G_SETOTHERMODE_H ? 8 : 0) + (sh >> 2) % 8;
+					st.othermode[slot] = *cmd;
+					st.hasothermode[slot] = true;
+				}
+				break;
+			case (u8) G_SETGEOMETRYMODE:
+				st.geoset |= cmd->words.w1;
+				st.geoclear &= ~(u32) cmd->words.w1;
+				break;
+			case (u8) G_CLEARGEOMETRYMODE:
+				st.geoclear |= cmd->words.w1;
+				st.geoset &= ~(u32) cmd->words.w1;
+				break;
+			case G_SETTIMG:
+				st.timg = *cmd; st.hastimg = true;
+				break;
+			case G_SETTILE:
+				{
+					s32 t = (cmd->words.w1 >> 24) & 7;
+					st.tile[t] = *cmd; st.hastile[t] = true;
+				}
+				break;
+			case G_SETTILESIZE:
+				{
+					s32 t = (cmd->words.w1 >> 24) & 7;
+					st.tilesize[t] = *cmd; st.hastilesize[t] = true;
+				}
+				break;
+			case G_LOADBLOCK:
+			case G_LOADTILE:
+			case G_LOADTLUT:
+				{
+					s32 t = (cmd->words.w1 >> 24) & 7;
+					u32 tmem;
+
+					if (!st.hastimg) {
+						g_CmStockFailOp = 0x100 | op;
+						goto fail;
+					}
+
+					// the load tile is often left as set before the list ran
+					tmem = st.hastile[t] ? ((u32) st.tile[t].words.w0 & 0x1ff) : 0x1000 | t;
+
+					for (j = 0; j < st.numloads; j++) {
+						if (st.loads[j].tmem == tmem) {
+							break;
+						}
+					}
+
+					if (j == st.numloads) {
+						if (st.numloads >= 8) {
+							goto fail;
+						}
+						st.numloads++;
+					}
+
+					st.loads[j].timg = st.timg;
+					st.loads[j].tile = st.tile[t];
+					st.loads[j].hastile = st.hastile[t];
+					st.loads[j].load = *cmd;
+					st.loads[j].tmem = tmem;
+				}
+				break;
+			default:
+				k = cmStockMiscSlot(op);
+
+				if (k < 0) {
+					g_CmStockFailOp = op;
+					goto fail; // something we don't model: leave this body alone
+				}
+
+				st.misc[k] = *cmd; st.hasmisc[k] = true;
+				break;
+			}
+		}
+
+		if (cur >= 0) {
+			cmGfxEnd(&chunkbufs[cur]);
+		}
+	}
+
+	if (numpres >= numchunks) {
+		goto fail; // nothing to share
+	}
+
+	sd->numgroups = numpres;
+	sd->groups = calloc(numpres, sizeof(struct cmstockgroup));
+	sd->numchunks = numchunks;
+	sd->chunks = calloc(numchunks, sizeof(struct cmstockchunk));
+
+	for (i = 0; i < numpres; i++) {
+		sd->groups[i].mcount = premcount[i];
+		sd->groups[i].pre = pres[i].g;
+		sd->groups[i].prelen = pres[i].len;
+	}
+
+	k = 0;
+
+	for (i = 0; i < numpres; i++) {
+		for (j = 0; j < numchunks; j++) {
+			if (chunkgroup[j] == i) {
+				sd->chunks[k].node = chunknode[j];
+				sd->chunks[k].group = i;
+				sd->chunks[k].cmds = chunkbufs[j].g;
+				k++;
+			}
+		}
+	}
+
+	sd->ok = true;
+	sysLogPrintf(LOG_NOTE, "MOD: stock body %p grouped: %d lists, %d pieces -> %d states",
+			def, sd->numnodes, numchunks, numpres);
+	return;
+
+fail:
+	sysLogPrintf(LOG_NOTE, "MOD: stock body %p left as is (%d lists, %d pieces, op %x)", def, sd->numnodes, numchunks, g_CmStockFailOp);
+	for (i = 0; i < numpres; i++) free(pres[i].g);
+	for (i = 0; i < numchunks; i++) free(chunkbufs[i].g);
+	sd->ok = false;
+}
+
+static struct cmstockdef *cmStockGet(struct modeldef *def)
+{
+	s32 i;
+
+	for (i = 0; i < g_CmStockNumDefs; i++) {
+		if (g_CmStockDefs[i].def == def) {
+			return g_CmStockDefs[i].ok ? &g_CmStockDefs[i] : NULL;
+		}
+	}
+
+	if (g_CmStockNumDefs >= CMS_MAXDEFS) {
+		return NULL;
+	}
+
+	cmStockBuild(&g_CmStockDefs[g_CmStockNumDefs], def);
+	g_CmStockNumDefs++;
+
+	return g_CmStockDefs[g_CmStockNumDefs - 1].ok ? &g_CmStockDefs[g_CmStockNumDefs - 1] : NULL;
+}
+
+/**
+ * Called for each stock DL node while rendering the opaque pass.
+ * Returns true if the node was handled (drawn as part of the grouped body,
+ * or skipped because the first node already drew everything).
+ */
+static struct model *g_CmStockActiveModel;
+
+/**
+ * MOD: perf - bodies batched together. While the props of one room are drawn
+ * (propsRender opens the batch), grouped stock bodies are not drawn on the
+ * spot: they are queued, and when the room's props are done every queued body
+ * of the same kind is drawn state by state - all their pieces for texture A,
+ * then all for texture B... Vertices are transformed as they are loaded, so a
+ * new body's joint matrices cost no draw call; only a texture change does.
+ * A pile of 30 dead guards of one kind then costs about as many draw calls as
+ * one guard. Bodies stay fully live (ragdolls, blasts, bruises, matrices are
+ * read when the frame is drawn), so nothing has to be rebuilt when they move.
+ */
+#define CMS_MAXQUEUE 512
+
+struct cmstockqueued {
+	struct model *model;
+	struct cmstockdef *sd;
+	struct modelrenderdata rd;
+	void (*applymode)(struct modelrenderdata *renderdata, s32 mcount);
+};
+
+static struct cmstockqueued g_CmStockQueue[CMS_MAXQUEUE];
+static s32 g_CmStockQueueLen;
+static bool g_CmStockBatchOpen;
+
+static Gfx *cmStockEmitBody(Gfx *gdl, struct cmstockqueued *q, s32 group, bool setmtx)
+{
+	struct cmstockdef *sd = q->sd;
+	struct model *model = q->model;
+	s32 lastnode = -1;
+	s32 i;
+
+	q->rd.gdl = gdl;
+
+	if (setmtx) {
+		gSPSegment(q->rd.gdl++, SPSEGMENT_MODEL_MTX, osVirtualToPhysical(model->matrices));
+	}
+
+	for (i = 0; i < sd->numchunks; i++) {
+		struct cmstockchunk *c = &sd->chunks[i];
+
+		if (group >= 0 && c->group != group) {
+			continue;
+		}
+
+		if (lastnode == -1 || sd->chunks[i - 1].group != c->group) {
+			q->applymode(&q->rd, sd->groups[c->group].mcount);
+			gSPDisplayList(q->rd.gdl++, sd->groups[c->group].pre);
+			lastnode = -2;
+		}
+
+		if (c->node != lastnode) {
+			struct modelnode *n = sd->nodes[c->node];
+			union modelrwdata *rw = modelGetNodeRwData(model, n);
+
+			gSPSegment(q->rd.gdl++, SPSEGMENT_MODEL_COL1, osVirtualToPhysical(n->rodata->dl.colours));
+			gSPSegment(q->rd.gdl++, SPSEGMENT_MODEL_VTX, osVirtualToPhysical(rw->dl.vertices));
+			gSPSegment(q->rd.gdl++, SPSEGMENT_MODEL_COL2, osVirtualToPhysical(rw->dl.colours));
+			lastnode = c->node;
+		}
+
+		gSPDisplayList(q->rd.gdl++, c->cmds);
+	}
+
+	return q->rd.gdl;
+}
+
+void customModelStockBatchOpen(void)
+{
+	g_CmStockBatchOpen = g_ModelStockMerge != 0;
+	g_CmStockQueueLen = 0;
+}
+
+Gfx *customModelStockBatchClose(Gfx *gdl)
+{
+	s32 i, j, g;
+
+	g_CmStockBatchOpen = false;
+
+	// one kind of body at a time, then state by state across all of that kind
+	for (i = 0; i < g_CmStockQueueLen; i++) {
+		struct cmstockdef *sd = g_CmStockQueue[i].sd;
+
+		if (!sd) {
+			continue;
+		}
+
+		for (g = 0; g < sd->numgroups; g++) {
+			for (j = i; j < g_CmStockQueueLen; j++) {
+				if (g_CmStockQueue[j].sd == sd) {
+					gdl = cmStockEmitBody(gdl, &g_CmStockQueue[j], g, true);
+				}
+			}
+		}
+
+		for (j = i; j < g_CmStockQueueLen; j++) {
+			if (g_CmStockQueue[j].sd == sd) {
+				g_CmStockQueue[j].sd = NULL;
+			}
+		}
+	}
+
+	g_CmStockQueueLen = 0;
+	g_CmStockActiveModel = NULL;
+
+	return gdl;
+}
+
+bool customModelStockRender(struct modelrenderdata *renderdata, struct model *model, struct modelnode *node,
+		void (*applymode)(struct modelrenderdata *renderdata, s32 mcount))
+{
+	struct cmstockdef *sd;
+	s32 i;
+
+	if (!g_ModelStockMerge || !g_ModelLod) {
+		return false;
+	}
+
+	if (!cmStockIsFar(model)) {
+		if (g_CmStockActiveModel == model) g_CmStockActiveModel = NULL;
+		return false;
+	}
+
+	sd = cmStockGet(model->definition);
+
+	if (!sd) {
+		return false;
+	}
+
+	// only this body's own nodes (a head attached under it is drawn normally)
+	for (i = 0; i < sd->numnodes; i++) {
+		if (sd->nodes[i] == node) {
+			break;
+		}
+	}
+
+	if (i == sd->numnodes) {
+		return false;
+	}
+
+	if (i != 0) {
+		return g_CmStockActiveModel == model;
+	}
+
+	// first node: everything must be as the file has it
+	g_CmStockActiveModel = NULL;
+
+	for (i = 0; i < sd->numnodes; i++) {
+		union modelrwdata *rw = modelGetNodeRwData(model, sd->nodes[i]);
+
+		if (rw->dl.gdl != sd->nodes[i]->rodata->dl.opagdl) {
+			return false;
+		}
+	}
+
+	g_CmStockActiveModel = model;
+
+	if (g_CmStockBatchOpen && g_CmStockQueueLen < CMS_MAXQUEUE) {
+		struct cmstockqueued *q = &g_CmStockQueue[g_CmStockQueueLen++];
+
+		q->model = model;
+		q->sd = sd;
+		q->rd = *renderdata;
+		q->applymode = applymode;
+	} else {
+		struct cmstockqueued q;
+
+		q.model = model;
+		q.sd = sd;
+		q.rd = *renderdata;
+		q.applymode = applymode;
+		renderdata->gdl = cmStockEmitBody(renderdata->gdl, &q, -1, false);
+	}
+
+	return true;
+}
+
+void customModelLodSync(struct model *model, bool forcefull)
+{
+	struct modelnode *node;
+	s32 level = 0;
+
+	if (!model || !g_ModelLod || !g_Vars.currentplayer) {
+		return;
+	}
+
+	if (!forcefull) {
+		Mtxf *mtx = modelFindNodeMtx(model, model->definition->rootnode, 0);
+		f32 d = mtx ? -mtx->m[3][2] : 0; // MOD: plain depth - the FOV-scaled one made wide FOVs drop detail up close
+		f32 scale = model->scale / 0.1f;
+
+		if (d > g_ModelLodFar * scale) {
+			level = 2;
+		} else if (d > g_ModelLodNear * scale) {
+			level = 1;
+		}
+	}
+
+	cmStockRecord(model, level, forcefull); // MOD: perf - stock bodies drawn texture-grouped at distance
+
+	node = model->definition->rootnode;
+
+	while (node) {
+		bool descend = true;
+
+		if (customModelLodLevel(node) >= 0) {
+			struct cmlodnodedata *data = (struct cmlodnodedata *) node->rodata;
+			struct modelrwdata_distance *rw = modelGetNodeRwData(model, node);
+
+			rw->visible = level >= data->lo && level <= data->hi;
+			node->child = rw->visible ? node->rodata->distance.target : NULL;
+		} else {
+			switch (node->type & 0xff) {
+			case MODELNODETYPE_DISTANCE:
+				modelApplyDistanceRelations(model, node);
+				break;
+			case MODELNODETYPE_TOGGLE:
+				modelApplyToggleRelations(model, node);
+				break;
+			case MODELNODETYPE_HEADSPOT:
+				{
+					struct modelrwdata_headspot *rw = modelGetNodeRwData(model, node);
+
+					if (rw && rw->headmodeldef) {
+						modelApplyHeadRelations(model, node);
+					} else {
+						descend = false;
+					}
+				}
+				break;
+			}
+		}
+
+		if (descend && node->child) {
+			node = node->child;
+		} else {
+			while (node) {
+				if (node->next) {
+					node = node->next;
+					break;
+				}
+
+				node = node->parent;
+			}
+		}
+	}
+}
+
+void customModelForceFullDetail(struct model *model)
+{
+	bool saved = g_ModelLod;
+
+	g_ModelLod = 1;
+	customModelLodSync(model, true);
+	g_ModelLod = saved;
 }
 
 /* ------------------------------------------------------------------- API */
@@ -1691,6 +3754,17 @@ void customModelOnBodyLoaded(s32 bodynum, struct modeldef *modeldef)
 	}
 
 	cmReadConfig();
+
+	// MOD: perf - the first body loaded (at boot) makes every model's detail
+	// levels, so none is worked out when a model first shows up in a mission
+	{
+		static bool prepared = false;
+
+		if (!prepared) {
+			prepared = true;
+			customModelPrepareLods();
+		}
+	}
 
 	for (i = 0; i < g_CmNumMeshes; i++) {
 		struct cmmesh *mesh = &g_CmMeshes[i];
@@ -1881,8 +3955,26 @@ bool customModelMakeHeadVerticesWritable(s32 headnum, struct modelrodata_dl *rod
 		}
 	}
 	if (mesh && mesh->ok) {
-		for (s32 j = 0; j < mesh->numpieces; j++) {
-			struct cmpiece *piece = &mesh->pieces[j];
+		// MOD: detail levels - the reduced lists' pieces too (they follow the
+		// full ones in this search)
+		for (s32 j = 0; j < mesh->numpieces + CM_LODS * CM_MAXJOINTS + CM_LODS; j++) {
+			struct cmpiece *piece;
+			s32 lj = j - mesh->numpieces;
+
+			if (j < mesh->numpieces) {
+				piece = &mesh->pieces[j];
+			} else if (lj >= CM_LODS * CM_MAXJOINTS) {
+				if (!mesh->lodhasmerged[lj - CM_LODS * CM_MAXJOINTS]) {
+					continue;
+				}
+
+				piece = &mesh->lodmerged[lj - CM_LODS * CM_MAXJOINTS];
+			} else if (lj % CM_MAXJOINTS < mesh->lodnumpieces[lj / CM_MAXJOINTS]) {
+				piece = &mesh->lodpieces[lj / CM_MAXJOINTS][lj % CM_MAXJOINTS];
+			} else {
+				continue;
+			}
+
 			if (rodata->vertices == piece->vtx) {
 				size_t size = ((piece->numvtx * sizeof(Vtx) + 7) & ~(size_t)7)
 						+ piece->numvtx * sizeof(Col);
@@ -2554,11 +4646,45 @@ store:
 	return true;
 }
 
+// These stock CI4 textures share a palette between exposed skin and
+// clothing. The masks select only the skin shades in each ROM texture.
+static const struct {
+	s32 body;
+	u16 texnum;
+	u16 skinmask;
+} g_CmSkinPalettes[] = {
+	{ BODY_DARK_LEATHER, 0x0a82, (1 << 11) | (1 << 13) | (1 << 14) | (1 << 15) },
+	{ BODY_DARK_LEATHER, 0x0a83, (1 << 11) | (1 << 13) | (1 << 14) | (1 << 15) },
+	{ BODY_DARK_LEATHER, 0x0a84, (1 << 11) | (1 << 14) | (1 << 15) },
+	{ BODY_DARK_LEATHER, 0x0a85, (1 << 13) | (1 << 14) | (1 << 15) },
+	{ BODY_STEWARDESS, 0x0547, (1 << 3) | (1 << 8) | (1 << 9) }, // sleeve edges
+	{ BODY_STEWARDESS, 0x0353, (1 << 0) | (1 << 3) }, // collar
+	{ BODY_STEWARDESS, 0x054a, (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11) | (1 << 13) | (1 << 15) }, // shoe openings
+};
+
+static s32 cmSkinPaletteSlot(s32 bodynum, const struct tex *tex)
+{
+	s32 i;
+
+	if (!tex || tex->srcmod || tex->lutmodeindex != (G_TT_RGBA16 >> G_MDSFT_TEXTLUT)
+			|| tex->depth != G_IM_SIZ_4b || tex->unk0a != 15 || tex->hasloddata) {
+		return -1;
+	}
+
+	for (i = 0; i < (s32) ARRAYCOUNT(g_CmSkinPalettes); i++) {
+		if (g_CmSkinPalettes[i].body == bodynum && g_CmSkinPalettes[i].texnum == tex->texturenum) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
 /**
  * Walks one DL node's display list and marks the colour entries of its skin
  * triangles; adds their colour to acc.
  */
-static void cmSkinScanDl(struct modelnode *node, Gfx *gdl, Vtx *vertices, s32 numvertices, Col *cols, s32 numcols,
+static void cmSkinScanDl(s32 palettebody, Gfx *gdl, Vtx *vertices, s32 numvertices, Col *cols, s32 numcols,
 		u8 *isskin, f32 *acc, s32 *accn)
 {
 	s32 slots[16];
@@ -2579,7 +4705,12 @@ static void cmSkinScanDl(struct modelnode *node, Gfx *gdl, Vtx *vertices, s32 nu
 		}
 
 		if (cmd == (u8) G_SETTIMG) {
-			texknown = cmTextureAverage((void *) (uintptr_t) gdl->words.w1, texrgb);
+			void *data = (void *) (uintptr_t) gdl->words.w1;
+
+			// These textures are tinted in their palettes. Exclude them from
+			// vertex tinting so the same skin isn't tinted twice.
+			texknown = (palettebody < 0 || cmSkinPaletteSlot(palettebody, cmFindTexByData(data)) < 0)
+				&& cmTextureAverage(data, texrgb);
 		} else if (cmd == (u8) G_COL) {
 			colbase = (s32) ((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Col));
 		} else if (cmd == (u8) G_VTX) {
@@ -2658,12 +4789,14 @@ static void cmSkinScanDl(struct modelnode *node, Gfx *gdl, Vtx *vertices, s32 nu
 	}
 }
 
-static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 depth, f32 *acc, s32 *accn)
+static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 depth, f32 *acc, s32 *accn, s32 palettebody)
 {
 	for (; node && depth < 64; node = node->next) {
 		struct modelnode *child;
 
-		if ((node->type & 0xff) == MODELNODETYPE_DL && sm->numnodes < (s32) ARRAYCOUNT(sm->nodes)) {
+		// (MOD: perf - not hit-test-only lists: never drawn, no tint needed)
+		if ((node->type & 0xff) == MODELNODETYPE_DL && sm->numnodes < (s32) ARRAYCOUNT(sm->nodes)
+				&& customModelDlKind(node) != CM_DL_HITONLY) {
 			struct modelrodata_dl *ro = &node->rodata->dl;
 			Gfx *gdls[2] = { ro->opagdl, ro->xlugdl };
 			s32 numcols = ro->numcolours;
@@ -2709,7 +4842,7 @@ static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 d
 							Gfx *gdl = ((uintptr_t) gdls[g] & 1)
 								? (Gfx *) ((uintptr_t) ro->colours + ((uintptr_t) UNSEGADDR(gdls[g]) & 0xffffff))
 								: gdls[g];
-							cmSkinScanDl(node, gdl, ro->vertices, ro->numvertices, cols, numcols, isskin, acc, accn);
+							cmSkinScanDl(ro->xlugdl ? -1 : palettebody, gdl, ro->vertices, ro->numvertices, cols, numcols, isskin, acc, accn);
 						}
 					}
 
@@ -2724,12 +4857,12 @@ static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 d
 		child = cmNodeChild(node, false);
 
 		if (child) {
-			cmSkinScanWalk(sm, child, depth + 1, acc, accn);
+			cmSkinScanWalk(sm, child, depth + 1, acc, accn, palettebody);
 		}
 	}
 }
 
-static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef)
+static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef, s32 palettebody)
 {
 	struct cmskinmodel *sm;
 	f32 acc[3] = { 0, 0, 0 };
@@ -2747,7 +4880,7 @@ static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef)
 	memset(sm, 0, sizeof(*sm));
 	sm->modeldef = modeldef;
 
-	cmSkinScanWalk(sm, modeldef->rootnode, 0, acc, &accn);
+	cmSkinScanWalk(sm, modeldef->rootnode, 0, acc, &accn, palettebody);
 
 	if (accn > 0) {
 		sm->skinfound = true;
@@ -2768,23 +4901,140 @@ void customModelStageReset(void)
 	g_CmTexAvgCount = 0;
 }
 
+static u8 *cmTintSkinPalette(const struct tex *tex, u16 mask, const f32 *ratio)
+{
+	s32 bytes = 0, w = tex->width, h = tex->height, lod, i;
+	u8 *copy, *palette;
+
+	// Indexed images and their mip levels precede the shared RGBA5551 palette.
+	for (lod = 0; lod < (tex->numlods ? tex->numlods : 1); lod++) {
+		s32 stride = ((w + 15) & ~15) / 2;
+		bytes += ALIGN8(stride * h);
+		w = (w + 1) >> 1;
+		h = (h + 1) >> 1;
+	}
+
+	copy = mempAlloc(ALIGN16(bytes + 32), MEMPOOL_STAGE);
+	if (!copy) {
+		return NULL;
+	}
+
+	memcpy(copy, tex->data, bytes + 32);
+	palette = copy + bytes;
+
+	for (i = 0; i < 16; i++) {
+		if (mask & (1 << i)) {
+			u16 original = (palette[i * 2] << 8) | palette[i * 2 + 1];
+			u16 tinted = original & 1;
+			s32 channel;
+
+			for (channel = 0; channel < 3; channel++) {
+				s32 shift = 11 - channel * 5;
+				f32 value = ((original >> shift) & 31) * ratio[channel];
+				tinted |= (value >= 31 ? 31 : (u16) (value + 0.5f)) << shift;
+			}
+
+			palette[i * 2] = tinted >> 8;
+			palette[i * 2 + 1] = tinted & 0xff;
+		}
+	}
+
+	return copy;
+}
+
+static void cmTintSkinPalettes(struct model *model, s32 bodynum, const struct cmskinmodel *body, const f32 *ratio)
+{
+	u8 *textures[ARRAYCOUNT(g_CmSkinPalettes)] = { 0 };
+	s32 i;
+
+	for (i = 0; i < body->numnodes; i++) {
+		struct modelnode *node = body->nodes[i];
+		union modelrwdata *rw = modelGetNodeRwData(model, node);
+		Gfx *list, *copy = NULL;
+		s32 count, n;
+
+		if (!rw || !rw->dl.gdl || node->rodata->dl.xlugdl) {
+			continue;
+		}
+
+		list = rw->dl.gdl;
+		if ((uintptr_t) list & 1) {
+			list = (Gfx *) ((uintptr_t) node->rodata->dl.colours + ((uintptr_t) UNSEGADDR(list) & 0xffffff));
+		}
+
+		for (count = 0; count < 8192; count++) {
+			u8 op = list[count].words.w0 >> 24;
+			if (op == (u8) G_ENDDL || op == (u8) G_DL) {
+				break;
+			}
+		}
+
+		if (count == 8192 || (u8) (list[count].words.w0 >> 24) != (u8) G_ENDDL) {
+			continue;
+		}
+
+		for (n = 0; n < count; n++) {
+			struct tex *tex;
+			s32 slot;
+
+			if ((u8) (list[n].words.w0 >> 24) != G_SETTIMG) {
+				continue;
+			}
+
+			tex = cmFindTexByData((void *) (uintptr_t) list[n].words.w1);
+			slot = cmSkinPaletteSlot(bodynum, tex);
+			if (slot < 0) {
+				continue;
+			}
+
+			if (!textures[slot]) {
+				textures[slot] = cmTintSkinPalette(tex, g_CmSkinPalettes[slot].skinmask, ratio);
+				if (!textures[slot]) {
+					continue;
+				}
+				if (sysArgCheck("--custommodel-dump")) {
+					sysLogPrintf(LOG_NOTE, "customModel: skin palette body %d texture %04x", bodynum, tex->texturenum);
+				}
+			}
+
+			if (!copy) {
+				size_t bytes = (count + 1) * sizeof(*copy);
+				copy = mempAlloc(ALIGN16(bytes), MEMPOOL_STAGE);
+				if (!copy) {
+					break;
+				}
+				memcpy(copy, list, bytes);
+			}
+
+			copy[n].words.w1 = osVirtualToPhysical(textures[slot]);
+		}
+
+		// The individual display list also keeps the stock distance batcher
+		// from replacing these texture pointers with the originals.
+		if (copy) {
+			rw->dl.gdl = copy;
+		}
+	}
+}
+
 void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct modeldef *bodydef, struct modeldef *headdef)
 {
 	struct cmskinmodel *body, *head;
 	f32 ratio[3], target[3];
 	s32 i, k;
+	bool hasPalettes = bodynum == BODY_DARK_LEATHER || bodynum == BODY_STEWARDESS;
 
 	if (!model || !bodydef || !headdef || sysArgCheck("--no-skintint")) {
 		return;
 	}
 
-	body = cmSkinOf(bodydef);
+	body = cmSkinOf(bodydef, hasPalettes ? bodynum : -1);
 
 	if (!body->skinfound) {
 		return;
 	}
 	if (!modHeadsSkinTone(headnum, target)) {
-		head = cmSkinOf(headdef);
+		head = cmSkinOf(headdef, -1);
 		if (!head->skinfound) {
 			return;
 		}
@@ -2798,6 +5048,10 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 
 	if (fabsf(ratio[0] - 1) < 0.04f && fabsf(ratio[1] - 1) < 0.04f && fabsf(ratio[2] - 1) < 0.04f) {
 		return;
+	}
+
+	if (hasPalettes) {
+		cmTintSkinPalettes(model, bodynum, body, ratio);
 	}
 
 	for (i = 0; i < body->numnodes; i++) {

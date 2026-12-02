@@ -64,6 +64,7 @@ bool modRandomChrMaySurrender(struct chrdata *chr);
 #define MODDBG_CIV 5
 extern s32 g_ModRandomDebug;
 extern s32 g_ModRandomDebugTint;
+extern s32 g_ModRandomDebugLodTint;
 extern s32 g_ModRandomDebugRadar;
 extern s32 g_ModRandomDebugDefendersRadar;
 extern s32 g_ModRandomDebugStateCount;
@@ -143,7 +144,7 @@ s32 modRandomTestEventSpot(bool squad);
 s32 modRandomTestReturningGuard(void);
 s32 modRandomTestClimaxPad(void);
 /** Microseconds spent this sample in: 0 lvTick, 1 ragdollTick (inside it), 2 lvTickPlayer, 3 lvRender, 4 buffer swap. For the frame-time line. */
-extern u64 g_ModPerfUs[28]; // 20/21 chr draw calls live/dead, 22 object draw calls, 23 chr draw build time (us), 24 other prop draws; // 10 rdpCreateTask, 11 schedEndFrame, 12-16 inside the body tick: pre loop, props, drive loop, physics step, post loop; 17-19 counts: stepped, solid, asleep bodies // and inside the ragdoll tick: 5 ceilings, 6 grab, 7 bodies, 8 shotgun cuts, 9 examine
+extern u64 g_ModPerfUs[48]; // MOD: perf 2026-12-01: 25-32 draw call counts (port/fast3d/gfx_pc.cpp gfx_flush_for); // 20/21 chr draw calls live/dead, 22 object draw calls, 23 chr draw build time (us), 24 other prop draws; // 10 rdpCreateTask, 11 schedEndFrame, 12-16 inside the body tick: pre loop, props, drive loop, physics step, post loop; 17-19 counts: stepped, solid, asleep bodies // and inside the ragdoll tick: 5 ceilings, 6 grab, 7 bodies, 8 shotgun cuts, 9 examine
 #endif
 
 #endif

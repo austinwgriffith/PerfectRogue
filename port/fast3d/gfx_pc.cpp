@@ -53,7 +53,9 @@ uintptr_t gfxFramebuffer;
 #define RATIO_X (gfx_current_dimensions.width / (float)SCREEN_WIDTH)
 #define RATIO_Y (gfx_current_dimensions.height / (float)SCREEN_HEIGHT)
 
-#define MAX_BUFFERED 256
+// MOD: perf (2026-12-01) - the buffer holds up to 4096 triangles; Video.BatchTris
+// (g_GfxBatchTris, default 2048) is how many are drawn in one call. Was 256.
+#define MAX_BUFFERED 4096
 #define MAX_LIGHTS 4
 #define MAX_VERTICES 128
 #define MAX_VERTEX_COLORS 64
@@ -253,12 +255,33 @@ static constexpr float clampf(const float x, const float min, const float max) {
     return (x < min) ? min : (x > max) ? max : x;
 }
 
-static void gfx_flush(void) {
+// MOD: perf (2026-12-01) - pd.ini switches (port/src/video.c) and draw call counts
+// for the perf4 log line (g_ModPerfUs, src/game/modrandom.c):
+// 25 draw calls, 26 triangles, 27 ended by the batch cap, 28 by a texture
+// change, 29 by a shader/blend change, 30 by sampler settings, 31 by depth,
+// viewport or scissor, 32 texture reloads that kept the batch going.
+extern "C" int32_t g_GfxBatchTris;
+extern "C" int32_t g_GfxSkipSameTexture;
+extern "C" uint64_t g_ModPerfUs[48];
+
+enum { GFX_FLUSH_OTHER = 0, GFX_FLUSH_CAP = 27, GFX_FLUSH_TEX = 28, GFX_FLUSH_SHADER = 29,
+    GFX_FLUSH_SAMPLER = 30, GFX_FLUSH_DEPTHVP = 31 };
+
+static void gfx_flush_for(int why) {
     if (buf_vbo_len > 0) {
+        g_ModPerfUs[25]++;
+        g_ModPerfUs[26] += buf_vbo_num_tris;
+        if (why != GFX_FLUSH_OTHER) {
+            g_ModPerfUs[why]++;
+        }
         gfx_rapi->draw_triangles(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
         buf_vbo_len = 0;
         buf_vbo_num_tris = 0;
     }
+}
+
+static void gfx_flush(void) {
+    gfx_flush_for(GFX_FLUSH_OTHER);
 }
 
 static struct ShaderProgram* gfx_lookup_or_create_shader_program(uint64_t shader_id0, uint32_t shader_id1) {
@@ -511,8 +534,19 @@ static struct ColorCombiner* gfx_lookup_or_create_color_combiner(const ColorComb
     return &prev_combiner->second;
 }
 
+// MOD: perf (Video.SkipSameTexture) - the cache entry whose texture is really
+// bound in each texture unit, as far as this file knows. Anything else that
+// binds textures (framebuffer effects, cache clears) sets these back to null,
+// so the texture is bound again the normal way.
+static TextureCacheNode* gfx_bound_tex_node[2];
+
+static void gfx_bound_tex_forget(void) {
+    gfx_bound_tex_node[0] = gfx_bound_tex_node[1] = nullptr;
+}
+
 void gfx_texture_cache_clear() {
     gfx_flush();
+    gfx_bound_tex_forget(); // MOD: perf
     for (const auto& entry : gfx_texture_cache.map) {
         gfx_texture_cache.free_texture_ids.push_back(entry.second.texture_id);
     }
@@ -529,6 +563,7 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     if (it != gfx_texture_cache.map.end()) {
         gfx_rapi->select_texture(i, it->second.texture_id, it->second.linear_filter);
         *n = &*it;
+        gfx_bound_tex_node[i] = &*it; // MOD: perf
         gfx_texture_cache.lru.splice(gfx_texture_cache.lru.end(), gfx_texture_cache.lru,
                                      it->second.lru_location); // move to back
         return true;
@@ -537,6 +572,7 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     if (gfx_texture_cache.map.size() >= TEXTURE_CACHE_MAX_SIZE) {
         // Remove the texture that was least recently used
         it = gfx_texture_cache.lru.front().it;
+        gfx_bound_tex_forget(); // MOD: perf - the evicted one may be bound
         gfx_texture_cache.free_texture_ids.push_back(it->second.texture_id);
         gfx_texture_cache.map.erase(it);
         gfx_texture_cache.lru.pop_front();
@@ -558,11 +594,13 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     gfx_rapi->select_texture(i, texture_id, false);
     gfx_rapi->set_sampler_parameters(i, false, 0, 0, rdp.tex_lod);
     *n = node;
+    gfx_bound_tex_node[i] = node; // MOD: perf
     return false;
 }
 
 void gfx_texture_cache_delete(const uint8_t* orig_addr) {
     gfx_flush();
+    gfx_bound_tex_forget(); // MOD: perf
 
     for (int i = 0; i < 2; ++i) {
         if (rendering_state.textures[i] && rendering_state.textures[i]->first.texture_addr == orig_addr) {
@@ -993,6 +1031,24 @@ static void import_texture(int i, int tile, bool importReplacement) {
         key = { orig_addr, {}, fmt, siz, palette_index, glyph };
     }
 
+    // MOD: perf (Video.SkipSameTexture) - the display list loaded the texture
+    // that is already bound in this unit (models and rooms reload the same
+    // texture often): no new draw call, nothing to bind. Otherwise end the
+    // batch here (the caller used to, before every reload).
+    if (g_GfxSkipSameTexture && gfx_bound_tex_node[i]) {
+        TextureCacheMap::iterator same = gfx_texture_cache.map.find(key);
+
+        if (same != gfx_texture_cache.map.end() && &*same == gfx_bound_tex_node[i]) {
+            rendering_state.textures[i] = &*same;
+            gfx_texture_cache.lru.splice(gfx_texture_cache.lru.end(), gfx_texture_cache.lru,
+                                         same->second.lru_location);
+            g_ModPerfUs[32]++;
+            return;
+        }
+    }
+
+    gfx_flush_for(GFX_FLUSH_TEX);
+
     if (gfx_texture_cache_lookup(i, key)) {
         return;
     }
@@ -1415,19 +1471,19 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
     uint8_t depth_mode = (depth_test ? 1 : 0) | (depth_update ? 2 : 0) | (depth_compare ? 4 : 0) | (depth_source_prim ? 8 : 0) | (zmode >> 6);
 
     if (depth_mode != rendering_state.depth_mode) {
-        gfx_flush();
+        gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
         gfx_rapi->set_depth_mode(depth_test, depth_update, depth_compare, depth_source_prim, zmode);
         rendering_state.depth_mode = depth_mode;
     }
 
     if (rdp.viewport_or_scissor_changed) {
         if (memcmp(&rdp.viewport, &rendering_state.viewport, sizeof(rdp.viewport)) != 0) {
-            gfx_flush();
+            gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
             gfx_rapi->set_viewport(rdp.viewport.x, rdp.viewport.y, rdp.viewport.width, rdp.viewport.height);
             rendering_state.viewport = rdp.viewport;
         }
         if (memcmp(&rdp.scissor, &rendering_state.scissor, sizeof(rdp.scissor)) != 0) {
-            gfx_flush();
+            gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
             gfx_rapi->set_scissor(rdp.scissor.x, rdp.scissor.y, rdp.scissor.width, rdp.scissor.height);
             rendering_state.scissor = rdp.scissor;
         }
@@ -1504,7 +1560,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         const uint32_t tile = rdp.first_tile_index + gfx_lod_tile_offset(i);
         if (comb->used_textures[i]) {
             if (rdp.textures_changed[i]) {
-                gfx_flush();
+                // MOD: perf - import_texture() ends the batch itself, only if the texture changes
                 import_texture(i, tile, false);
                 rdp.textures_changed[i] = false;
             }
@@ -1555,7 +1611,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
                 bool linear_filter = (rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT;
                 if (linear_filter != rendering_state.textures[i]->second.linear_filter ||
                     cms != rendering_state.textures[i]->second.cms || cmt != rendering_state.textures[i]->second.cmt) {
-                    gfx_flush();
+                    gfx_flush_for(GFX_FLUSH_SAMPLER); // MOD: perf - counted
                     gfx_rapi->set_sampler_parameters(i, linear_filter, cms, cmt, rdp.tex_lod);
                     rendering_state.textures[i]->second.linear_filter = linear_filter;
                     rendering_state.textures[i]->second.cms = cms;
@@ -1571,13 +1627,13 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
             gfx_lookup_or_create_shader_program(comb->shader_id0, comb->shader_id1 | (tm * SHADER_OPT_TEXEL0_CLAMP_S));
     }
     if (prg != rendering_state.shader_program) {
-        gfx_flush();
+        gfx_flush_for(GFX_FLUSH_SHADER); // MOD: perf - counted
         gfx_rapi->unload_shader(rendering_state.shader_program);
         gfx_rapi->load_shader(prg);
         rendering_state.shader_program = prg;
     }
     if (use_alpha != rendering_state.alpha_blend || use_modulate != rendering_state.modulate) {
-        gfx_flush();
+        gfx_flush_for(GFX_FLUSH_SHADER); // MOD: perf - counted
         gfx_rapi->set_use_alpha(use_alpha, use_modulate);
         rendering_state.alpha_blend = use_alpha;
         rendering_state.modulate = use_modulate;
@@ -1739,8 +1795,9 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         }
     }
 
-    if (++buf_vbo_num_tris == MAX_BUFFERED) {
-        gfx_flush();
+    // MOD: perf - Video.BatchTris (was a fixed 256)
+    if (++buf_vbo_num_tris >= (size_t)g_GfxBatchTris || buf_vbo_num_tris >= MAX_BUFFERED) {
+        gfx_flush_for(GFX_FLUSH_CAP);
     }
 }
 
@@ -2521,6 +2578,7 @@ static void gfx_run_dl(Gfx* cmd) {
             case G_SETTIMG_FB_EXT:
                 gfx_flush();
                 gfx_rapi->select_texture_fb(cmd->words.w1);
+                gfx_bound_tex_forget(); // MOD: perf - unit 0 now holds a framebuffer
                 rdp.textures_changed[0] = false;
                 rdp.textures_changed[1] = false;
                 break;
@@ -2661,6 +2719,7 @@ static void gfx_run_dl(Gfx* cmd) {
                 }
                 break;
             case G_COPYFB_EXT:
+                gfx_flush(); // MOD: perf - triangles still in the batch belong in the copy (bigger batches hold more)
                 gfx_copy_framebuffer(C0(11, 11), C0(0, 11), (int16_t)C1(16, 16), (int16_t)C1(0, 16), C0(22, 1));
                 break;
             case G_RDPSETOTHERMODE:
@@ -2877,6 +2936,7 @@ extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
                                             gfx_current_window_dimensions.height, 1, false, true, true,
                                             !game_renders_to_framebuffer);
     gfx_rapi->start_frame();
+    gfx_bound_tex_forget(); // MOD: perf
     gfx_rapi->start_draw_to_framebuffer(game_renders_to_framebuffer ? game_framebuffer : 0,
                                         (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
     gfx_rapi->clear_framebuffer(true, false);
@@ -2987,12 +3047,14 @@ extern "C" void gfx_set_mipmap_filter(enum MipmapFilteringMode mode) {
 }
 
 extern "C" int gfx_create_framebuffer(uint32_t width, uint32_t height, int upscale, int autoresize) {
+    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     int fb = gfx_rapi->create_framebuffer();
     gfx_resize_framebuffer(fb, width, height, upscale, autoresize);
     return fb;
 }
 
 extern "C" void gfx_resize_framebuffer(int fb, uint32_t width, uint32_t height, int upscale, int autoresize) {
+    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     uint32_t orig_width, orig_height;
 
     if (width && height) {
@@ -3016,12 +3078,14 @@ extern "C" void gfx_resize_framebuffer(int fb, uint32_t width, uint32_t height, 
 }
 
 extern "C" void gfx_set_framebuffer(int fb, float noise_scale) {
+    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     gfx_rapi->start_draw_to_framebuffer(fb, noise_scale);
     gfx_rapi->clear_framebuffer(true, true);
     active_fb = framebuffers.find(fb);
 }
 
 extern "C" void gfx_copy_framebuffer(int fb_dst, int fb_src, int left, int top, int use_back) {
+    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     const bool is_main_fb = (fb_src == 0);
 
     if (is_main_fb) {
@@ -3042,6 +3106,7 @@ extern "C" void gfx_copy_framebuffer(int fb_dst, int fb_src, int left, int top, 
 }
 
 extern "C" void gfx_reset_framebuffer(void) {
+    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     const int target = game_renders_to_framebuffer ? game_framebuffer : 0;
     gfx_rapi->start_draw_to_framebuffer(target, (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
     active_fb = framebuffers.end();

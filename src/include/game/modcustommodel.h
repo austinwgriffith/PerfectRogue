@@ -67,4 +67,25 @@ void customModelStageReset(void);
 // True when --custommodel-force is active
 bool customModelForcing(void);
 
+// MOD: detail levels (Video.ModelLod, Video.ModelLodNear, Video.ModelLodFar).
+// Custom meshes get reduced copies when first built; distance nodes pick one.
+extern s32 g_ModelLod;
+extern s32 g_ModelLodNear;
+extern s32 g_ModelLodFar;
+s32 customModelLodLevel(struct modelnode *node); // -1 unless one of our distance nodes
+struct modelnode *customModelMeshAfterBbox(struct model *model, struct modelnode *bbox);
+void customModelForceFullDetail(struct model *model);
+void customModelLodSync(struct model *model, bool forcefull); // one level for the whole chr (after its matrices)
+extern s32 g_ModelStockMerge;
+void customModelStockBatchOpen(void); // MOD: perf - propsRender: bodies of one room drawn batched
+Gfx *customModelStockBatchClose(Gfx *gdl);
+s32 customModelShownLevel(struct model *model); // MOD: debug - 0 full, 1 medium, 2 low, -1 unknown
+struct modelrenderdata;
+bool customModelStockRender(struct modelrenderdata *renderdata, struct model *model, struct modelnode *node,
+		void (*applymode)(struct modelrenderdata *renderdata, s32 mcount)); // MOD: perf - stock bodies at distance
+#define CM_DL_HITONLY    1 // our display list node: hit tests only, never drawn
+#define CM_DL_RENDERONLY 2 // drawn, never hit-tested
+s32 customModelDlKind(struct modelnode *node);
+void customModelPrepareLods(void); // at boot (first body load): make any missing levels (cached)
+
 #endif

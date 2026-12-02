@@ -354,10 +354,159 @@ typedef struct {
 	int32_t factor;            /* per mille: the room type's overall brightness */
 	int32_t reach;             /* a light's reach, world units */
 	int32_t ambient;           /* per mille: the least any vertex gets (outdoors: the sky's light; indoors 0) */
+	const LgLayout *lg;        /* (2026-12-01) the layout and area being shaded: contact shadows and grime; NULL: neither */
+	int ai;
+	int ao;                    /* this list's vertices take contact shadows (floors, ceilings, walls and their bands) */
 } LgLightCtx;
 
 #define LGL_SHADEBASE 0xffffffffu  /* a vertex right under a light */
 #define LGL_SKYLIGHT  600          /* per mille of a light's: what the open sky gives every vertex outdoors */
+
+/* (2026-12-01, the user: "more natural looking levels") Two things real
+ * rooms have that the even per-light shading lacked:
+ * - Contact shadows: light reaches a corner less than open floor. A vertex on
+ *   a cell corner looks at the four cells round it and counts those it can't
+ *   reach from its own area's (solid rock, a wall between two areas, a riser
+ *   up to a higher floor); the more closed, the darker, fading out
+ *   LGL_AO_FADE up a wall from the floor (and, half as much, down from a
+ *   ceiling). Floors also darken round the pillars, crates and cars on them.
+ * - Grime: a slow, faint variation over every surface (value noise in world
+ *   space, so the two sides of an opening match), so a long wall or a big
+ *   floor is never one flat tone.
+ * Both work from world positions and the layout only, so the same seed still
+ * gives the same bytes. */
+#define LGL_AO_RISE  40    /* a neighbour's floor this far over ours is a riser: it shades as a wall */
+#define LGL_AO_FADE  150   /* the shadow fades out this far up a wall (and down from a ceiling) */
+#define LGL_AO_OBST  70    /* a floor vertex this near a pillar, crate or car is in its shadow */
+#define LGL_SHADEFLOOR 200  /* per mille: what contact shadows and grime may darken a vertex to */
+#define LGL_GRIME    55    /* per mille each way: the slow variation over every surface */
+
+/* darkening, per mille, by how many of the four cells round a corner are closed */
+static const int16_t g_LglAoDark[5] = { 0, 90, 240, 360, 400 };
+
+static int lglAoAreaAt(const LgLayout *lg, int layer, int cx, int cz, int *lay)
+{
+	int l;
+
+	if (cx < 0 || cz < 0 || cx >= lg->gw || cz >= lg->gd) {
+		return -1;
+	}
+	for (l = layer; l >= 0; l--) {
+		const int v = LG_CELLS(lg, l)[cz][cx];
+
+		if (v > 0) {
+			*lay = l;
+			return v - 1;
+		}
+	}
+	return -1;
+}
+
+static int32_t lglAo(const LgLightCtx *lc, int32_t x, int32_t y, int32_t z)
+{
+	/* the pairs of the four cells (0 -x-z, 1 +x-z, 2 -x+z, 3 +x+z) that share
+	 * an edge, the lower of the two and the bit of that edge */
+	static const uint8_t pr[4][3] = { { 0, 1, LG_OPEN_XP }, { 2, 3, LG_OPEN_XP }, { 0, 2, LG_OPEN_ZP }, { 1, 3, LG_OPEN_ZP } };
+	const LgLayout *lg = lc->lg;
+	const LgArea *a = &lg->areas[lc->ai];
+	const int32_t rx = x - lg->originx, rz = z - lg->originz;
+	const int32_t f = modLevelGenFloorAt(lg, lc->ai, x, z);
+	const int32_t up = y - f > 0 ? y - f : 0, down = a->ceil - y > 0 ? a->ceil - y : 0;
+	const int32_t wf = up < LGL_AO_FADE ? 1000 - 1000 * up / LGL_AO_FADE : 0;
+	const int32_t wc = !a->open && down < LGL_AO_FADE ? (1000 - 1000 * down / LGL_AO_FADE) / 2 : 0;
+	int32_t dark = 0, od = 0;
+	int area[4], lay[4], reach[4], k, seeds = 0, closed = 0, changed;
+
+	if (!lc->ao) {
+		return 1000;
+	}
+	if (wf + wc > 0 && rx >= 0 && rz >= 0 && rx % LG_CELL == 0 && rz % LG_CELL == 0) {
+		const int gx = rx / LG_CELL, gz = rz / LG_CELL;
+
+		for (k = 0; k < 4; k++) {
+			lay[k] = 0;
+			area[k] = lglAoAreaAt(lg, a->layer, gx - 1 + (k & 1), gz - 1 + (k >> 1), &lay[k]);
+			reach[k] = area[k] == lc->ai;
+			seeds += reach[k];
+		}
+		if (seeds) {
+			do {
+				changed = 0;
+				for (k = 0; k < 8; k++) {
+					const int p = pr[k & 3][k >> 2], q = pr[k & 3][1 - (k >> 2)], lo = pr[k & 3][0];
+					const int cx = gx - 1 + (lo & 1), cz = gz - 1 + (lo >> 1);
+
+					if (!reach[p] || reach[q] || area[q] < 0) {
+						continue;
+					}
+					if (area[q] != area[p] && !((LG_OPENS(lg, lay[p])[cz][cx] | LG_OPENS(lg, lay[q])[cz][cx]) & pr[k & 3][2])) {
+						continue;   /* a wall between them */
+					}
+					if (modLevelGenFloorAt(lg, area[q], x, z) > f + LGL_AO_RISE || lg->areas[area[q]].ceil < f + 150) {
+						continue;   /* a riser up, or no headroom over our floor there */
+					}
+					reach[q] = 1;
+					changed = 1;
+				}
+			} while (changed);
+			for (k = 0; k < 4; k++) {
+				closed += !reach[k];
+			}
+			dark = g_LglAoDark[closed] * (wf + wc > 1000 ? 1000 : wf + wc) / 1000;
+		}
+	}
+	/* the floor round what stands on it */
+	if (up < 5) {
+		for (k = 0; k < lg->numobst; k++) {
+			const LgObstacle *o = &lg->obst[k];
+			int32_t dx, dz, d, s;
+
+			if (o->area != lc->ai || o->rail) {
+				continue;
+			}
+			dx = (x > o->x ? x - o->x : o->x - x) - o->halfx;
+			dz = (z > o->z ? z - o->z : o->z - z) - o->halfz;
+			d = dx > dz ? dx : dz;
+			if (d < 0) d = 0;
+			if (d >= LGL_AO_OBST) {
+				continue;
+			}
+			s = (o->height == 0 ? 220 : 150) * (LGL_AO_OBST - d) / LGL_AO_OBST;
+			if (s > od) od = s;
+		}
+		dark = dark + od - dark * od / 1000;
+	}
+	return 1000 - dark;
+}
+
+static uint32_t lglHash3(int32_t a, int32_t b, int32_t c)
+{
+	uint32_t h = (uint32_t)a * 0x8da6b343u ^ (uint32_t)b * 0xd8163841u ^ (uint32_t)c * 0xcb1ab31fu;
+
+	h ^= h >> 13;
+	h *= 0x5bd1e995u;
+	h ^= h >> 15;
+	return h;
+}
+
+/* smooth value noise 0..1000 over a lattice `step` world units apart */
+static int32_t lglNoise(int32_t u, int32_t v, int32_t step, int32_t salt)
+{
+	const int32_t iu = (u >= 0 ? u : u - step + 1) / step, iv = (v >= 0 ? v : v - step + 1) / step;
+	const int64_t fu = u - iu * step, fv = v - iv * step;
+	const int64_t n00 = lglHash3(iu, iv, salt) % 1001, n10 = lglHash3(iu + 1, iv, salt) % 1001;
+	const int64_t n01 = lglHash3(iu, iv + 1, salt) % 1001, n11 = lglHash3(iu + 1, iv + 1, salt) % 1001;
+	const int64_t top = n00 * (step - fu) + n10 * fu, bot = n01 * (step - fu) + n11 * fu;
+
+	return (int32_t)((top * (step - fv) + bot * fv) / ((int64_t)step * step));
+}
+
+static int32_t lglGrime(int32_t x, int32_t y, int32_t z)
+{
+	const int32_t g = (2 * lglNoise(x, z, 430, 11) + lglNoise(x + z, y, 170, 23)) / 3;
+
+	return 1000 - LGL_GRIME + 2 * LGL_GRIME * g / 1000;
+}
 
 static uint32_t lglVertShade(const LgLightCtx *lc, uint32_t base, int32_t x, int32_t y, int32_t z)
 {
@@ -371,7 +520,13 @@ static uint32_t lglVertShade(const LgLightCtx *lc, uint32_t base, int32_t x, int
 		 * the ceiling beside it */
 		const int64_t dx = x - lc->pos[i][0], dy = (y - lc->pos[i][2]) / 2, dz = z - lc->pos[i][1];
 
-		const int64_t f = 1000 * r2 / (r2 + dx * dx + dy * dy + dz * dz);   /* the nearest light's, not a sum: a grid of them would light everything */
+		int64_t f = 1000 * r2 / (r2 + dx * dx + dy * dy + dz * dz);   /* the nearest light's, not a sum: a grid of them would light everything */
+
+		/* (2026-12-01) no two fittings quite alike: each gives 82-100% of
+		 * the light, by its place (the same from every room that sees it) */
+		if (lc->lg) {
+			f = f * (820 + (int64_t)(lglHash3(lc->pos[i][0], lc->pos[i][1], 37) % 181)) / 1000;
+		}
 
 		if (f > ill) {
 			ill = f;
@@ -386,9 +541,20 @@ static uint32_t lglVertShade(const LgLightCtx *lc, uint32_t base, int32_t x, int
 	/* per mille: Perfect Dark's own rooms run from about 48 (a fifth) in the
 	 * dark to 255 at the fittings (tools/levelgen/pdlight.py) */
 	scale = (250 + 750 * ill / 1000) * lc->factor / 1000;
-	for (c = 0; c < 3; c++) {
-		const int64_t v = (int64_t)((base >> (24 - 8 * c)) & 0xff) * scale / 1000 * lc->tint[c] / 255;
+	if (lc->lg) {
+		const int64_t plain = scale;
 
+		scale = scale * lglAo(lc, x, y, z) / 1000 * lglGrime(x, y, z) / 1000;
+		/* never darker than the game's own darkest corners (about a fifth)
+		 * unless the light alone already put it there */
+		if (scale < LGL_SHADEFLOOR && scale < plain) {
+			scale = plain < LGL_SHADEFLOOR ? plain : LGL_SHADEFLOOR;
+		}
+	}
+	for (c = 0; c < 3; c++) {
+		int64_t v = (int64_t)((base >> (24 - 8 * c)) & 0xff) * scale / 1000 * lc->tint[c] / 255;
+
+		if (v > 255) v = 255;   /* (grime can lift a vertex a little over full) */
 		out |= (uint32_t)v << (24 - 8 * c);
 	}
 	return out;
@@ -2797,6 +2963,9 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 	lc.ambient = a->open ? LGL_SKYLIGHT : a->special == LG_SPECIAL_WINDOW ? LGL_SKYLIGHT / 2 : 0;
 	/* a tall space's lights reach further down (the hub's ceiling is 900 up) */
 	lc.reach = 220 + (h - a->floor > 300 ? (h - a->floor - 300) / 2 : 0);
+	lc.lg = lg;
+	lc.ai = ai;
+	lc.ao = 1;
 	edges = (LgEdge *)malloc((size_t)lglEdgeMax(a) * sizeof(*edges));
 	if (!edges) {
 		return 0;
@@ -3191,6 +3360,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 			if (lists[k].n == 0) {
 				continue;
 			}
+			lc.ao = k < 8;   /* (the bands as the walls; a rack's faces stand off the grid's lines) */
 			bufU32(&gdl, T.word[LGSURF_WALL]); bufU32(&gdl, (k < 8 ? T.band[k - 6] : k == 8 ? lglAesthetic(lg)->racktex : lglAesthetic(lg)->racktex2) & 0xfffu);
 			for (i = 0; i < lists[k].n; i++) {
 				emitVerts(room, vtxat, &lists[k].v[i], first, centre, colat, LGL_SHADEBASE, &lc);
@@ -3202,6 +3372,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 		 * alpha: a pixel is solid or not there), both faces: "texture edge"
 		 * (0x0c183078: the opaque surface's mode with coverage times alpha),
 		 * culling off; then the room's own mode back. */
+		lc.ao = 0;
 		if (lists[4].n) {
 			bufU32(&gdl, 0xb900031du); bufU32(&gdl, 0x0c183078u);
 			bufU32(&gdl, 0xb6000000u); bufU32(&gdl, 0x00003000u);

@@ -2433,6 +2433,7 @@ void modRandomPrepareArenaSetup(void)
  */
 s32 g_ModRandomDebug = 0;
 s32 g_ModRandomDebugTint = 0;
+s32 g_ModRandomDebugLodTint = 0; // MOD: debug - shade chrs by detail level
 s32 g_ModRandomDebugRadar = 0;
 s32 g_ModRandomDebugDefendersRadar = 0;
 s32 g_ModRandomDebugStateCount = 0;
@@ -9535,7 +9536,7 @@ static void modRandomTickGuaranteed(void)
 #endif
 
 #ifndef PLATFORM_N64
-u64 g_ModPerfUs[28];
+u64 g_ModPerfUs[48];
 static u64 g_ModPrevPerf[28]; // g_ModPerfUs at the last tick (for the slow frame lines)
 #endif
 
@@ -9638,6 +9639,41 @@ void modRandomTick(void)
 							(f32)g_ModPerfUs[20] / sampleframes, (f32)g_ModPerfUs[21] / sampleframes,
 							(f32)g_ModPerfUs[22] / sampleframes, (f32)g_ModPerfUs[24] / sampleframes,
 							g_ModPerfUs[23] / 1000.0f / sampleframes);
+				}
+
+				// MOD: perf (2026-12-01) - draw calls (port/fast3d/gfx_pc.cpp). "other"
+				// is what's left: framebuffer effects, decal scope, combiner set-up, frame end.
+				if (modRandomIsOn()) {
+					extern s32 g_GfxBatchTris, g_GfxStreamBuffer, g_GfxSkipSameTexture;
+					const u64 calls = g_ModPerfUs[25];
+					const u64 named = g_ModPerfUs[27] + g_ModPerfUs[28] + g_ModPerfUs[29] + g_ModPerfUs[30] + g_ModPerfUs[31];
+
+					sysLogPrintf(0, "perf4: per frame: %.1f draw calls, %.0f triangles (%.1f a call); ended by: cap %.1f, "
+							"texture %.1f, shader/blend %.1f, sampler %.1f, depth/viewport %.1f, other %.1f; "
+							"same texture kept %.1f; BatchTris %d StreamBuffer %d SkipSameTexture %d",
+							(f32)calls / sampleframes, (f32)g_ModPerfUs[26] / sampleframes,
+							calls ? (f32)g_ModPerfUs[26] / calls : 0.0f,
+							(f32)g_ModPerfUs[27] / sampleframes, (f32)g_ModPerfUs[28] / sampleframes,
+							(f32)g_ModPerfUs[29] / sampleframes, (f32)g_ModPerfUs[30] / sampleframes,
+							(f32)g_ModPerfUs[31] / sampleframes, (f32)(calls > named ? calls - named : 0) / sampleframes,
+							(f32)g_ModPerfUs[32] / sampleframes,
+							g_GfxBatchTris, g_GfxStreamBuffer, g_GfxSkipSameTexture);
+				}
+
+				if (modRandomIsOn()) {
+					// MOD: perf log - the level tick split up (lv.c, proptick.c, prop.c)
+					const f32 sf = sampleframes * 1000.0f;
+					u64 parts = g_ModPerfUs[1] + g_ModPerfUs[34] + g_ModPerfUs[35] + g_ModPerfUs[36]
+							+ g_ModPerfUs[37] + g_ModPerfUs[38] + g_ModPerfUs[42];
+
+					sysLogPrintf(0, "perf5: tick %.2f ms/frame: ragdolls %.2f, props tick %.2f (background chrs %.2f, objects %.2f, chr beams %.2f), "
+							"scenario %.2f, vertex store+rooms %.2f, effects %.2f, sound+lights+menu %.2f, music+pads %.2f, rest %.2f; "
+							"chr ticks in render %.2f (bots %.2f), chrs ticked %.1f",
+							g_ModPerfUs[0] / sf, g_ModPerfUs[1] / sf, g_ModPerfUs[38] / sf,
+							g_ModPerfUs[39] / sf, g_ModPerfUs[40] / sf, g_ModPerfUs[41] / sf,
+							g_ModPerfUs[37] / sf, g_ModPerfUs[34] / sf, g_ModPerfUs[35] / sf, g_ModPerfUs[36] / sf,
+							g_ModPerfUs[42] / sf, (g_ModPerfUs[0] > parts ? g_ModPerfUs[0] - parts : 0) / sf,
+							g_ModPerfUs[43] / sf, g_ModPerfUs[44] / sf, (f32)g_ModPerfUs[45] / sampleframes);
 				}
 
 				if (modRandomIsOn()) {

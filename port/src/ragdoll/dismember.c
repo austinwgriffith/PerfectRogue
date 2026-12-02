@@ -5,6 +5,7 @@
  */
 
 #include "rd_internal.h"
+#include "game/modcustommodel.h" // MOD: perf - detail levels
 #include <string.h>
 
 #ifdef PD_PHYSICS
@@ -56,7 +57,13 @@ struct modelnode *ragdollWalkNext(struct model *model, struct modelnode *node)
 
 	switch (node->type & 0xff) {
 	case MODELNODETYPE_DISTANCE:
-		modelApplyDistanceRelations(model, node);
+		// MOD: perf - a custom mesh's detail levels: only the full one, which
+		// is what cuts are made in (a cut body is always drawn in full)
+		if (customModelLodLevel(node) >= 0) {
+			node->child = customModelLodLevel(node) == 0 ? node->rodata->distance.target : NULL;
+		} else {
+			modelApplyDistanceRelations(model, node);
+		}
 		break;
 	case MODELNODETYPE_TOGGLE:
 		modelApplyToggleRelations(model, node);

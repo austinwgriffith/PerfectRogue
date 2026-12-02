@@ -1,6 +1,7 @@
 #include <ultra64.h>
 #include "game/modrules.h"
 #include "game/modrandom.h"
+#include "game/modcustommodel.h"
 #include "game/modoptions.h"
 #include "constants.h"
 #include "prcompat.h"
@@ -564,6 +565,8 @@ Gfx *propsRender(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomn
 	RoomNum *proprooms;
 
 	if (renderpass == RENDERPASS_OPA_PREBG || renderpass == RENDERPASS_OPA_POSTBG) {
+		customModelStockBatchOpen(); // MOD: perf - this room's stock bodies drawn batched
+
 		// Iterate onscreen props near to far
 		ptr = g_Vars.endonscreenprops - 1;
 
@@ -585,6 +588,8 @@ Gfx *propsRender(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomn
 			ptr--;
 			proprooms--;
 		}
+
+		gdl = customModelStockBatchClose(gdl);
 	} else {
 		// Iterate onscreen props far to near
 		ptr = g_Vars.onscreenprops;
@@ -1634,6 +1639,25 @@ void handInflictMeleeDamage(s32 handnum, struct gset *gset, bool arg2)
 									hitpart = HITPART_TORSO;
 								}
 
+#ifndef PLATFORM_N64
+								if (gset->weaponnum == WEAPON_REAPER) {
+									static s32 nextblood60[MAX_PLAYERS];
+									s32 playernum = g_Vars.currentplayernum;
+									if (nextblood60[playernum] > g_Vars.lvframe60 + TICKS(6)) {
+										nextblood60[playernum] = 0;
+									}
+									if (g_Vars.lvframe60 >= nextblood60[playernum]) {
+										struct coord hitpos = prop->pos;
+										hitpos.y += hitpart == HITPART_GENERAL ? 25.0f
+											: hitpart == HITPART_GENERALHALF ? 60.0f : 100.0f;
+										chrEmitSparks(chr, prop, hitpart, &hitpos, &gundir2d, playerprop->chr);
+										chrShotBlood(chr, prop, &g_Vars.currentplayer->cam_pos,
+												&hitpos, &gundir2d, playerprop->chr);
+										nextblood60[playernum] = g_Vars.lvframe60 + TICKS(6);
+									}
+								}
+#endif
+
 #ifdef PD_PHYSICS
 								// MOD: ragdoll physics - Deadly Punch punches knock bodies about
 								ragdollOnChrPunched(chr, hitpart, &gundir2d, gset);
@@ -2351,10 +2375,18 @@ void propsTickPlayer(bool islastplayer)
 
 				splatTickChr(prop);
 
-				if (chr1 && chr1->aibot) {
-					op = botTick(prop);
-				} else {
-					op = chrTick(prop);
+				{
+					u64 t0 = sysGetMicroseconds(); // MOD: perf log
+
+					if (chr1 && chr1->aibot) {
+						op = botTick(prop);
+						g_ModPerfUs[44] += sysGetMicroseconds() - t0;
+					} else {
+						op = chrTick(prop);
+					}
+
+					g_ModPerfUs[43] += sysGetMicroseconds() - t0;
+					g_ModPerfUs[45]++;
 				}
 
 				g_Vars.propstates[prop->propstateindex].foregroundchrpropcount++;
@@ -2413,10 +2445,18 @@ void propsTickPlayer(bool islastplayer)
 
 					splatTickChr(prop);
 
-					if (chr2 && chr2->aibot) {
-						op = botTick(prop);
-					} else {
-						op = chrTick(prop);
+					{
+						u64 t0 = sysGetMicroseconds(); // MOD: perf log
+
+						if (chr2 && chr2->aibot) {
+							op = botTick(prop);
+							g_ModPerfUs[44] += sysGetMicroseconds() - t0;
+						} else {
+							op = chrTick(prop);
+						}
+
+						g_ModPerfUs[43] += sysGetMicroseconds() - t0;
+						g_ModPerfUs[45]++;
 					}
 				} else if (prop->type == PROPTYPE_OBJ || prop->type == PROPTYPE_WEAPON || prop->type == PROPTYPE_DOOR) {
 					obj = prop->obj;

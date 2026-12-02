@@ -1302,6 +1302,9 @@ static void ragdollCarryOnLift(struct prop *lift, const f32 *d, const f32 *dv, c
 		ragdollUnsolid(rd, "a moving lift"); // MOD: combat simulator ragdolls - a moving lift carries it
 
 		rd->liftnear60 = g_Vars.lvframe60 > 0 ? g_Vars.lvframe60 : 1;
+		// MOD: perf - not solid again until the lift has been still for a second
+		// (it flipped solid/moving about once a second while the lift ran)
+		rd->propwake60 = rd->liftnear60;
 		rdVecCopy(vel, rd->liftvel);
 
 		// Animation blend: the death animation plays on the lift, so its path
@@ -1354,7 +1357,21 @@ static void ragdollWakeNear(struct prop *mover)
 
 		if (rd->state == RDSTATE_SIMULATING) {
 			if (!rd->solid && !(rd->settled && pdphysRagdollIsAsleep(rd->handle))) {
-				continue; // awake: already synced with what's around it
+				// awake: already synced with what's around it. MOD: perf - a lift
+				// still running near it keeps it from turning solid (a solid
+				// body there was woken again every second: rdMpAtRest waits a
+				// second after the last wake)
+				if (mover->type == PROPTYPE_OBJ && mover->obj && mover->obj->type == OBJTYPE_LIFT) {
+					dx = rd->prop->pos.x - mover->pos.x;
+					dy = rd->prop->pos.y - mover->pos.y;
+					dz = rd->prop->pos.z - mover->pos.z;
+
+					if (dx * dx + dz * dz <= range * range && dy <= range && dy >= -range) {
+						rd->propwake60 = g_Vars.lvframe60 > 0 ? g_Vars.lvframe60 : 1;
+					}
+				}
+
+				continue;
 			}
 		} else if (rd->state != RDSTATE_FROZEN) {
 			continue;

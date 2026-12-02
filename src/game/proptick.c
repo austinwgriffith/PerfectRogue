@@ -43,6 +43,8 @@
 #include "lib/collision.h"
 #include "data.h"
 #include "types.h"
+#include "system.h" // MOD: perf log
+#include "game/modrandom.h"
 
 void propsTick(void)
 {
@@ -60,7 +62,11 @@ void propsTick(void)
 	}
 
 	shieldhitsTick();
-	chraTickBg();
+	{
+		u64 t0 = sysGetMicroseconds();
+		chraTickBg();
+		g_ModPerfUs[39] += sysGetMicroseconds() - t0; // MOD: perf log
+	}
 
 	prop = g_Vars.activeprops;
 
@@ -70,9 +76,13 @@ void propsTick(void)
 		tickop = TICKOP_NONE;
 
 		if (prop->type == PROPTYPE_CHR) {
+			u64 t0 = sysGetMicroseconds();
 			tickop = chrTickBeams(prop);
+			g_ModPerfUs[41] += sysGetMicroseconds() - t0; // MOD: perf log
 		} else if (prop->type == PROPTYPE_OBJ || prop->type == PROPTYPE_WEAPON || prop->type == PROPTYPE_DOOR) {
+			u64 t0 = sysGetMicroseconds();
 			tickop = objTick(prop);
+			g_ModPerfUs[40] += sysGetMicroseconds() - t0; // MOD: perf log
 		} else if (prop->type == PROPTYPE_EXPLOSION) {
 			tickop = explosionTick(prop);
 		} else if (prop->type == PROPTYPE_SMOKE) {

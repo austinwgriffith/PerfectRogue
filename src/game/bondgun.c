@@ -5674,6 +5674,11 @@ void bgunCalculatePlayerShotSpread(struct coord *gunpos2d, struct coord *gundir2
 		spread *= 1.5f;
 	}
 
+	// The AR34 stays accurate while aiming, including its primary burst.
+	if (bgunGetWeaponNum2(handnum) == WEAPON_AR34 && player->insightaimmode) {
+		spread = 0.0f;
+	}
+
 	scaledspread = 120.0f * spread / viGetFovY();
 
 	if (dorandom) {

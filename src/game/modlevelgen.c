@@ -2059,8 +2059,180 @@ static int lgAddPortalRun(LgLayout *lg, LgRng *r, int alongz, int line, int star
 	return 1;
 }
 
+/* L-shaped rooms everywhere (2026-12-01, the user: "move on to L shapes, and
+ * be aware there are other generated level types"). Only the hub, the lab and
+ * the street ever grew wings, and wings need free rock round a room, which the
+ * packed layouts (buildings wall to wall, villas, shops) never have. So this
+ * works the other way: it cuts a corner OUT of a rectangular room, which
+ * always fits. The corner becomes rock; what is left, an L, is two rectangles
+ * of the same room (the room's area shrunk in place plus a new area after the
+ * others), opening into each other along their whole shared edge as a wing
+ * does (lgAddPortalRun). It runs once per try, at the first lgFindPortals,
+ * before any opening exists, and only cuts where nothing is lost:
+ * - an ordinary room area: kind room, no flags, no ramp, not special, not
+ *   outdoors, nothing standing in it, no pad, ladder or lift yet;
+ * - the corner's cells all its own, nothing over them or round them on the
+ *   storeys above, and round its two outer sides only rock or another room
+ *   (rooms never open into each other): no passage, doorway, window, terrace
+ *   or wing of its own room touches it;
+ * - both arms of the L at least 3 cells wide.
+ * The designed levels (Pier 17, Hollow Creek, the station, Bunker 3) keep
+ * their shapes. */
+#define LG_NOTCH_PCT 65   /* chance a room that can take a cut corner gets one */
+
+static int g_LgNotchDone;
+static int g_LgNotchCount;   /* corners cut in the last try (tests) */
+
+static int lgNotchFree(const LgLayout *lg, int ai, int x0, int z0, int x1, int z1)
+{
+	const LgArea *a = &lg->areas[ai];
+	int x, z, l;
+
+	for (z = z0 - 1; z <= z1; z++) {
+		for (x = x0 - 1; x <= x1; x++) {
+			const int inside = x >= x0 && x < x1 && z >= z0 && z < z1;
+			int v;
+
+			if (x < 0 || z < 0 || x >= lg->gw || z >= lg->gd) {
+				if (inside) return 0;
+				continue;
+			}
+			for (l = a->layer + 1; l < LG_MAXLAYERS; l++) {
+				const int up = LG_CELLS(lg, l)[z][x];
+
+				/* a storey over it or beside it; in the stacked layouts (towers,
+				 * the mall) the next floor up is fine where it lies wholly over
+				 * this one's ceiling */
+				if (up && !(LG_LAYOUT_HIGHRISE(lg->theme.layout) && lg->areas[up - 1].floor >= a->ceil
+						&& !(lg->areas[up - 1].flags & LG_AREAFLAG_BAY))) {
+					return 0;
+				}
+			}
+			v = LG_CELLS(lg, a->layer)[z][x];
+			if (!inside && v == 0) {
+				/* round a storey's corner: no shaft, void or bay under the
+				 * edge (it opens down there: lgFindPortals' cross-layer runs) */
+				for (l = a->layer - 1; l >= 0; l--) {
+					const int dn = LG_CELLS(lg, l)[z][x];
+
+					if (dn && (lg->areas[dn - 1].flags & LG_AREAFLAG_BAY)) return 0;
+				}
+			}
+			if (inside) {
+				if (v != ai + 1) return 0;
+				continue;
+			}
+			if (x >= a->x && x < a->x + a->w && z >= a->z && z < a->z + a->d) {
+				continue;   /* the rest of the room itself */
+			}
+			if ((x < x0 || x >= x1) && (z < z0 || z >= z1)) {
+				continue;   /* diagonal: shares no edge with the corner */
+			}
+			if (v == 0) continue;
+			if (lg->areas[v - 1].kind != LG_AREA_ROOM || lg->areas[v - 1].room == a->room || lg->areas[v - 1].room < 0) {
+				return 0;   /* a passage, doorway or window, or its own room's terrace or wing: it opens here */
+			}
+		}
+	}
+	return 1;
+}
+
+static int lgNotchRooms(LgLayout *lg, char *err, int errlen)
+{
+	LgRng rr;
+	const int n = lg->numareas;
+	int ai, i;
+
+	rr.s = lg->seed * 2654435761u ^ (uint32_t)lg->attempt * 0x9e3779b9u ^ 0x4c5348u;
+	if (lg->theme.layout >= LG_LAYOUT_COUNT || lg->numportals) {
+		return 1;
+	}
+	for (ai = 0; ai < n; ai++) {
+		LgArea *a = &lg->areas[ai];
+		int corner, tries, used = 0;
+
+		/* (a stacked layout's storeys are flagged as undercrofts and upper
+		 * floors: those are its ordinary rooms) */
+		const uint8_t okflags = LG_LAYOUT_HIGHRISE(lg->theme.layout) ? (LG_AREAFLAG_UNDER | LG_AREAFLAG_MEZZ) : 0;
+
+		if (a->kind != LG_AREA_ROOM || (a->flags & ~okflags) || a->ramp || a->special || a->open || a->room < 0
+				|| a->w < 6 || a->d < 6 || a->floor != a->floorlo) {
+			continue;
+		}
+		for (i = 0; i < lg->numobst; i++) used |= lg->obst[i].area == ai;
+		for (i = 0; i < lg->numpads; i++) used |= lg->pads[i].area == ai;
+		for (i = 0; i < lg->numladders; i++) used |= lg->ladders[i].low == ai || lg->ladders[i].high == ai;
+		for (i = 0; i < lg->numlifts; i++) used |= lg->lifts[i].area == ai;
+		if (used || lgRange(&rr, 0, 99) >= LG_NOTCH_PCT) {
+			continue;
+		}
+		corner = lgRange(&rr, 0, 3);
+		for (tries = 0; tries < 4; tries++, corner = (corner + 1) & 3) {
+			/* the corner: +x side if bit 0, +z side if bit 1; 30-55% of each side */
+			const int cw = lgRange(&rr, a->w * 3 / 10 > 2 ? a->w * 3 / 10 : 2, a->w * 55 / 100);
+			const int cd = lgRange(&rr, a->d * 3 / 10 > 2 ? a->d * 3 / 10 : 2, a->d * 55 / 100);
+			const int x0 = (corner & 1) ? a->x + a->w - cw : a->x, z0 = (corner & 2) ? a->z + a->d - cd : a->z;
+			LgArea *wing;
+			int x, z, byx;
+
+			if (a->w - cw < 3 || a->d - cd < 3 || !lgNotchFree(lg, ai, x0, z0, x0 + cw, z0 + cd)) {
+				continue;
+			}
+			if (lg->numareas >= LG_MAXAREAS) {
+				lgSetErr(err, errlen, "too many areas (%d)", lg->numareas, 0);
+				return 0;
+			}
+			for (z = z0; z < z0 + cd; z++) {
+				for (x = x0; x < x0 + cw; x++) {
+					LG_CELLS(lg, a->layer)[z][x] = 0;   /* (the room's own layer: ground or a storey) */
+				}
+			}
+			/* split the L where it leaves the bigger rectangle in place */
+			byx = (a->w * (a->d - cd)) >= ((a->w - cw) * a->d);
+			wing = &lg->areas[lg->numareas];
+			*wing = *a;
+			if (byx) {
+				/* the main keeps the full width on the side away from the corner */
+				const int wz = (corner & 2) ? a->z + a->d - cd : a->z;
+
+				wing->z = (int16_t)wz;
+				wing->d = (int16_t)cd;
+				wing->w = (int16_t)(a->w - cw);
+				wing->x = (int16_t)((corner & 1) ? a->x : a->x + cw);
+				a->d = (int16_t)(a->d - cd);
+				if (!(corner & 2)) a->z = (int16_t)(a->z + cd);
+			} else {
+				const int wx = (corner & 1) ? a->x + a->w - cw : a->x;
+
+				wing->x = (int16_t)wx;
+				wing->w = (int16_t)cw;
+				wing->d = (int16_t)(a->d - cd);
+				wing->z = (int16_t)((corner & 2) ? a->z : a->z + cd);
+				a->w = (int16_t)(a->w - cw);
+				if (!(corner & 1)) a->x = (int16_t)(a->x + cw);
+			}
+			wing->centrepad = -1;
+			for (z = wing->z; z < wing->z + wing->d; z++) {
+				for (x = wing->x; x < wing->x + wing->w; x++) {
+					LG_CELLS(lg, a->layer)[z][x] = (int16_t)(lg->numareas + 1);
+				}
+			}
+			lg->numareas++;
+			g_LgNotchCount++;
+			break;
+		}
+	}
+	return 1;
+}
+
 static int lgFindPortals(LgLayout *lg, LgRng *r, char *err, int errlen)
 {
+	if (!g_LgNotchDone && g_LgPortalLayer == 0) {
+		g_LgNotchDone = 1;
+		if (!lgNotchRooms(lg, err, errlen)) {
+			return 0;
+		}
+	}
 	int16_t (*cells)[LG_GRIDMAX] = LG_CELLS(lg, g_LgPortalLayer);
 	int x, z;
 
@@ -10947,6 +11119,8 @@ LgTheme modLevelGenPickTheme(uint32_t seed, int size)
 
 static int lgTry(LgLayout *lg, const LgParams *p, LgRng *r, char *err, int errlen)
 {
+	g_LgNotchDone = 0;
+	g_LgNotchCount = 0;
 	switch (lg->theme.layout) {
 	case LG_LAYOUT_STATION:
 		return lgTryStation(lg, r, err, errlen);
@@ -12590,11 +12764,12 @@ static void lgSelfTestLayout(int layout, int numseeds, void (*print)(const char 
 		}
 	} else {
 	/* some rooms come out L, T, U or S shaped (wings go in round the ring's
-	 * passages, so fewer than before the ring: one in twelve at least) */
+	 * passages, so fewer than before the ring: one in twelve at least; since
+	 * 2026-12-01 cut corners make many more L shaped: at most 85%) */
 	snprintf(line, sizeof(line), "SELFTEST %s levelgen-shapes: %d of %d rooms shaped (%d wings)",
-			shaped * 12 >= rooms && shaped * 5 <= rooms * 3 ? "PASS" : "FAIL", shaped, rooms, wings);
+			shaped * 12 >= rooms && shaped * 20 <= rooms * 17 ? "PASS" : "FAIL", shaped, rooms, wings);
 	print(line);
-	if (shaped * 12 >= rooms && shaped * 5 <= rooms * 3) {
+	if (shaped * 12 >= rooms && shaped * 20 <= rooms * 17) {
 		passed++;
 	} else {
 		failed++;
@@ -12714,6 +12889,49 @@ int modLevelGenSelfTest(int numseeds, void (*print)(const char *line))
 			passed++;
 		}
 		print(line);
+	}
+
+	/* L shaped rooms (2026-12-01): every random layout with ordinary rooms
+	 * cuts corners in some of them (the building site's storeys have few that
+	 * can take one, so it only reports) */
+	{
+		LgLayout *lg = (LgLayout *)malloc(sizeof(*lg));
+		char err[160];
+		int n = 0, bad = 0;
+
+		n = snprintf(line, sizeof(line), "SELFTEST PASS levelgen-lshapes: corners cut a level, %d seeds:", numseeds / 4 > 10 ? numseeds / 4 : 10);
+		for (layout = 0; lg && layout < LG_LAYOUT_COUNT; layout++) {
+			int cuts = 0, built = 0, k;
+
+			if (g_LgLayouts[layout].weight[0] + g_LgLayouts[layout].weight[1] + g_LgLayouts[layout].weight[2] == 0) {
+				continue;
+			}
+			modLevelGenForceTheme(layout, -1);
+			for (k = 0; k < (numseeds / 4 > 10 ? numseeds / 4 : 10); k++) {
+				LgParams prm;
+
+				prm.seed = 0x1c0de + (uint32_t)k * 7919u;
+				prm.size = (uint8_t)(k % LG_SIZE_COUNT);
+				if (modLevelGenBuild(lg, &prm, err, sizeof(err))) {
+					cuts += g_LgNotchCount;
+					built++;
+				}
+			}
+			if (layout != LG_LAYOUT_SITE && cuts * 4 < built) {
+				bad++;   /* fewer than one level in four has an L shaped room */
+			}
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %d.%d", g_LgLayouts[layout].name,
+					built ? cuts / built : 0, built ? (cuts * 10 / built) % 10 : 0);
+		}
+		modLevelGenForceTheme(-1, -1);
+		if (!lg || bad) {
+			memcpy(line + 9, "FAIL", 4);
+			failed++;
+		} else {
+			passed++;
+		}
+		print(line);
+		free(lg);
 	}
 
 	snprintf(line, sizeof(line), "SELFTEST RESULT levelgen passed %d failed %d", passed, failed);

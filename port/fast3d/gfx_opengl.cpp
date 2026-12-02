@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h> // MOD: perf - memcpy
 
 #include <map>
 #include <unordered_map>
@@ -848,16 +849,78 @@ static bool gfx_opengl_has_stencil(void) {
     return default_stencil_bits > 0;
 }
 
+// MOD: perf (2026-12-01, Video.StreamBuffer) - vertex streaming. Every draw
+// used to give the driver a new glBufferData of its own (a fresh allocation
+// per call). Now each draw is written into the free part of one 16 MB buffer
+// (unsynchronised: that part was never used since the buffer was last
+// replaced), and only when it's full is the buffer replaced ("orphaned"), so
+// the GPU can finish reading the old one. Video.StreamBuffer=0 goes back to
+// the old way; Video.StreamBuffer=2 writes the same ring with glBufferSubData
+// instead of mapping it (which suits a driver better depends on the driver:
+// try both). Returns the first vertex of the draw.
+extern "C" int32_t g_GfxStreamBuffer;
+static const GLsizeiptr STREAM_VBO_SIZE = 16 * 1024 * 1024;
+static GLsizeiptr stream_vbo_pos = 0;
+static bool stream_vbo_ready = false;
+
+static GLint gfx_opengl_upload_vertices(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
+    const GLsizeiptr bytes = (GLsizeiptr)(sizeof(float) * buf_vbo_len);
+    const GLsizeiptr stride = bytes / (GLsizeiptr)(3 * buf_vbo_num_tris);
+
+    if (!g_GfxStreamBuffer || glMapBufferRange == NULL || glUnmapBuffer == NULL
+            || stride <= 0 || bytes > STREAM_VBO_SIZE) {
+        glBufferData(GL_ARRAY_BUFFER, bytes, buf_vbo, GL_STREAM_DRAW);
+        stream_vbo_ready = false; // the buffer is now this draw's size
+        return 0;
+    }
+
+    if (!stream_vbo_ready) {
+        glBufferData(GL_ARRAY_BUFFER, STREAM_VBO_SIZE, NULL, GL_STREAM_DRAW);
+        stream_vbo_pos = 0;
+        stream_vbo_ready = true;
+    }
+
+    // The attribute pointers start at 0, so a draw starts on a whole vertex
+    GLsizeiptr first = (stream_vbo_pos + stride - 1) / stride;
+
+    if (first * stride + bytes > STREAM_VBO_SIZE) {
+        glBufferData(GL_ARRAY_BUFFER, STREAM_VBO_SIZE, NULL, GL_STREAM_DRAW); // orphan
+        first = 0;
+    }
+
+    if (g_GfxStreamBuffer == 2) {
+        glBufferSubData(GL_ARRAY_BUFFER, first * stride, bytes, buf_vbo);
+        stream_vbo_pos = first * stride + bytes;
+        return (GLint)first;
+    }
+
+    void* dst = glMapBufferRange(GL_ARRAY_BUFFER, first * stride, bytes,
+        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+
+    if (dst == NULL) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glBufferData(GL_ARRAY_BUFFER, bytes, buf_vbo, GL_STREAM_DRAW);
+        stream_vbo_ready = false;
+        return 0;
+    }
+
+    memcpy(dst, buf_vbo, bytes);
+    glUnmapBuffer(GL_ARRAY_BUFFER);
+    stream_vbo_pos = first * stride + bytes;
+    return (GLint)first;
+}
+
 static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
     // printf("flushing %d tris\n", buf_vbo_num_tris);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
+    const GLint first = gfx_opengl_upload_vertices(buf_vbo, buf_vbo_len, buf_vbo_num_tris); // MOD: perf
 
     // MOD: decal edge clamp
     if (current_decal && g_DecalClamp && gfx_decal_clamp_scope && gfx_opengl_has_stencil()) {
-        GLboolean colormask[4];
+        // MOD: perf - nothing else in the renderer changes the colour mask, so
+        // it is all on here. (It was read back with glGetBooleanv, which makes
+        // a threaded driver stop and wait, on every decal draw.)
+        const GLboolean colormask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
         GLsizei count = 3 * buf_vbo_num_tris;
-
-        glGetBooleanv(GL_COLOR_WRITEMASK, colormask);
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0xff);
 
@@ -867,7 +930,7 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
         glStencilFunc(GL_ALWAYS, 1, 0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         glDepthFunc(GL_LEQUAL);
-        glDrawArrays(GL_TRIANGLES, 0, count);
+        glDrawArrays(GL_TRIANGLES, first, count); // MOD: perf - first
 
         // 2: and isn't far behind it either (an edge with open space behind)
         glColorMask(colormask[0], colormask[1], colormask[2], colormask[3]);
@@ -876,7 +939,7 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         glPolygonOffset(1.0f, 16384.0f);
         glDepthFunc(GL_GEQUAL);
-        glDrawArrays(GL_TRIANGLES, 0, count);
+        glDrawArrays(GL_TRIANGLES, first, count); // MOD: perf - first
 
         // 3: clear the marks
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -884,7 +947,7 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
         glDepthFunc(GL_ALWAYS);
         glStencilFunc(GL_ALWAYS, 0, 0xff);
         glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
-        glDrawArrays(GL_TRIANGLES, 0, count);
+        glDrawArrays(GL_TRIANGLES, first, count); // MOD: perf - first
 
         // As set_depth_mode left it for decals
         glColorMask(colormask[0], colormask[1], colormask[2], colormask[3]);
@@ -897,7 +960,7 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
         return;
     }
 
-    glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
+    glDrawArrays(GL_TRIANGLES, first, 3 * buf_vbo_num_tris); // MOD: perf - first
 }
 
 typedef void (APIENTRY *DEBUGPROC)(GLenum source,

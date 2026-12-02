@@ -2523,10 +2523,14 @@ void lvTick(void)
 		musicTick();
 		langTick();
 	} else {
+		// MOD: perf log - where the level tick goes (perf5 line)
+		u64 pt = sysGetMicroseconds(), pt2;
+#define LVPERF(slot) pt2 = sysGetMicroseconds(); g_ModPerfUs[slot] += pt2 - pt; pt = pt2
 		lvUpdateCutsceneTime();
 		vtxstoreTick();
 		lvUpdateSoloHandicaps();
 		roomsTick();
+		LVPERF(34);
 		skyTick();
 		casingsTick();
 		shardsTick();
@@ -2542,6 +2546,7 @@ void lvTick(void)
 			nbombsTick();
 		}
 
+		LVPERF(35);
 		lvUpdateMiscSfx();
 		sndTick();
 		pakExecuteDebugOperations();
@@ -2550,15 +2555,20 @@ void lvTick(void)
 		boltbeamsTick();
 		amTick();
 		menuTick();
+		LVPERF(36);
 		scenarioTick();
+		LVPERF(37);
 
 		if (!g_MainIsEndscreen) {
 			propsTick();
 		}
 
+		LVPERF(38);
 		musicTick();
 		langTick();
 		propsTickPadEffects();
+		LVPERF(42);
+#undef LVPERF
 
 		if (mainGetStageNum() == STAGE_CITRAINING) {
 			struct trainingdata *trainingdata = dtGetData();
