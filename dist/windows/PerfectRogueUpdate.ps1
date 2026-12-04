@@ -20,7 +20,7 @@ function Get-ManagedPath([string] $Name) {
     $Name = $Name.Replace('\', '/')
     # The archive owns these paths. Personal ROMs, saves, configs and mods stay in place.
     $bundledFont = $Name -match '^mods/HD Text/(?:bottomup\.txt|(?:fonthandelgothic(?:sm|md|xs|lg)|fontnumeric)/(?:outlines/)?[0-9a-f]{2}\.png)$'
-    if (!$bundledFont -and $Name -notmatch '^(?:pd\.x86_64\.exe|[^/]+\.dll|PerfectRogueUpdate\.ps1|README\.md|PLAYER_GUIDE\.txt|LICENSE|data/PUT_YOUR_ROM_HERE\.txt|data/sounds/scream\.wav|data/spawns/stage_[0-9a-f]{2}/Default\.txt)$') {
+    if (!$bundledFont -and $Name -notmatch '^(?:pd\.x86_64\.exe|[^/]+\.dll|PerfectRogueUpdate\.ps1|README\.md|PLAYER_GUIDE\.txt|LICENSE|data/PUT_YOUR_ROM_HERE\.txt|data/sounds/scream\.wav|data/spawns/stage_[0-9a-f]{2}/Default\.txt|data/builtin-female-heads/(?:11_05a[9ab]|12_0d(?:3f|40|41)|13_05e[cde])\.bin)$') {
         return $null
     }
 

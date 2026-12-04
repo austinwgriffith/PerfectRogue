@@ -1712,11 +1712,13 @@ void bgReset(s32 stagenum)
 	// MOD: GoldenEye levels - a GoldenEye level's rooms use GoldenEye's textures (gelevels.h)
 	{
 		const s32 prevgetex = gelevelsTexSet(gelevelsIsStage(g_Vars.stagenum));
+		const s32 previousCustom = customLevelsTextureScope(g_Vars.stagenum);
 #endif
 	for (i = 0; i ^ inflatedsize; i++) {
 		texLoadFromTextureNum(section2[i] & 0xffff & 0xffff & 0xffff & 0xffff & 0xffff & 0xffff & 0xffff & 0xffff, NULL);
 	}
 #ifndef PLATFORM_N64
+		customLevelsTextureScope(previousCustom);
 		gelevelsTexSet(prevgetex);
 	}
 #endif
@@ -3139,6 +3141,7 @@ void bgLoadRoom(s32 roomnum)
 #ifndef PLATFORM_N64
 		// MOD: GoldenEye levels (gelevels.h)
 		const s32 prevgetex = gelevelsTexSet(gelevelsIsStage(g_Vars.stagenum));
+		const s32 previousCustom = customLevelsTextureScope(g_Vars.stagenum);
 #endif
 
 		for (i = 0; i < numgdls; i++) {
@@ -3153,6 +3156,7 @@ void bgLoadRoom(s32 roomnum)
 		}
 
 #ifndef PLATFORM_N64
+		customLevelsTextureScope(previousCustom);
 		gelevelsTexSet(prevgetex);
 #endif
 

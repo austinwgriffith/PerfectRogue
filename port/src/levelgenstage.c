@@ -750,6 +750,10 @@ const char *levelgenSkyName(s32 sky)
 bool levelgenGetEnv(s32 stagenum, struct nofogenvironment **nofog)
 {
 	s32 sky;
+	if (customLevelsIsMeridian(stagenum)) {
+		*nofog = &g_LgSkies[7]; // Fixed moonlit night for the authored headquarters.
+		return true;
+	}
 
 	if (!levelgenIsStage(stagenum)) {
 		return false;

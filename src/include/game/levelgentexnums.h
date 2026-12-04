@@ -4,7 +4,7 @@
 #define LEVELGENTEXNUMS_H
 
 #define LGTEX_FIRST 0xe00
-#define LGTEX_COUNT 150
+#define LGTEX_COUNT 160
 
 #define LGTEX_CLIFF_BASE         0xe00   /* dark red-brown sandstone */
 #define LGTEX_CLIFF_MID          0xe01   /* orange sandstone */
@@ -156,5 +156,15 @@
 #define LGTEX_PW_BOILER          0xe93   /* riveted boiler plate, heat-blued */
 #define LGTEX_PW_LINO            0xe94   /* speckled grey-blue lino */
 #define LGTEX_PW_RIVET           0xe95   /* riveted steel wall plates, grimy */
+#define LGTEX_CULT_ROCK          0xe96   /* wet cave rock, strata and cracks */
+#define LGTEX_CULT_SLIMEROCK     0xe97   /* dark rock with green slime running down */
+#define LGTEX_CULT_BLOCKS        0xe98   /* cyclopean black-green basalt blocks */
+#define LGTEX_CULT_GLYPHS        0xe99   /* a carved frieze of glowing glyphs */
+#define LGTEX_CULT_FLAGS         0xe9a   /* worn black flagstones, grime in the joints */
+#define LGTEX_CULT_MOSAIC        0xe9b   /* an altar's ring mosaic, teal and bone */
+#define LGTEX_CULT_ICHOR         0xe9c   /* glowing black-green ooze */
+#define LGTEX_CULT_GRATE         0xe9d   /* verdigris bronze grate, see-through */
+#define LGTEX_CULT_BONES         0xe9e   /* an ossuary wall of bone ends */
+#define LGTEX_CULT_CEILING       0xe9f   /* the cave roof, ribs of dark rock */
 
 #endif

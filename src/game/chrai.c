@@ -10,6 +10,7 @@
 #include "lib/model.h"
 #include "data.h"
 #include "types.h"
+#include "game/modaiperf.h" // MOD: AI cost log
 
 bool (*g_CommandPointers[])(void) = {
 	/*0x0000*/ aiGoToNext,
@@ -669,7 +670,7 @@ u32 chraiGoToLabel(u8 *ailist, u32 aioffset, u8 label)
 	} while (true);
 }
 
-void chraiExecute(void *entity, s32 proptype)
+static void chraiExecuteAip(void *entity, s32 proptype)
 {
 	g_Vars.chrdata = NULL;
 	g_Vars.truck = NULL;
@@ -792,6 +793,13 @@ void chraiExecute(void *entity, s32 proptype)
 			}
 		}
 	}
+}
+
+void chraiExecute(void *entity, s32 proptype)
+{
+	AIP_ENTER(AIP_SCRIPT);
+	chraiExecuteAip(entity, proptype);
+	AIP_LEAVE(AIP_SCRIPT);
 }
 
 u32 chraiGetCommandLength(u8 *ailist, u32 aioffset)

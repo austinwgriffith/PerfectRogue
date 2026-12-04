@@ -1397,6 +1397,15 @@ bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon)
 
 	if ((basefunc->type & 0xff) == INVENTORYFUNCTYPE_THROW) {
 		if (basefunc->ammoindex <= -1) {
+#ifndef PLATFORM_N64
+			// MOD: the Dragon's throw (Self Destruct) needs no ammo, so it
+			// is always usable. Otherwise a Dragon with an empty clip and no
+			// reserve was dropped for another gun before its secondary could
+			// be used, which is common in the Gauntlet where ammo is scarce.
+			if (((struct weaponfunc_throw *) basefunc)->projectilemodelnum == MODEL_CHRDRAGON) {
+				return false;
+			}
+#endif
 			return true;
 		}
 	}
@@ -1421,6 +1430,19 @@ bool bgun0f099188(struct hand *hand, s32 gunfunc)
 
 	return bgun0f0990b0(func, weapon);
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: the AR34 zoomed in, by holding aim or with its scope function, stays
+ * automatic while the trigger is held, but a click fires exactly one shot.
+ * The vanilla gun fires a short burst on a click.
+ */
+static bool bgunAr34ZoomedSingle(struct hand *hand)
+{
+	return hand->gset.weaponnum == WEAPON_AR34
+			&& (g_Vars.currentplayer->insightaimmode || hand->gset.weaponfunc == FUNC_SECONDARY);
+}
+#endif
 
 s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand, s32 lvupdate)
 {
@@ -1548,7 +1570,13 @@ s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand,
 			}
 		} else {
 			// Clip has ammo
-			if (hand->triggeron || (hand->activatesecondary && hand->gset.weaponfunc == FUNC_SECONDARY)) {
+			if (
+#ifndef PLATFORM_N64
+					hand->triggeron ||
+#else
+					hand->triggeron ||
+#endif
+					(hand->activatesecondary && hand->gset.weaponfunc == FUNC_SECONDARY)) {
 				if (info->weaponnum != WEAPON_NONE) {
 					g_Vars.currentplayer->doautoselect = false;
 
@@ -1996,6 +2024,30 @@ s32 bgun0f09a3f8(struct hand *hand, struct weaponfunc *func)
 	bool smallburst = false;
 	struct gunctrl *ctrl = &g_Vars.currentplayer->gunctrl;
 
+#ifndef PLATFORM_N64
+	if (bgunAr34ZoomedSingle(hand)) {
+		// An empty clip ends the attack (-1).
+		if (func->ammoindex >= 0 && hand->loadedammo[func->ammoindex] == 0
+				&& ctrl->ammotypes[func->ammoindex] >= 0) {
+			return -1;
+		}
+
+		// Held: keep firing at the gun's rate, with no burst minimum.
+		if (hand->triggeron) {
+			hand->gs_float1 = 1;
+			return 1;
+		}
+
+		// Let go: a click still gets its one shot, and then it stops at once.
+		if (hand->burstbullets < 1) {
+			hand->gs_float1 = 1;
+			return 2;
+		}
+
+		return -1;
+	}
+#endif
+
 	if ((func->flags & FUNCFLAG_BURST3) && hand->burstbullets < 3) {
 		// Make automatics do single shot when holding aim
 		if (!g_Vars.currentplayer->insightaimmode || (func->type & 0xff00) != 0x100) {
@@ -2146,6 +2198,13 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 			usesammo = false;
 		}
 	}
+
+#ifndef PLATFORM_N64
+	if (bgunAr34ZoomedSingle(hand) && hand->shotstotake > 1) {
+		hand->shotstotake = 1; // MOD: never two shots in one go
+		hand->shotremainder = 0;
+	}
+#endif
 
 	// Each pair of Magazine Discharge shots uses one round. Count actual
 	// bullets so they are spaced at the configured firing rate.
@@ -12445,6 +12504,14 @@ s32 bgunConsiderToggleGunFunction(s32 usedowntime, bool trigpressed, bool fromac
 	case WEAPON_DRAGON:
 	case WEAPON_REMOTEMINE:
 		// These weapons use temporary alt functions
+#ifndef PLATFORM_N64
+		if (bgunGetWeaponNum(HAND_RIGHT) == WEAPON_DRAGON) {
+			sysLogPrintf(LOG_NOTE, "dragon: alt pressed (extcontrols %d, invert %d, func %d, loaded %d)",
+					extcontrols, g_Vars.currentplayer->gunctrl.invertgunfunc,
+					g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponfunc,
+					g_Vars.currentplayer->hands[HAND_RIGHT].loadedammo[0]);
+		}
+#endif
 		if (extcontrols) {
 			g_Vars.currentplayer->gunctrl.invertgunfunc = !g_Vars.currentplayer->gunctrl.invertgunfunc;
 		} else {

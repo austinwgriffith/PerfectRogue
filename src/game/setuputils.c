@@ -12,6 +12,9 @@
 #include "data.h"
 #include "types.h"
 #include "platform.h"
+#ifndef PLATFORM_N64
+#include "gelevels.h"
+#endif
 
 struct stagesetup g_StageSetup;
 u8 *g_GeCreditsData;
@@ -155,7 +158,15 @@ u32 setupGetCmdIndexByProp(struct prop *prop)
 bool setupLoadModeldef(s32 modelnum)
 {
 	if (g_ModelStates[modelnum].modeldef == NULL) {
-		g_ModelStates[modelnum].modeldef = modeldefLoadToNew(g_ModelStates[modelnum].fileid);
+		s32 file = g_ModelStates[modelnum].fileid;
+#ifndef PLATFORM_N64
+		file = customLevelsPropFile(g_Vars.stagenum, file);
+		const s32 previous = customLevelsTextureScope(file != g_ModelStates[modelnum].fileid ? g_Vars.stagenum : 0);
+#endif
+		g_ModelStates[modelnum].modeldef = modeldefLoadToNew(file);
+#ifndef PLATFORM_N64
+		customLevelsTextureScope(previous);
+#endif
 		modelAllocateRwData(g_ModelStates[modelnum].modeldef);
 		return true;
 	}

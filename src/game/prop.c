@@ -54,6 +54,7 @@
 #ifndef PLATFORM_N64
 #include <stdlib.h> // MOD: bounds fix - qsort
 #include "system.h" // MOD: room prop list limit - sysLogPrintf
+#include "game/modaiperf.h" // MOD: AI cost log
 #endif
 
 s16 *g_RoomPropListChunkIndexes;
@@ -1012,8 +1013,12 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
 					texnum = surfacetype->wallhittexes[texnum];
 
 					if (texnum >= WALLHITTEX_GLASS1 && texnum <= WALLHITTEX_GLASS3) {
+						// MOD: glass always takes the hole decal, never the opaque
+						// white bulletproof glass burst
+#ifdef PLATFORM_N64
 						// Use bulletproof glass hit textures instead
 						texnum += 10;
+#endif
 					}
 
 					if (texnum) {
@@ -2377,6 +2382,7 @@ void propsTickPlayer(bool islastplayer)
 
 				{
 					u64 t0 = sysGetMicroseconds(); // MOD: perf log
+					u64 aipt0 = g_AiPerfOn ? sysGetNanoseconds() : 0; // MOD: AI cost log
 
 					if (chr1 && chr1->aibot) {
 						op = botTick(prop);
@@ -2387,6 +2393,19 @@ void propsTickPlayer(bool islastplayer)
 
 					g_ModPerfUs[43] += sysGetMicroseconds() - t0;
 					g_ModPerfUs[45]++;
+
+					if (aipt0) {
+						u64 aipdt = sysGetNanoseconds() - aipt0;
+						s32 act = prop->chr ? prop->chr->actiontype : 0;
+
+						g_AiPerfCalls[AIP_CHRTICK]++;
+						g_AiPerfNs[AIP_CHRTICK] += aipdt;
+
+						if (act >= 0 && act < 40) {
+							g_AiActNs[act] += aipdt;
+							g_AiActCalls[act]++;
+						}
+					}
 				}
 
 				g_Vars.propstates[prop->propstateindex].foregroundchrpropcount++;
@@ -2447,6 +2466,7 @@ void propsTickPlayer(bool islastplayer)
 
 					{
 						u64 t0 = sysGetMicroseconds(); // MOD: perf log
+						u64 aipt0 = g_AiPerfOn ? sysGetNanoseconds() : 0; // MOD: AI cost log
 
 						if (chr2 && chr2->aibot) {
 							op = botTick(prop);
@@ -2457,6 +2477,19 @@ void propsTickPlayer(bool islastplayer)
 
 						g_ModPerfUs[43] += sysGetMicroseconds() - t0;
 						g_ModPerfUs[45]++;
+
+						if (aipt0) {
+							u64 aipdt = sysGetNanoseconds() - aipt0;
+							s32 act = prop->chr ? prop->chr->actiontype : 0;
+
+							g_AiPerfCalls[AIP_CHRTICK]++;
+							g_AiPerfNs[AIP_CHRTICK] += aipdt;
+
+							if (act >= 0 && act < 40) {
+								g_AiActNs[act] += aipdt;
+								g_AiActCalls[act]++;
+							}
+						}
 					}
 				} else if (prop->type == PROPTYPE_OBJ || prop->type == PROPTYPE_WEAPON || prop->type == PROPTYPE_DOOR) {
 					obj = prop->obj;

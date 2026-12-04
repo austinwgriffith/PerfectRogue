@@ -26,7 +26,20 @@
 #define GELEVELS_MAX_STAGES 32 // rows after the stock 61 in g_Stages
 #define GELEVELS_SRCMOD 0xb0   // struct tex's srcmod for GoldenEye's textures (heads use 0xc0+)
 
+#define CUSTOMLEVELS_FIRST_ID 0xa0
+#define CUSTOMLEVELS_MAX_STAGES (STAGE_TABLE_ROWS - 61 - GELEVELS_MAX_STAGES)
+
 void gelevelsInit(void);
+void customLevelsInit(void);
+s32 customLevelsCount(void);
+s32 customLevelsStageAt(s32 index);
+const char *customLevelsName(s32 stage);
+bool customLevelsIsGridFamily(s32 stage);
+bool customLevelsIsMeridian(s32 stage);
+s32 customLevelsTextureScope(s32 stage);
+s32 customLevelsTextureSource(void);
+s32 customLevelsPropFile(s32 stage, s32 filenum);
+s32 customLevelsTextureLoad(u16 num, void *dst, u32 dstsize);
 
 // If the GoldenEye ROM sits beside the game and mods/goldeneye is missing or
 // out of date, makes it (port/src/gelevelsconv.c). gelevelsInit() calls it.

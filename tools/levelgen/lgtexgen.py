@@ -1374,6 +1374,16 @@ TEXTURES = [
     ("PW_LINO", "speckled grey-blue lino", lambda: pw_lino(313, (118, 128, 140))),
     ("PW_RIVET", "riveted steel wall plates, grimy", lambda: panels(314, (98, 108, 104), n=2, rivets=True, bevel=0.14, grime=0.32, seam=0.5, gritamt=0.12)),
 
+    ("CULT_ROCK", "wet cave rock, strata and cracks", lambda: cult_rock(401)),
+    ("CULT_SLIMEROCK", "dark rock with green slime running down", lambda: cult_slime_rock(402)),
+    ("CULT_BLOCKS", "cyclopean black-green basalt blocks", lambda: cult_blocks(403)),
+    ("CULT_GLYPHS", "a carved frieze of glowing glyphs", lambda: cult_glyphs(404)),
+    ("CULT_FLAGS", "worn black flagstones, grime in the joints", lambda: cult_flags(405)),
+    ("CULT_MOSAIC", "an altar's ring mosaic, teal and bone", lambda: cult_mosaic(406)),
+    ("CULT_ICHOR", "glowing black-green ooze", lambda: cult_ichor(407)),
+    ("CULT_GRATE", "verdigris bronze grate, see-through", lambda: cult_grate(408)),
+    ("CULT_BONES", "an ossuary wall of bone ends", lambda: cult_bones(409)),
+    ("CULT_CEILING", "the cave roof, ribs of dark rock", lambda: cult_ceiling(410)),
 ]
 
 def market_awning(seed):
@@ -1419,6 +1429,148 @@ def ridge_stone(seed):
     band = (y + warp) % 16
     return shade(concrete(seed, (120, 122, 127), var=0.26, gritamt=0.24),
                  0.68 + 0.32 * np.minimum(band / 4, 1))
+
+# ---------------------------------------------------------------- the cult's underground (2026-12-02)
+# A drowned temple of an old sea cult: black-green basalt cut in huge uneven
+# blocks, carved friezes of glyphs glowing faintly, wet cave rock, slime,
+# a glowing ichor at the bottom of the pit, verdigris bronze grates.
+
+def cult_rock(seed, base=(46, 58, 60), hi=(92, 110, 104), wet=0.35):
+    """Wet cave rock: warped strata, cracks, a glistening sheen."""
+    x, y = coords()
+    warp = 6 * pnoise(seed, 1.6) + 3 * np.sin(x * 2 * np.pi / N)
+    t = 0.55 * pnoise(seed + 1, 1.4) + 0.45 * (0.5 + 0.5 * np.sin((y + warp) * 2 * np.pi / 21))
+    col = ramp(t, [(0, tuple(np.array(base) * 0.55)), (0.5, base), (1, hi)])
+    crack = pnoise_streak(seed + 2, 2.2, 0.6) > 0.84
+    col[crack] *= 0.45
+    sheen = pnoise(seed + 3, 0.8)
+    col[sheen > 1 - wet * 0.2] = col[sheen > 1 - wet * 0.2] * 0.4 + np.array((150, 176, 168), float) * 0.6
+    return shade(col, grit(seed + 4, 0.22))
+
+def cult_slime_rock(seed):
+    """The pit's walls: darker rock, green slime running down it."""
+    col = cult_rock(seed, base=(34, 44, 44), hi=(70, 86, 80), wet=0.5)
+    s = pnoise_streak(seed + 7, 1.4, 5.0).T       # streaks run down (along y)
+    m = np.clip((s - 0.55) * 3, 0, 1)
+    slime = np.array((52, 120, 44), float)
+    col = col * (1 - 0.75 * m[..., None]) + slime * (0.75 * m[..., None])
+    glow = (s > 0.9)
+    col[glow] = np.array((120, 200, 80), float)
+    return col
+
+def cult_blocks(seed, colours=((52, 62, 60), (44, 54, 54), (60, 68, 64)), mortar=(18, 24, 24)):
+    """Cyclopean basalt: huge uneven blocks, black joints, chisel scars."""
+    col = stone_wall(seed, list(colours), mortar, courses=3)
+    tool = (pnoise_streak(seed + 3, 0.7, 0.3) - 0.5) * 0.16
+    col = shade(col, 1 + tool)
+    moss = pnoise(seed + 5, 1.2) > 0.82
+    col[moss] = col[moss] * 0.5 + np.array((40, 76, 50), float) * 0.5
+    return col
+
+def cult_glyphs(seed):
+    """A carved frieze: a band of dark stone cut with glyphs (strokes, rings,
+    hooks: none of any real script), their grooves faintly glowing green."""
+    rng = np.random.default_rng(seed)
+    x, y = coords()
+    col = cult_blocks(seed + 11, colours=((48, 58, 58), (42, 52, 52)), mortar=(16, 20, 20))
+    col[(y < 4) | (y >= 60)] *= 0.6                       # the band's edges
+    cut = np.zeros((N, N), bool)
+    for gx in range(4):
+        cx0, cy0 = gx * 16 + 8, 32
+        for _ in range(rng.integers(2, 4)):
+            kind = rng.integers(0, 3)
+            if kind == 0:   # a stroke
+                a = rng.random() * np.pi
+                L = rng.integers(6, 12)
+                for t in np.linspace(-L / 2, L / 2, 24):
+                    px, py = cx0 + t * np.cos(a), cy0 + t * np.sin(a) * 2.2 + rng.integers(-1, 2)
+                    cut[int(py) % N, int(px) % N] = True
+            elif kind == 1: # a ring
+                r = rng.integers(2, 5)
+                cy = cy0 + rng.integers(-12, 13)
+                d = np.sqrt((x - cx0) ** 2 + (y - cy) ** 2)
+                cut |= np.abs(d - r) < 0.7
+            else:           # a hook
+                cy = cy0 + rng.integers(-14, 6)
+                for t in np.linspace(0, 1.5 * np.pi, 20):
+                    px, py = cx0 + 4 * np.cos(t), cy + 4 * np.sin(t) + t * 3
+                    cut[int(py) % N, int(px) % N] = True
+    cut[(y < 6) | (y >= 58)] = False
+    edge = np.roll(cut, 1, 0) & ~cut
+    col[cut] = np.array((70, 168, 96), float) * (0.8 + 0.2 * pnoise(seed + 2, 1.0)[cut])[..., None]
+    col[edge] *= 0.5
+    return col
+
+def cult_flags(seed):
+    """Worn black flagstones, green grime in the joints, cracks."""
+    col = tiles(seed, [(56, 62, 60), (48, 54, 54), (64, 68, 64)], (30, 54, 34), n=2, var=0.10, bevel=0.14, gritamt=0.18)
+    crack = pnoise_streak(seed + 1, 2.0, 0.5) > 0.87
+    col[crack] *= 0.5
+    wear = pnoise(seed + 2, 1.4)
+    return shade(col, 0.88 + 0.24 * wear)
+
+def cult_mosaic(seed):
+    """An altar's floor: rings of tesserae, teal, bone and black, round a dark eye."""
+    x, y = coords()
+    dx = (x - 32 + 32) % 64 - 32 + 0.5
+    dy = (y - 32 + 32) % 64 - 32 + 0.5
+    r = np.sqrt((dx // 3 * 3) ** 2 + (dy // 3 * 3) ** 2)
+    band = (r // 5).astype(int) % 4
+    pal = np.array([(26, 34, 36), (54, 120, 112), (176, 168, 140), (40, 80, 78)], float)
+    col = pal[band]
+    col[r < 5] = (12, 40, 24)
+    grout = ((x % 3) == 0) | ((y % 3) == 0)
+    col[grout] *= 0.55
+    return shade(col, grit(seed, 0.16))
+
+def cult_ichor(seed):
+    """What fills the pit: black-green ooze lit from within, bright veins."""
+    x, y = coords()
+    w = pnoise(seed, 2.2)
+    t = 0.7 * w + 0.3 * pnoise(seed + 1, 1.0)
+    col = ramp(t, [(0, (6, 18, 10)), (0.5, (20, 70, 30)), (0.8, (60, 160, 50)), (1, (170, 240, 110))])
+    vein = np.abs(np.sin((w * 7 + pnoise(seed + 2, 1.8) * 2) * np.pi)) < 0.12
+    col[vein] = col[vein] * 0.3 + np.array((140, 250, 120), float) * 0.7
+    return col
+
+def cult_grate(seed):
+    """A verdigris bronze grate (see-through between the bars)."""
+    col, holes = pw_grate(seed, (110, 120, 84), holes_every=4)
+    v = pnoise(seed + 5, 1.2)
+    green = np.clip((v - 0.5) * 2.5, 0, 1)[..., None]
+    col = col * (1 - 0.6 * green) + np.array((70, 150, 120), float) * 0.6 * green
+    return col, holes
+
+def cult_bones(seed):
+    """An ossuary wall: courses of bone ends packed in black earth, a long
+    bone laid between every few."""
+    rng = np.random.default_rng(seed)
+    x, y = coords()
+    col = solid((40, 34, 26)) * grit(seed, 0.3)[..., None]
+    for row in range(8):
+        cy = row * 8 + 4
+        if row % 3 == 2:
+            m = (np.abs(y - cy) < 2)
+            col[m] = np.array((132, 118, 92), float) * (0.85 + 0.15 * pnoise(seed + row, 1.0)[m])[..., None]
+            continue
+        off = rng.integers(0, 8)
+        for k in range(8):
+            cx = (k * 8 + off + (row % 2) * 4) % N
+            ddx = (x - cx + N / 2) % N - N / 2
+            d = (ddx / 3.4) ** 2 + ((y - cy) / 3.0) ** 2
+            m = d < 1
+            tone = 0.70 + 0.25 * rng.random()
+            col[m] = np.array((150, 136, 108), float) * tone * (1.05 - 0.30 * d[m])[..., None]
+            col[m & (d < 0.12)] *= 0.75     # the marrow
+    return col
+
+def cult_ceiling(seed):
+    """The cave's roof: rock ribs, dripping, very dark."""
+    col = cult_rock(seed, base=(30, 38, 40), hi=(60, 72, 70), wet=0.6)
+    x, y = coords()
+    rib = (0.5 + 0.5 * np.sin((x + 4 * pnoise(seed + 9, 1.5)) * 2 * np.pi / 32))
+    return shade(col, 0.7 + 0.45 * rib)
+
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

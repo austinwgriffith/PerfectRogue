@@ -2144,7 +2144,7 @@ static int lgNotchRooms(LgLayout *lg, char *err, int errlen)
 	int ai, i;
 
 	rr.s = lg->seed * 2654435761u ^ (uint32_t)lg->attempt * 0x9e3779b9u ^ 0x4c5348u;
-	if (lg->theme.layout >= LG_LAYOUT_COUNT || lg->numportals) {
+	if (!LG_LAYOUT_RANDOM(lg->theme.layout) || lg->numportals) {
 		return 1;
 	}
 	for (ai = 0; ai < n; ai++) {
@@ -2225,12 +2225,222 @@ static int lgNotchRooms(LgLayout *lg, char *err, int errlen)
 	return 1;
 }
 
+/* Hallways with a shape of their own (2026-12-01, the user: "more
+ * interesting hallways ... these random ones are flat"; the writer's
+ * lglHallDress gives their walls and ceilings detail, this their plan). Each
+ * indoor hall, once laid and before any opening exists, may get:
+ * - a jog: a stretch in the middle shifted a cell sideways, so the hall kinks
+ *   and narrows where the pieces overlap (needs rock where it moves to, and
+ *   nothing opening onto the side it leaves);
+ * - otherwise a vault (a stretch with its ceiling 100 higher) or a bulkhead
+ *   (a cell or two with it 50 lower, never under 250 of headroom);
+ * - alcoves: niches a cell deep, one or two wide, into the rock along its
+ *   sides, with a lower head (somewhere for a guard to stand out of the way).
+ * The pieces are corridor areas of their own; corridor next to corridor opens
+ * along the whole shared edge (lgAddPortalRun). Cuts only into rock that has
+ * rock round it, so no opening is lost and none is made. Own RNG. */
+#define LG_HALL_JOG_PCT   45
+#define LG_HALL_VAULT_PCT 40
+#define LG_HALL_NICHE_PCT 50
+
+static int g_LgHallShapes;   /* jogs, vaults, bulkheads and alcoves made in the last try (tests) */
+
+static int lgRockCell(const LgLayout *lg, int x, int z)
+{
+	int l;
+
+	if (x < 1 || z < 1 || x >= lg->gw - 1 || z >= lg->gd - 1) {
+		return 0;
+	}
+	for (l = 0; l < LG_MAXLAYERS; l++) {
+		if (LG_CELLS(lg, l)[z][x]) return 0;
+	}
+	return 1;
+}
+
+/* a new corridor area like the hall `from`, over cells (u0..u1, v0..v1) of
+ * its frame; the cells are set */
+static int lgHallPiece(LgLayout *lg, int from, int alongx, int ox, int oz, int u0, int u1, int v0, int v1, int ceil)
+{
+	LgArea *n;
+	int u, v;
+
+	if (lg->numareas >= LG_MAXAREAS) {
+		return -1;
+	}
+	n = &lg->areas[lg->numareas];
+	*n = lg->areas[from];
+	n->x = (int16_t)(alongx ? ox + u0 : ox + v0);
+	n->z = (int16_t)(alongx ? oz + v0 : oz + u0);
+	n->w = (int16_t)(alongx ? u1 - u0 : v1 - v0);
+	n->d = (int16_t)(alongx ? v1 - v0 : u1 - u0);
+	n->ceil = (int16_t)ceil;
+	n->centrepad = -1;
+	for (u = u0; u < u1; u++) {
+		for (v = v0; v < v1; v++) {
+			lg->cells[alongx ? oz + v : oz + u][alongx ? ox + u : ox + v] = (int16_t)(lg->numareas + 1);
+		}
+	}
+	return lg->numareas++;
+}
+
+/* hall pieces a layout needs left as they are (the Complex's ends under its
+ * walkways' portals); reset each try */
+static int16_t g_LgHallKeep[16];
+static int g_LgHallNKeep;
+
+static int lgHallOk(const LgLayout *lg, int ai)
+{
+	const LgArea *a = &lg->areas[ai];
+	int i, x, z, l;
+
+	for (i = 0; i < g_LgHallNKeep; i++) if (g_LgHallKeep[i] == ai) return 0;
+
+	if (a->kind != LG_AREA_CORRIDOR || a->flags || a->ramp || a->special || a->open || a->layer || a->floor != a->floorlo
+			|| (a->w >= 6 && a->d >= 6)) {   /* (a square: a junction, not a hall) */
+		return 0;
+	}
+	for (i = 0; i < lg->numobst; i++) if (lg->obst[i].area == ai) return 0;
+	for (i = 0; i < lg->numpads; i++) if (lg->pads[i].area == ai) return 0;
+	for (i = 0; i < lg->numladders; i++) if (lg->ladders[i].low == ai || lg->ladders[i].high == ai) return 0;
+	for (i = 0; i < lg->numlifts; i++) if (lg->lifts[i].area == ai) return 0;
+	for (z = a->z; z < a->z + a->d; z++) {
+		for (x = a->x; x < a->x + a->w; x++) {
+			for (l = 1; l < LG_MAXLAYERS; l++) if (LG_CELLS(lg, l)[z][x]) return 0;   /* nothing over it */
+		}
+	}
+	return 1;
+}
+
+static void lgShapeHalls(LgLayout *lg)
+{
+	LgRng rr;
+	const int n = lg->numareas;
+	int ai, pass;
+
+	rr.s = lg->seed * 2246822519u ^ (uint32_t)lg->attempt * 0x85ebca6bu ^ 0x48414cu;
+	/* (the villa roofs its buildings later, over every cell of their
+	 * footprint: a niche or jog into that footprint leaves roof over rock) */
+	if (!LG_LAYOUT_RANDOM(lg->theme.layout) || lg->theme.layout == LG_LAYOUT_VILLA) {
+		return;
+	}
+	/* jogs, vaults and bulkheads, on the halls as laid */
+	for (ai = 0; ai < n; ai++) {
+		LgArea *a = &lg->areas[ai];
+		const int alongx = a->w >= a->d;
+		const int L = alongx ? a->w : a->d, wd = alongx ? a->d : a->w;
+		const int ox = a->x, oz = a->z, floor = a->floor, ceil = a->ceil;
+#define LGH_X(u, v) (alongx ? ox + (u) : ox + (v))
+#define LGH_Z(u, v) (alongx ? oz + (v) : oz + (u))
+
+		if (!lgHallOk(lg, ai) || L < 7) {
+			continue;
+		}
+		if (wd >= 2 && L >= 9 && lgRange(&rr, 0, 99) < LG_HALL_JOG_PCT) {
+			const int m = lgRange(&rr, 3, L - 6 < 6 ? L - 6 : 6);
+			const int p = lgRange(&rr, 3, L - 3 - m);
+			const int sgn = (lgRand(&rr) & 1) ? 1 : -1;
+			const int vnew = sgn > 0 ? wd : -1, vold = sgn > 0 ? 0 : wd - 1, vout = sgn > 0 ? -1 : wd, vfar = sgn > 0 ? wd + 1 : -2;
+			int ok = 1, u, mid, tail;
+
+			for (u = p - 1; u <= p + m && ok; u++) {
+				ok = lgRockCell(lg, LGH_X(u, vnew), LGH_Z(u, vnew)) && lgRockCell(lg, LGH_X(u, vfar), LGH_Z(u, vfar));
+				if (ok && u >= p && u < p + m) {
+					ok = lgRockCell(lg, LGH_X(u, vout), LGH_Z(u, vout));   /* nothing opens onto the side it leaves */
+				}
+			}
+			if (ok && lg->numareas + 2 <= LG_MAXAREAS) {
+				const int vceil = lgRange(&rr, 0, 99) < 30 ? ceil + 100 : ceil;
+
+				for (u = p; u < p + m; u++) {
+					lg->cells[LGH_Z(u, vold)][LGH_X(u, vold)] = 0;
+				}
+				for (u = p + m; u < L; u++) {
+					int v;
+
+					for (v = 0; v < wd; v++) lg->cells[LGH_Z(u, v)][LGH_X(u, v)] = 0;
+				}
+				mid = lgHallPiece(lg, ai, alongx, ox, oz, p, p + m, sgn > 0 ? 1 : -1, sgn > 0 ? wd + 1 : wd - 1, vceil);
+				tail = lgHallPiece(lg, ai, alongx, ox, oz, p + m, L, 0, wd, ceil);
+				a = &lg->areas[ai];
+				if (alongx) a->w = (int16_t)p; else a->d = (int16_t)p;
+				(void)mid; (void)tail;
+				g_LgHallShapes++;
+				continue;
+			}
+		}
+		if (lgRange(&rr, 0, 99) < LG_HALL_VAULT_PCT && lg->numareas + 2 <= LG_MAXAREAS) {
+			const int bulk = (lgRand(&rr) & 1) && ceil - 50 >= floor + 250;
+			const int m = bulk ? lgRange(&rr, 1, 2) : lgRange(&rr, 3, L - 4 < 5 ? L - 4 : 5);
+			int p, u, v;
+
+			if (L - 2 - m < 2 || (!bulk && LG_LAYOUT_HIGHRISE(lg->theme.layout))) {
+				continue;   /* (too short; or a storey over it: no room to raise a ceiling) */
+			}
+			p = lgRange(&rr, 2, L - 2 - m);
+			for (u = p; u < L; u++) {
+				for (v = 0; v < wd; v++) lg->cells[LGH_Z(u, v)][LGH_X(u, v)] = 0;
+			}
+			lgHallPiece(lg, ai, alongx, ox, oz, p, p + m, 0, wd, bulk ? ceil - 50 : ceil + 100);
+			lgHallPiece(lg, ai, alongx, ox, oz, p + m, L, 0, wd, ceil);
+			a = &lg->areas[ai];
+			if (alongx) a->w = (int16_t)p; else a->d = (int16_t)p;
+			g_LgHallShapes++;
+		}
+#undef LGH_X
+#undef LGH_Z
+	}
+	/* alcoves, along every hall piece at least 3 long (not along each other) */
+	for (pass = 0, ai = 0; ai < lg->numareas; ai++) {
+		const LgArea *a = &lg->areas[ai];
+		const int alongx = a->w >= a->d;
+		const int L = alongx ? a->w : a->d, wd = alongx ? a->d : a->w;
+		int tries, made = 0;
+
+		if (!lgHallOk(lg, ai) || L < 3 || lgRange(&rr, 0, 99) >= LG_HALL_NICHE_PCT) {
+			continue;
+		}
+		for (tries = 0; tries < 6 && made < (L >= 8 ? 2 : 1); tries++) {
+			const int k = L >= 5 ? lgRange(&rr, 1, 2) : 1;
+			const int u0 = lgRange(&rr, 1, L - 1 - k);
+			const int side = lgRand(&rr) & 1;
+			const int vin = side ? wd : -1, vbeyond = side ? wd + 1 : -2;
+			int ok = 1, u;
+
+			if (u0 < 1) continue;
+			for (u = u0 - 1; u <= u0 + k && ok; u++) {
+				const int ax_ = alongx ? a->x + u : a->x + vin, az_ = alongx ? a->z + vin : a->z + u;
+				const int bx_ = alongx ? a->x + u : a->x + vbeyond, bz_ = alongx ? a->z + vbeyond : a->z + u;
+
+				ok = lgRockCell(lg, ax_, az_) && lgRockCell(lg, bx_, bz_);
+			}
+			if (!ok || lg->numareas >= LG_MAXAREAS) {
+				continue;
+			}
+			{
+				const int head = a->ceil - 50 >= a->floor + 230 ? a->ceil - 50 : a->ceil;
+				const int ni = lgHallPiece(lg, ai, alongx, a->x, a->z, u0, u0 + k, vin, vin + 1, head);
+
+				if (ni >= 0) {
+					made++;
+					g_LgHallShapes++;
+				}
+				a = &lg->areas[ai];
+			}
+		}
+		(void)pass;
+	}
+}
+
 static int lgFindPortals(LgLayout *lg, LgRng *r, char *err, int errlen)
 {
 	if (!g_LgNotchDone && g_LgPortalLayer == 0) {
 		g_LgNotchDone = 1;
 		if (!lgNotchRooms(lg, err, errlen)) {
 			return 0;
+		}
+		if (!lg->numportals) {
+			lgShapeHalls(lg);
 		}
 	}
 	int16_t (*cells)[LG_GRIDMAX] = LG_CELLS(lg, g_LgPortalLayer);
@@ -3330,6 +3540,7 @@ static const int8_t g_LgCoverPools[LG_LAYOUT_ALL][8] = {
 	/* hollow creek */ { -1 },   /* (dressed by hand: lgTryTrail) */
 	/* station */ { 0, LG_PROP_TROLLEY, LG_PROP_BARREL, -1 },
 	/* bunker 2 */ { 0, 0, LG_PROP_BORGCRATE, LG_PROP_BARREL, LG_PROP_TROLLEY, -1 },
+	/* complex */  { 0, LG_PROP_BORGCRATE, LG_PROP_HOVERCRATE, LG_PROP_TROLLEY, LG_PROP_BARREL, -1 },
 };
 static const int8_t g_LgFurnishPools[LG_LAYOUT_ALL][10] = {
 	/* hub */      { LG_PROP_DDDESK, LG_PROP_REDSOFA, LG_PROP_REDARM, LG_PROP_STONEDESK, LG_PROP_CICABINET, LG_PROP_PLANTRUBBER, LG_PROP_PLANTSPIDER, LG_PROP_DIVIDER, LG_PROP_G5CHAIR, -1 },
@@ -3349,6 +3560,7 @@ static const int8_t g_LgFurnishPools[LG_LAYOUT_ALL][10] = {
 	/* hollow creek */ { LG_PROP_REDSOFA, LG_PROP_ARMCHAIR, LG_PROP_CITABLE, LG_PROP_LAMP, LG_PROP_BED, LG_PROP_CICABINET, LG_PROP_A51TABLE, LG_PROP_DDDESK, LG_PROP_PLANTSPIDER, -1 },
 	/* station */ { LG_PROP_REDSOFA, LG_PROP_REDARM, LG_PROP_CICABINET, LG_PROP_TROLLEY, -1 },
 	/* bunker 2 */ { LG_PROP_A51TABLE, LG_PROP_LABTABLE, LG_PROP_CICABINET, LG_PROP_DIVIDER, LG_PROP_TROLLEY, LG_PROP_G5CHAIR, -1 },
+	/* complex */  { LG_PROP_LABTABLE, LG_PROP_A51TABLE, LG_PROP_DDDESK, LG_PROP_CICABINET, LG_PROP_DIVIDER, LG_PROP_G5CHAIR, LG_PROP_PLANTRUBBER, -1 },
 };
 static const int8_t g_LgSetPieces[LG_LAYOUT_ALL][4] = {
 	/* hub */      { -1 },
@@ -3368,6 +3580,7 @@ static const int8_t g_LgSetPieces[LG_LAYOUT_ALL][4] = {
 	/* hollow creek */ { -1 },
 	/* station */ { -1 },
 	/* bunker 2 */ { -1 },
+	/* complex */  { -1 },
 };
 
 static int lgPoolPick(const int8_t *pool, int len, LgRng *r)
@@ -4339,6 +4552,7 @@ static int lgStUpperWindows(LgLayout *lg, char *err, int errlen)
 
 #include "modlevelgenstation.inc"
 #include "modlevelgenbunker2.inc"
+#include "modlevelgencomplex.inc"
 
 /* The streets: two side by side outdoors, three rows of buildings along them */
 static int lgTryStreet(LgLayout *lg, const LgParams *p, LgRng *r, char *err, int errlen)
@@ -11007,11 +11221,11 @@ static const struct {
 	{ "Street", { 1, 1, 1 }, 1u << LG_AESTH_CITY },
 	{ "Ravine", { 1, 1, 1 }, 1u << LG_AESTH_CANYON },   /* (2026-11-15: a desert canyon outpost) */
 	{ "Rooftops", { 1, 1, 1 }, 1u << LG_AESTH_ROOFTOP },   /* (2026-11-16: took the warehouse's place) */
-	{ "Villa", { 1, 1, 1 }, 1u << LG_AESTH_VILLA },
+	{ "Villa", { 0, 0, 0 }, 1u << LG_AESTH_VILLA },   /* (removed 2026-12-01: LG_LAYOUT_REMOVED) */
 	{ "Docks", { 1, 1, 1 }, 1u << LG_AESTH_HARBOUR },        /* (Pier 17's parts, random: lgTryDocks) */
-	{ "Backwoods", { 1, 1, 1 }, 1u << LG_AESTH_WOODLAND },   /* (Hollow Creek's, random: lgTryBackwoods) */
+	{ "Backwoods", { 0, 0, 0 }, 1u << LG_AESTH_WOODLAND },   /* (removed 2026-12-01) */   /* (Hollow Creek's, random: lgTryBackwoods) */
 	{ "Penthouse", { 1, 1, 1 }, 1u << LG_AESTH_PENTHOUSE },  /* (lgTryHighrise) */
-	{ "Building Site", { 1, 1, 1 }, 1u << LG_AESTH_SITE },  /* (lgTryHighrise) */
+	{ "Building Site", { 0, 0, 0 }, 1u << LG_AESTH_SITE },   /* (removed 2026-12-01: the penthouse's generator, near the same level) */  /* (lgTryHighrise) */
 	{ "Market Town", { 0, 0, 0 }, 1u << LG_AESTH_MARKET },  /* (lgTryPlaza; 2026-11-19, the user: "terrible and should be removed": never dealt, not in the menus, its slot kept so the layout numbers stay) */
 	{ "Mall", { 1, 1, 1 }, 1u << LG_AESTH_MALL },  /* (lgTryMall) */
 	{ "Pipeworks", { 0, 0, 0 }, 1u << LG_AESTH_PIPEWORKS },  /* (lgTryPipeworks; 2026-11-19, the user: remove it: never dealt, not in the menus, its slot kept so the layout numbers stay) */
@@ -11019,6 +11233,7 @@ static const struct {
 	{ "Hollow Creek", { 0, 0, 0 }, 1u << LG_AESTH_WOODLAND },   /* (designed: lgTryTrail) */
 	{ "Switchback Station", { 0, 0, 0 }, 1u << LG_AESTH_STATION },
 	{ "Bunker 3", { 0, 0, 0 }, 1u << LG_AESTH_BUNKER2 },   /* (designed, 2026-11-26: lgTryBunker2) */
+	{ "Complex", { 0, 0, 0 }, (1u << LG_AESTH_FACILITY) | (1u << LG_AESTH_LABS) },   /* (2026-12-01: lgTryComplex; from the menus) */
 	/* (2026-11-15, the user: "all our random generated maps should use custom
 	 * textures": every layout has its own look made of the generator's own
 	 * textures, tools/levelgen/lgtexgen.py; Placeholder and Chicago stay in
@@ -11052,6 +11267,8 @@ static const char *g_LgAestheticNames[LG_AESTH_ALL] = {
 	"Mall",
 	"Pipeworks",
 	"Bunker",
+	"Grid 2",
+"Pipes", "Meridian Tower", "Cult",
 };
 
 const char *modLevelGenLayoutName(int layout)
@@ -11121,11 +11338,15 @@ static int lgTry(LgLayout *lg, const LgParams *p, LgRng *r, char *err, int errle
 {
 	g_LgNotchDone = 0;
 	g_LgNotchCount = 0;
+	g_LgHallShapes = 0;
+	g_LgHallNKeep = 0;
 	switch (lg->theme.layout) {
 	case LG_LAYOUT_STATION:
 		return lgTryStation(lg, r, err, errlen);
 	case LG_LAYOUT_BUNKER2:
 		return lgTryBunker2(lg, r, err, errlen);
+	case LG_LAYOUT_COMPLEX:
+		return lgTryComplex(lg, r, err, errlen);
 	case LG_LAYOUT_LAB:
 		return lgTryLab(lg, p, r, err, errlen);
 	case LG_LAYOUT_STREET:
@@ -11178,6 +11399,7 @@ int modLevelGenBuild(LgLayout *lg, const LgParams *p, char *err, int errlen)
 			: lg->theme.layout == LG_LAYOUT_ROOFTOP ? g_LgRooftop[size].grid
 			: lg->theme.layout == LG_LAYOUT_VILLA ? g_LgVilla[size].grid
 			: lg->theme.layout == LG_LAYOUT_BUNKER2 ? LG_BK_GRID
+			: lg->theme.layout == LG_LAYOUT_COMPLEX ? g_LgCx[size].grid
 			: lg->theme.layout == LG_LAYOUT_PIER ? LG_PIER_GRID
 			: lg->theme.layout == LG_LAYOUT_TRAIL ? LG_TRAIL_GRID
 			: lg->theme.layout == LG_LAYOUT_DOCKS ? g_LgDocksGrid[size]
@@ -11351,6 +11573,43 @@ int modLevelGenValidate(const LgLayout *lg, char *err, int errlen)
 			}
 			if (level2 == 0) {
 				lgSetErr(err, errlen, "pipeworks piece %d leads nowhere", i, 0);
+				return 0;
+			}
+			continue;
+		}
+		if (a->special == LG_SPECIAL_BRIDGE && lg->theme.layout == LG_LAYOUT_COMPLEX) {
+			/* a walkway over a junction (2026-12-01): every cell over it, with
+			 * headroom under it; level onto halls at its height, ledges down
+			 * onto the junction */
+			int cx, cz, level2 = 0, j = -1;
+
+			for (cz = a->z; cz < a->z + a->d; cz++) {
+				for (cx = a->x; cx < a->x + a->w; cx++) {
+					const int g = lg->cells[cz][cx] - 1;
+
+					if (j < 0) j = g;
+					if (g < 0 || g != j || !lgCxIsJunction(lg, g) || a->layer != 1 || a->ramp
+							|| a->floor < lg->areas[g].floor + LG_MEZZ_SLAB + 250 || a->ceil - a->floor < 250) {
+						lgSetErr(err, errlen, "walkway %d is not over a junction", i, 0);
+						return 0;
+					}
+				}
+			}
+			for (q = 0; q < lg->numportals; q++) {
+				const LgPortal *pt = &lg->portals[q];
+				const int o = pt->a == i ? pt->b : pt->b == i ? pt->a : -1;
+
+				if (o < 0) {
+					continue;
+				}
+				if (pt->drop ? o != j : lg->areas[o].floor != a->floor) {
+					lgSetErr(err, errlen, "walkway %d has a wrong opening (%d)", i, q);
+					return 0;
+				}
+				level2 += !pt->drop;
+			}
+			if (level2 < 2) {
+				lgSetErr(err, errlen, "walkway %d leads nowhere", i, 0);
 				return 0;
 			}
 			continue;
@@ -11783,6 +12042,7 @@ int modLevelGenValidate(const LgLayout *lg, char *err, int errlen)
 			}
 			if (p->drop && !p->window && !lgStationRoofEdge(lg, p->a, p->b)
 					&& lg->areas[p->a].special != LG_SPECIAL_BALCONY && lg->areas[p->b].special != LG_SPECIAL_BALCONY
+					&& !(lg->theme.layout == LG_LAYOUT_COMPLEX && (lgCxIsJunction(lg, p->a) || lgCxIsJunction(lg, p->b)))   /* (a walkway's and its halls' ledges down into a junction) */
 					&& (lg->areas[p->a].room != lg->areas[p->b].room || lg->areas[p->a].kind != LG_AREA_ROOM || lg->areas[p->b].kind != LG_AREA_ROOM
 					|| (d0 > 0 && d1 < 0) || (d0 < 0 && d1 > 0) || (dm > 0 && (d0 < 0 || d1 < 0)) || (dm < 0 && (d0 > 0 || d1 > 0)))) {
 				lgSetErr(err, errlen, "portal %d is a ledge between two rooms, or its floors cross", i, 0);
@@ -11947,7 +12207,7 @@ int modLevelGenValidate(const LgLayout *lg, char *err, int errlen)
 			 * every other obstacle with room to walk between */
 			const int32_t x0 = lgWorldX(lg, a->x), z0 = lgWorldZ(lg, a->z);
 
-			if (a->kind != LG_AREA_ROOM || a->ramp || o->x - o->halfx < x0 + 5 || o->x + o->halfx > x0 + a->w * LG_CELL - 5
+			if ((a->kind != LG_AREA_ROOM && !(o->rail && a->special == LG_SPECIAL_BRIDGE && lg->theme.layout == LG_LAYOUT_COMPLEX)) || a->ramp || o->x - o->halfx < x0 + 5 || o->x + o->halfx > x0 + a->w * LG_CELL - 5
 					|| o->z - o->halfz < z0 + 5 || o->z + o->halfz > z0 + a->d * LG_CELL - 5 || (o->height > 200 && !(o->crate && o->model >= LG_CRATE_MODELS))) {
 				lgSetErr(err, errlen, "cover %d is not on a room's floor", i, 0);
 				return 0;
@@ -11995,8 +12255,10 @@ int modLevelGenValidate(const LgLayout *lg, char *err, int errlen)
 			}
 			continue;
 		}
-		if (a->kind != LG_AREA_ROOM || a->ramp || o->cx - a->x < 2 || a->x + a->w - 1 - o->cx < 2
-				|| o->cz - a->z < 2 || a->z + a->d - 1 - o->cz < 2) {
+		if (lgCxIsJunction(lg, o->area)
+				? (o->cx - a->x < 1 || a->x + a->w - 1 - o->cx < 1 || o->cz - a->z < 1 || a->z + a->d - 1 - o->cz < 1)
+				: (a->kind != LG_AREA_ROOM || a->ramp || o->cx - a->x < 2 || a->x + a->w - 1 - o->cx < 2
+				|| o->cz - a->z < 2 || a->z + a->d - 1 - o->cz < 2)) {
 			lgSetErr(err, errlen, "pillar %d is not well inside a room", i, 0);
 			return 0;
 		}
@@ -12899,9 +13161,9 @@ int modLevelGenSelfTest(int numseeds, void (*print)(const char *line))
 		char err[160];
 		int n = 0, bad = 0;
 
-		n = snprintf(line, sizeof(line), "SELFTEST PASS levelgen-lshapes: corners cut a level, %d seeds:", numseeds / 4 > 10 ? numseeds / 4 : 10);
+		n = snprintf(line, sizeof(line), "SELFTEST PASS levelgen-lshapes: corners cut (and hall shapes) a level, %d seeds:", numseeds / 4 > 10 ? numseeds / 4 : 10);
 		for (layout = 0; lg && layout < LG_LAYOUT_COUNT; layout++) {
-			int cuts = 0, built = 0, k;
+			int cuts = 0, built = 0, halls = 0, k;
 
 			if (g_LgLayouts[layout].weight[0] + g_LgLayouts[layout].weight[1] + g_LgLayouts[layout].weight[2] == 0) {
 				continue;
@@ -12914,14 +13176,21 @@ int modLevelGenSelfTest(int numseeds, void (*print)(const char *line))
 				prm.size = (uint8_t)(k % LG_SIZE_COUNT);
 				if (modLevelGenBuild(lg, &prm, err, sizeof(err))) {
 					cuts += g_LgNotchCount;
+					halls += g_LgHallShapes;
 					built++;
 				}
 			}
 			if (layout != LG_LAYOUT_SITE && cuts * 4 < built) {
 				bad++;   /* fewer than one level in four has an L shaped room */
 			}
+			if ((layout == LG_LAYOUT_HUB || layout == LG_LAYOUT_LAB) && halls < built) {
+				bad++;   /* the halls of the hub and the lab: a jog, vault, bulkhead or alcove a level at least */
+			}
 			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %d.%d", g_LgLayouts[layout].name,
 					built ? cuts / built : 0, built ? (cuts * 10 / built) % 10 : 0);
+			if (halls) {
+				n += snprintf(line + n, sizeof(line) - (size_t)n, " (halls %d.%d)", halls / built, (halls * 10 / built) % 10);
+			}
 		}
 		modLevelGenForceTheme(-1, -1);
 		if (!lg || bad) {
@@ -12930,6 +13199,47 @@ int modLevelGenSelfTest(int numseeds, void (*print)(const char *line))
 		} else {
 			passed++;
 		}
+		print(line);
+		free(lg);
+	}
+
+	/* the Complex (2026-12-01): every size builds, with pillared junctions,
+	 * shaped halls and L shaped rooms */
+	{
+		LgLayout *lg = (LgLayout *)malloc(sizeof(*lg));
+		char err[160];
+		int size, k, fails = 0, built = 0, pillars = 0, halls = 0, cuts = 0, mezz = 0, walks = 0, bigbuilt = 0, nseeds = numseeds / 4 > 10 ? numseeds / 4 : 10;
+
+		modLevelGenForceTheme(LG_LAYOUT_COMPLEX, -1);
+		for (size = 0; lg && size < LG_SIZE_COUNT; size++) {
+			for (k = 0; k < nseeds; k++) {
+				LgParams prm;
+				int i;
+
+				prm.seed = 0xc0c0 + (uint32_t)k * 2654435761u;
+				prm.size = (uint8_t)size;
+				if (!modLevelGenBuild(lg, &prm, err, sizeof(err))) {
+					snprintf(line, sizeof(line), "SELFTEST FAIL levelgen-complex: size %d seed %u: %s", size, prm.seed, err);
+					print(line);
+					fails++;
+					continue;
+				}
+				built++;
+				pillars += g_LgCxPillars;
+				halls += g_LgHallShapes;
+				cuts += g_LgNotchCount;
+				for (i = 0; i < lg->numareas; i++) mezz += (lg->areas[i].flags & LG_AREAFLAG_MEZZ) != 0;
+				for (i = 0; size > 0 && i < lg->numareas; i++) walks += lg->areas[i].special == LG_SPECIAL_BRIDGE;
+				bigbuilt += size > 0;
+			}
+		}
+		modLevelGenForceTheme(-1, -1);
+		snprintf(line, sizeof(line), "SELFTEST %s levelgen-complex: %d of %d built; a level: %d.%d junction pillars, %d.%d hall shapes, %d.%d corners cut, %d.%d mezzanines; %d walkways in %d medium/large",
+				lg && !fails && built && pillars >= 2 * built && halls >= 3 * built && cuts >= built / 2 && mezz >= built && walks * 2 >= bigbuilt ? "PASS" : "FAIL",
+				built, nseeds * LG_SIZE_COUNT, built ? pillars / built : 0, built ? pillars * 10 / built % 10 : 0,
+				built ? halls / built : 0, built ? halls * 10 / built % 10 : 0, built ? cuts / built : 0, built ? cuts * 10 / built % 10 : 0,
+				built ? mezz / built : 0, built ? mezz * 10 / built % 10 : 0, walks, bigbuilt);
+		if (!memcmp(line + 9, "PASS", 4)) passed++; else failed++;
 		print(line);
 		free(lg);
 	}

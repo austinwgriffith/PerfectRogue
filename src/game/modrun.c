@@ -565,6 +565,10 @@ const char *modRunGetStageName(s32 stagenum)
 	s32 i;
 
 #ifndef PLATFORM_N64
+	if (customLevelsName(stagenum)) {
+		return customLevelsName(stagenum);
+	}
+
 	if (gelevelsName(stagenum)) {
 		return gelevelsName(stagenum); // MOD: GoldenEye levels
 	}
@@ -863,7 +867,7 @@ void modRunStartArenaMission(s32 stagenum)
 
 #ifndef PLATFORM_N64
 	// MOD: GoldenEye levels are arenas too (gelevels.c)
-	if (gelevelsIsStage(stagenum) || levelgenIsStage(stagenum)) {
+	if (gelevelsIsStage(stagenum) || customLevelsName(stagenum) || levelgenIsStage(stagenum)) {
 		isarena = true;
 	}
 #endif
@@ -3455,6 +3459,11 @@ void modRunTick(void)
 	// --selftest-stress: the guard-cap stress test (modstress.c)
 	if (g_StressGuards > 0) {
 		modStressTestTick();
+	}
+
+	// --selftest-bench: the decal/corpse benchmark (modstress.c)
+	if (g_BenchTotal > 0) {
+		modBenchTick();
 	}
 
 	// --random-run: begin a run as soon as there is a level to leave, so that

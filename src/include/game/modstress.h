@@ -10,4 +10,11 @@ extern s32 g_StressSeconds;
 extern s32 g_StressStage;
 void modStressTestTick(void);
 
+// Decal/corpse benchmark (modstress.c), run with --selftest-bench [TOTAL]
+extern s32 g_BenchTotal;
+extern s32 g_BenchSeconds;
+extern s32 g_BenchStage;
+extern s32 g_BenchDecals;
+void modBenchTick(void);
+
 #endif

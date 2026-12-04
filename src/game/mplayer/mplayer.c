@@ -2046,14 +2046,19 @@ u32 g_MpMaleHeads[] = {
 };
 
 // MOD: one of the stock male heads, for Perfect Random's generic guards.
+// The stock MP male faces, plus Griffey, Winner and the President. This list
+// feeds the custom head picker and the generic guard faces.
+static const s32 g_ModExtraMaleHeads[] = { HEAD_GRIFFEY, HEAD_WINNER, HEAD_PRESIDENT };
+
 s32 mpGetMaleHeadCount(void)
 {
-	return ARRAYCOUNT(g_MpMaleHeads);
+	return ARRAYCOUNT(g_MpMaleHeads) + ARRAYCOUNT(g_ModExtraMaleHeads);
 }
 
 s32 mpGetMaleHeadId(u32 pick)
 {
-	return g_MpMaleHeads[pick % ARRAYCOUNT(g_MpMaleHeads)];
+	pick %= (u32)mpGetMaleHeadCount();
+	return pick < ARRAYCOUNT(g_MpMaleHeads) ? g_MpMaleHeads[pick] : g_ModExtraMaleHeads[pick - ARRAYCOUNT(g_MpMaleHeads)];
 }
 
 u32 g_MpFemaleHeads[] = {

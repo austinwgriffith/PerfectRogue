@@ -12,6 +12,7 @@
 #include "types.h"
 #include "game/player.h"
 #include "game/playermgr.h"
+#include "game/bondmove.h"
 #include "lib/model.h"
 #include "lib/collision.h"
 #include "game/gfxmemory.h"
@@ -40,6 +41,7 @@ s32 g_BodyViewEnabled[4] = { 0, 0, 0, 0 };
 static f32 g_BodyViewBack = 32.0f;
 static f32 g_BodyViewDrop = 0.0f;
 static f32 g_BodyViewPitch = 30.0f;
+static f32 g_BodyViewSkirt = 24.0f; // extra units back for a body in a dress (Defense, Villa...): the skirt flares out where trousers do not
 
 static bool g_BodyViewLoading = false;
 static bool g_BodyViewOwns[MAX_PLAYERS];
@@ -56,6 +58,21 @@ static s32 bodyViewOn(struct player *player)
 	return g_BodyViewEnabled[g_Vars.playerstats[playermgrGetPlayerNumByProp(player->prop)].mpindex & 3];
 }
 
+// A skirt or dress: it flares well out from the legs, so these bodies are drawn further back
+static bool bodyViewHasSkirt(s32 bodynum)
+{
+	switch (bodynum) {
+	case BODY_DARK_FROCK:
+	case BODY_DARK_RIPPED:
+	case BODY_DARK_AF1:
+	case BODY_STEWARDESS:
+	case BODY_SECRETARY:
+		return true;
+	}
+
+	return false;
+}
+
 // Conditions shared by keeping the body (solo) and drawing it
 static bool bodyViewAllowed(struct player *player)
 {
@@ -64,7 +81,7 @@ static bool bodyViewAllowed(struct player *player)
 		&& !player->isdead
 		&& player->cameramode == CAMERAMODE_DEFAULT
 		&& !g_Vars.in_cutscene
-		&& g_Vars.stagenum < STAGE_TITLE;
+		&& STAGE_IS_LEVEL(g_Vars.stagenum);
 }
 
 bool bodyViewActive(s32 playernum)
@@ -269,6 +286,11 @@ static bool bodyViewAnchor(Mtxf *matrices, s32 count, s32 neck, const u8 *upper)
 	// (the view's height above the floor + the lowest leg joint's below it)
 	drop = fminf(above, fmaxf(player->prop->pos.y - player->vv_manground + lowest - BODYVIEW_FOOTHEIGHT, 0.0f));
 	legsback = g_BodyViewBack + ahead * BODYVIEW_LEGSFOLLOW + (above - drop);
+
+	if (player->prop->chr && bodyViewHasSkirt(player->prop->chr->bodynum)) {
+		legsback += g_BodyViewSkirt;
+	}
+
 	upback = legsback + ahead * (1.0f - BODYVIEW_LEGSFOLLOW);
 	room = bodyViewRoomBehind(fwd, legsback);
 
@@ -279,6 +301,22 @@ static bool bodyViewAnchor(Mtxf *matrices, s32 count, s32 neck, const u8 *upper)
 		*wallhidden = upback < wallmin || (*wallhidden && upback < wallmin + BODYVIEW_WALLSHOW);
 	} else {
 		*wallhidden = false;
+	}
+
+	{
+		// DIAGNOSTIC (temporary): one line a second or so while the body is up, to find
+		// why it can sit too far forward in the Carrington Institute
+		static s32 diagcount;
+
+		if ((diagcount++ % 40) == 0) {
+			struct chrdata *dchr = player->prop->chr;
+
+			sysLogPrintf(LOG_NOTE, "bodyview: stage 0x%02x body %d weapon %d verta %.1f ahead %.1f above %.1f lowest %.1f drop %.1f "
+					"back %.1f legsback %.1f upback %.1f room %.1f hidden %d crouch %d scale %.3f eye %.1f manground %.1f y %.1f",
+					g_Vars.stagenum, dchr ? dchr->bodynum : -1, player->gunctrl.weaponnum, player->vv_verta, ahead, above, lowest, drop,
+					g_BodyViewBack, legsback, upback, room, *wallhidden, bmoveGetCrouchPosByPlayer(g_Vars.currentplayernum), scale,
+					(f32)player->vv_eyeheight, player->vv_manground, player->prop->pos.y);
+		}
 	}
 
 	if (*wallhidden) {
@@ -449,4 +487,5 @@ PD_CONSTRUCTOR static void bodyViewConfigInit(void)
 	configRegisterFloat("Game.BodyAwarenessBack", &g_BodyViewBack, 0.0f, 80.0f);
 	configRegisterFloat("Game.BodyAwarenessDrop", &g_BodyViewDrop, 0.0f, 60.0f);
 	configRegisterFloat("Game.BodyAwarenessPitch", &g_BodyViewPitch, 0.0f, 80.0f);
+	configRegisterFloat("Game.BodyAwarenessSkirt", &g_BodyViewSkirt, 0.0f, 80.0f);
 }

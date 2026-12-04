@@ -19,6 +19,7 @@ void sysInit(void);
 s32 sysArgCheck(const char *arg);
 const char *sysArgGetString(const char *arg);
 s32 sysArgGetInt(const char *arg, s32 defval);
+u64 sysGetNanoseconds(void); // MOD: AI cost log
 
 u64 sysGetMicroseconds(void);
 

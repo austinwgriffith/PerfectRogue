@@ -425,6 +425,11 @@ s32 modConfigLoad(const char *fname)
  */
 s32 modTextureSource(void)
 {
+	const s32 custom = customLevelsTextureSource();
+	if (custom) {
+		return custom;
+	}
+
 	if (modHeadsLoadingSlot() >= 0) {
 		return MODHEADS_SRCMOD_BASE + modHeadsLoadingSlot();
 	}
@@ -453,6 +458,11 @@ s32 modTextureIsOwn(u16 num)
 s32 modTextureLoad(u16 num, void *dst, u32 dstSize)
 {
 	static s32 dirExists = -1;
+	const s32 customsize = customLevelsTextureLoad(num, dst, dstSize);
+
+	if (customsize > 0) {
+		return customsize;
+	}
 
 	if (modTextureIsOwn(num)) {
 		const u32 size = g_LgTexSize[num - LGTEX_FIRST];

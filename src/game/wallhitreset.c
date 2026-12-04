@@ -7,6 +7,7 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "video.h" // MOD: Video.UnlimitedDecals
+extern s32 g_BenchStockBlood; // MOD: bench - modstress.c: --bench-decals 2 leaves the stock blood limits
 #endif
 
 u16 *g_WallhitCountsPerRoom;
@@ -108,7 +109,7 @@ void wallhitReset(void)
 	// and its clip record, about 2 KB), up to 20000 slots for one player and
 	// 8000 for more, and no room or object holds fewer than the whole pool.
 	// Stock's sizes are the floor.
-	if (STAGE_IS_LEVEL(g_Vars.stagenum)) {
+	if (STAGE_IS_LEVEL(g_Vars.stagenum) && !g_BenchStockBlood) {
 		s32 want = type == 2 ? 20000 : 8000;
 		s32 fit = (s32)((mempGetStageFreeTotal() / 4) / (sizeof(struct wallhit) + 2048));
 
@@ -132,7 +133,7 @@ void wallhitReset(void)
 	g_WallhitsNumBloodSettled = 0;
 	g_WallhitsNumNonbloodSettled = 0;
 
-	if (g_Vars.stagenum >= STAGE_TITLE) {
+	if (!STAGE_IS_LEVEL(g_Vars.stagenum)) {
 		g_WallhitsMax = 0;
 	}
 

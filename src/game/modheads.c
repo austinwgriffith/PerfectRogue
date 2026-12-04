@@ -36,10 +36,12 @@ struct modhead {
 static struct modhead g_ModHeads[MODHEADS_MAX];
 static s32 g_ModHeadsCount = -1;
 static s32 g_ModHeadsActive;
+// A nonnegative value maps a bank slot to its shipped texture-file prefix.
+static s32 g_ModHeadsBuiltin[MODHEADS_MAX];
 static s32 g_ModHeadsLoadingSlot = -1;
 static s32 g_ModHeadsTexHit[MODHEADS_MAX];
 static s32 g_ModHeadsTexMiss[MODHEADS_MAX];
-s32 g_ModHeadsOnly = 1;
+s32 g_ModHeadsOnly = 0;
 
 static bool modHeadsBaseIsUsable(s32 base)
 {
@@ -181,13 +183,15 @@ void modHeadsLoad(void)
 
 	g_ModHeadsCount = 0;
 	g_ModHeadsActive = 0;
+	memset(g_ModHeads, 0, sizeof(g_ModHeads));
+	for (s32 i = 0; i < MODHEADS_MAX; i++) g_ModHeadsBuiltin[i] = -1;
 
 #ifndef PLATFORM_N64
 	text = fsFileLoadPadded(MODHEADS_DIR "/heads.txt", &size, 1);
 
 	if (!text) {
-		sysLogPrintf(LOG_NOTE, "modheads: no %s/heads.txt, the head bank is empty", MODHEADS_DIR);
-		return;
+		sysLogPrintf(LOG_NOTE, "modheads: no custom head bank at %s/heads.txt", MODHEADS_DIR);
+		goto builtin_heads;
 	}
 
 	line = text;
@@ -277,6 +281,52 @@ void modHeadsLoad(void)
 	}
 
 	sysMemFree(text);
+
+builtin_heads:
+	{
+		static const struct {
+			const char *name;
+			s16 base, prefix, vertical, depth;
+		} builtin[] = {
+			{ "Rowan", 0x20, 11, 0, 0 },
+			{ "Imani", 0x47, 12, -43, -24 },
+			{ "Mira",  0x24, 13, 0, 0 },
+		};
+		const s32 customslots = g_ModHeadsCount;
+		for (s32 i = 0; i < ARRAYCOUNT(builtin); i++) {
+			bool present = false;
+			char path[256];
+			s32 slot = MODHEADS_MAX - ARRAYCOUNT(builtin) + i;
+			for (s32 j = 0; j < customslots; j++) {
+				if (g_ModHeads[j].base && strcmp(g_ModHeads[j].name, builtin[i].name) == 0) {
+					present = true;
+					break;
+				}
+			}
+			if (present) continue;
+			// Reserve existing custom slots, including deliberately empty ones.
+			if (slot < customslots || g_ModHeads[slot].base) {
+				for (slot = customslots; slot < MODHEADS_MAX && g_ModHeads[slot].base; slot++);
+			}
+			if (slot >= MODHEADS_MAX) {
+				sysLogPrintf(LOG_WARNING, "modheads: no free slot for built-in %s", builtin[i].name);
+				continue;
+			}
+			// Do not add an invisible entry when the optional game data is missing.
+			snprintf(path, sizeof(path), MODHEADS_BUILTIN_DIR "/%02d_%04x.bin", builtin[i].prefix,
+					builtin[i].prefix == 12 ? 0x0d3f : builtin[i].prefix == 13 ? 0x05ec : 0x05a9);
+			if (fsFileSize(path) <= 0) continue;
+			memset(&g_ModHeads[slot], 0, sizeof(g_ModHeads[slot]));
+			g_ModHeads[slot].base = builtin[i].base;
+			g_ModHeads[slot].neckOffset = builtin[i].vertical;
+			g_ModHeads[slot].neckDepth = builtin[i].depth;
+			snprintf(g_ModHeads[slot].name, sizeof(g_ModHeads[slot].name), "%s", builtin[i].name);
+			snprintf(g_ModHeads[slot].label, sizeof(g_ModHeads[slot].label), "%s: Full Dress", builtin[i].name);
+			g_ModHeadsBuiltin[slot] = builtin[i].prefix;
+			if (g_ModHeadsCount <= slot) g_ModHeadsCount = slot + 1;
+			g_ModHeadsActive++;
+		}
+	}
 	sysLogPrintf(LOG_NOTE, "modheads: %d head(s) in the bank", g_ModHeadsActive);
 #endif
 }
@@ -546,7 +596,11 @@ s32 modHeadsTextureLoad(u16 num, void *dst, u32 dstSize)
 		return -1;
 	}
 
-	snprintf(path, sizeof(path), MODHEADS_DIR "/textures/%02d_%04x.bin", g_ModHeadsLoadingSlot, num);
+	if (g_ModHeadsBuiltin[g_ModHeadsLoadingSlot] >= 0) {
+		snprintf(path, sizeof(path), MODHEADS_BUILTIN_DIR "/%02d_%04x.bin", g_ModHeadsBuiltin[g_ModHeadsLoadingSlot], num);
+	} else {
+		snprintf(path, sizeof(path), MODHEADS_DIR "/textures/%02d_%04x.bin", g_ModHeadsLoadingSlot, num);
+	}
 	ret = fsFileLoadTo(path, dst, dstSize);
 
 	if (ret > 0) {

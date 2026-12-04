@@ -134,7 +134,8 @@ int main(int argc, const char **argv)
 #ifdef PD_PHYSICS
 	guardVoiceInit();
 #endif
-	if (g_LevelGenLayoutSetting >= LG_LAYOUT_ALL || LG_LAYOUT_DESIGNED(g_LevelGenLayoutSetting)) {
+	if (g_LevelGenLayoutSetting >= LG_LAYOUT_ALL || LG_LAYOUT_DESIGNED(g_LevelGenLayoutSetting)
+			|| (g_LevelGenLayoutSetting >= 0 && LG_LAYOUT_REMOVED(g_LevelGenLayoutSetting))) {   // (a layout taken out of play: back to Random)
 		g_LevelGenLayoutSetting = -1;
 	}
 	videoInit();
@@ -144,6 +145,7 @@ int main(int argc, const char **argv)
 	romdataInit();
 	patchInit(); // MOD: light patches - by joshuarwood (perfect_dark PR #722)
 	gelevelsInit(); // MOD: GoldenEye levels (mods/goldeneye, tools/geconvert)
+	customLevelsInit();
 	levelgenStageInit(); // MOD: level generator stage 0x15 (levelgenstage.c)
 
 	bool auditspawnfacing = sysArgCheck("--audit-spawn-facing");
@@ -193,7 +195,7 @@ int main(int argc, const char **argv)
 		// shorthand for --boot-stage 0x26
 		g_StageNum = STAGE_CITRAINING;
 	} else if (g_StageNum < 0x01 || (g_StageNum > 0x5d
-			&& (!auditspawnfacing || !STAGE_IS_LEVEL(g_StageNum) || stageGetIndex(g_StageNum) < 0))) {
+			&& (!customLevelsName(g_StageNum) && (!auditspawnfacing || !STAGE_IS_LEVEL(g_StageNum) || stageGetIndex(g_StageNum) < 0)))) {
 		// stage num out of range
 		g_StageNum = STAGE_TITLE;
 	}
@@ -238,6 +240,20 @@ int main(int argc, const char **argv)
 		g_StressSeconds = sysArgGetInt("--stress-seconds", 60);
 		g_StressStage = sysArgGetInt("--stress-stage", 0x32);
 	}
+	// --selftest-bench [TOTAL] [--bench-seconds S] [--bench-stage 0x32] [--bench-decals 0|1]: the decal/corpse benchmark (modstress.c)
+	{
+		extern s32 g_BenchTotal;
+		extern s32 g_BenchSeconds;
+		extern s32 g_BenchStage;
+		extern s32 g_BenchDecals;
+		g_BenchTotal = sysArgCheck("--selftest-bench") ? sysArgGetInt("--selftest-bench", 80) : 0;
+		if (g_BenchTotal <= 0 && sysArgCheck("--selftest-bench")) {
+			g_BenchTotal = 80;
+		}
+		g_BenchSeconds = sysArgGetInt("--bench-seconds", 90);
+		g_BenchStage = sysArgGetInt("--bench-stage", 0x32);
+		g_BenchDecals = sysArgGetInt("--bench-decals", -1);
+	}
 	// --selftest-bounds: the bounds-fix regression test (modbounds.c); --boot-stage picks the level
 	{
 		extern bool g_BoundsTest;
@@ -269,7 +285,9 @@ int main(int argc, const char **argv)
 		exit(modLevelGenMapSelfTest(sysArgGetInt("--levelgen-seeds", 30), mainLevelGenPrint) ? 1 : 0);
 	}
 	g_LevelGenTour = sysArgGetString("--levelgen-tour") != NULL; // levelgenloadtest.c: a picture of every room
-	g_LevelGenLoadTest = sysArgCheck("--selftest-levelgen-load") || g_LevelGenTour; // levelgenloadtest.c
+	g_StageShotsFile = sysArgGetString("--stage-shots"); // levelgenloadtest.c: pictures of any stage
+	if (sysArgGetString("--levelgen-lifttest")) { g_LiftTest = true; g_LiftTestSeed = (u32)strtoul(sysArgGetString("--levelgen-lifttest"), NULL, 10); } // levelgenloadtest.c: the lift played
+	g_LevelGenLoadTest = sysArgCheck("--selftest-levelgen-load") || g_LevelGenTour || g_StageShotsFile || g_LiftTest; // levelgenloadtest.c
 	// --selftest-levelgen-files: the generator's file writers (modlevelgenfile.c), no stage needed
 	if (sysArgCheck("--selftest-levelgen-files")) {
 		const s32 failed = modLevelGenFileSelfTest(mainLevelGenPrint) + levelgenLoadersSelfTest(mainLevelGenPrint)
@@ -311,6 +329,10 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	// Perfect Random, the Randomizer and the Gauntlet (src/game/modrandom.c,
 	// modrun.c, modcareer.c, modalarm.c): the same keys as on the Dabs fork,
 	// so a pd.ini carried over keeps its settings
+	{
+		extern s32 g_AiPerfOn;
+		configRegisterInt("Mod.AiPerf", &g_AiPerfOn, 0, 1); // MOD: AI cost log (perf6/perf7 lines)
+	}
 	configRegisterInt("Mod.GuardsAlerted", &g_ModOptions.guardsalerted, MODALARM_OFF, MODALARM_ON);
 	configRegisterInt("Mod.AlertedGuards", &g_ModOptions.alertedguards, MODALARM_GUARDS_MIN, MODALARM_GUARDS_MAX);
 	configRegisterInt("Mod.GuardSpawnSpeed", &g_ModOptions.guardspawnspeed, MODALARM_SPEED_MIN, MODALARM_SPEED_MAX);
@@ -351,7 +373,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.LevelGenSize", &g_LevelGenSizeSetting, 0, 2);
 	configRegisterInt("Mod.LevelGenLayout", &g_LevelGenLayoutSetting, -1, S32_MAX);
 	configRegisterInt("Mod.GauntletLength", &g_ModCareerLength, MODCAREER_UNLIMITED, MODCAREER_MAXMISSIONS);
-	configRegisterInt("Mod.GauntletBest", &g_ModCareerBest, 0, S32_MAX);
+	configRegisterInt("Mod.GauntletBestPA", &g_ModCareerBest, 0, S32_MAX);
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);

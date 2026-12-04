@@ -15,6 +15,9 @@ s32 modAlarmGetReserve(void);
 s32 modAlarmGetAliveCount(void); // MOD: the stress test (modstress.c)
 void modAlarmTick(void);
 void modAlarmStartCivilianPunishment(void);
+void modAlarmQueuePunishment(s32 count);
+void modAlarmQueueAssassins(s32 count);
+void modAlarmEndAssassins(void);
 bool modAlarmIsGuard(struct chrdata *chr);
 bool modAlarmIsPadGraph(void);
 bool modAlarmGuardOpensAnyDoor(struct chrdata *chr);

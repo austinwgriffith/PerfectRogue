@@ -82,6 +82,7 @@ s32 g_ChrSpawnTrace = -1; // --chr-trace (modalarm.c)
 #ifndef PLATFORM_N64
 #include "system.h" // MOD: psychosis no knockout - sysLogPrintf
 #include "bodyview.h" // MOD: body awareness
+#include "game/modaiperf.h" // MOD: AI cost log
 #endif
 
 #ifndef PLATFORM_N64
@@ -4656,7 +4657,69 @@ void playerUpdateDamageStats(struct prop *attacker, struct prop *victim, f32 dam
  * explosion - true if damage is coming from an explosion
  * explosionpos - position of said explosion
  */
-void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gset *gset,
+// MOD: true while chrDamage is applying damage from an explosion (see the Gauntlet's "Explosion kills")
+bool g_ChrDamageExplosion = false;
+// MOD: the weapon of the hit being applied, for the Gauntlet's weapon kill counts
+s32 g_ChrDamageWeapon = 0;
+
+#ifndef PLATFORM_N64
+static bool chrWeaponIsPistol(s32 weaponnum)
+{
+	switch (weaponHost(weaponnum)) {
+	case WEAPON_FALCON2:
+	case WEAPON_FALCON2_SILENCER:
+	case WEAPON_FALCON2_SCOPE:
+	case WEAPON_MAGSEC4:
+	case WEAPON_PHOENIX:
+	case WEAPON_DY357MAGNUM:
+	case WEAPON_DY357LX:
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * MOD: a headshot that a shield took plays the headshot reaction where the
+ * whole model animates (the hit animation a headshot gives an unshielded
+ * guard), without the head-only flick of chrFlinchHead().
+ */
+static void chrShieldHeadReact(struct chrdata *chr, struct coord *vector, f32 angle, s32 hitpart, struct gset *gset, s32 aplayernum)
+{
+	f32 endframe = -1;
+
+	if (chr->aibot || chr->damage >= chr->maxdamage
+			|| chr->actiontype == ACT_DIE || chr->actiontype == ACT_DEAD
+			|| chr->actiontype == ACT_DRUGGEDKO || chr->actiontype == ACT_DRUGGEDDROP
+			|| chr->actiontype == ACT_DRUGGEDCOMINGUP || chr->actiontype == ACT_PREARGH
+			|| chr->actiontype == ACT_ARGH) {
+		return;
+	}
+
+	if (chrIsAnimPreventingArgh(chr, &endframe)) {
+		if (endframe >= 0) {
+			modelSetAnimEndFrame(chr->model, endframe);
+		}
+
+		chr->actiontype = ACT_PREARGH;
+		chr->act_preargh.dir.x = vector->x;
+		chr->act_preargh.dir.y = vector->y;
+		chr->act_preargh.dir.z = vector->z;
+		chr->act_preargh.relshotdir = angle;
+		chr->act_preargh.hitpart = hitpart;
+		chr->act_preargh.aplayernum = aplayernum;
+		chr->act_preargh.gset.weaponnum = gset->weaponnum;
+		chr->act_preargh.gset.unk0639 = gset->unk0639;
+		chr->act_preargh.gset.unk063a = gset->unk063a;
+		chr->act_preargh.gset.weaponfunc = gset->weaponfunc;
+		chr->sleep = 0;
+	} else {
+		chrReactToDamage(chr, vector, angle, hitpart, gset, aplayernum);
+	}
+}
+#endif
+
+static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector, struct gset *gset,
 		struct prop *aprop, s32 hitpart, bool damageshield, struct prop *prop2,
 		struct modelnode *node, struct model *model, s32 side, s16 *arg11,
 		bool explosion, struct coord *explosionpos)
@@ -4789,6 +4852,8 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				&& race != RACE_DRCAROLL && race != RACE_ROBOT
 				&& hitpart != HITPART_GUN && hitpart != HITPART_HAT
 				&& !(chr->hidden & CHRHFLAG_PSYCHOSISED)) {
+			modCareerNotePsychosis(chr, aprop); // gauntlet run stats
+			modCareerRecordWeaponHit(chr, gset, aprop, hitpart);
 			chr->hidden |= CHRHFLAG_PSYCHOSISED;
 			// Gauntlet tactics can leave a guard on the idle list, which
 			// never checks the psychosis flag on its own.
@@ -4832,6 +4897,21 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	if (ismelee) {
 		isshoot = false;
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: a bullet from one NPC to another is a headshot one time in twenty
+	// (three in ten from a pistol), with the headshot damage and reactions.
+	// Never at or from the player.
+	if (isshoot && !explosion && modRandomIsOn() && func && (func->type & 0xff) == INVENTORYFUNCTYPE_SHOOT
+			&& aprop && aprop != vprop && aprop->type == PROPTYPE_CHR && aprop->chr && !aprop->chr->aibot
+			&& vprop && vprop->type == PROPTYPE_CHR && !chr->aibot
+			&& (race == RACE_HUMAN || race == RACE_SKEDAR)
+			&& hitpart != HITPART_HEAD && hitpart != HITPART_GUN && hitpart != HITPART_HAT
+			&& (rngRandom() % 100) < (chrWeaponIsPistol(gset->weaponnum) ? 30 : 5)) {
+		hitpart = HITPART_HEAD;
+		choketype = CHOKETYPE_GURGLE;
+	}
+#endif
 
 	// Set a flag on the victim that makes them switch to their "shot" AI list
 	chr->chrflags |= CHRCFLAG_TRIGGERSHOTLIST;
@@ -5026,6 +5106,14 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 		damage *= 10;
 	}
 
+	// MOD: every knife (combat or psycho, stabbed or thrown, whoever holds it)
+	// goes straight past a shield instead of being soaked by it.
+#ifndef PLATFORM_N64
+	if (gset && WEAPON_IS_KNIFE(gset->weaponnum)) {
+		damageshield = false;
+	}
+#endif
+
 	// Knife Expert (a Gauntlet's permanent boon): the player's knives kill in one
 	// hit, shield or not - the shield is skipped, and the hit is far more than
 	// any health. (Only the player's, and only on others.)
@@ -5151,6 +5239,10 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				mpstatsIncrementPlayerShotCount2(gset, SHOTREGION_LIMB);
 				break;
 			}
+
+			if (vprop->type == PROPTYPE_CHR) {
+				modCareerRecordWeaponHit(chr, gset, aprop, hitpart); // gauntlet run stats
+			}
 		}
 
 		setCurrentPlayerNum(prevplayernum);
@@ -5241,6 +5333,15 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				chrFlinchHead(chr, angle);
 			} else {
 				damage *= 4;
+
+#ifndef PLATFORM_N64
+				// MOD: a headshot on a shielded chr plays the whole-model headshot
+				// reaction (the shield took the damage, so the multipliers below
+				// don't apply)
+				if (isshoot && usedshield) {
+					chrShieldHeadReact(chr, vector, angle, hitpart, gset, aplayernum);
+				}
+#endif
 
 				if (isshoot && !usedshield) {
 					chrFlinchHead(chr, angle);
@@ -5487,6 +5588,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 			// Handle chr dizziness and psychosis
 			if (makedizzy && race != RACE_DRCAROLL && race != RACE_ROBOT) {
 				if (gsetHasFunctionFlags(gset, FUNCFLAG_PSYCHOSIS)) {
+					modCareerNotePsychosis(chr, aprop); // gauntlet run stats
 					chr->hidden |= CHRHFLAG_PSYCHOSISED;
 				} else {
 					chr->blurdrugamount += gsetGetBlurAmount(gset);
@@ -5730,6 +5832,19 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 			}
 		}
 	}
+}
+
+void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gset *gset,
+		struct prop *aprop, s32 hitpart, bool damageshield, struct prop *prop2,
+		struct modelnode *node, struct model *model, s32 side, s16 *arg11,
+		bool explosion, struct coord *explosionpos)
+{
+	g_ChrDamageExplosion = explosion;
+	g_ChrDamageWeapon = gset ? gset->weaponnum : 0;
+	chrDamageInner(chr, damage, vector, gset, aprop, hitpart, damageshield, prop2, node, model, side, arg11,
+			explosion, explosionpos);
+	g_ChrDamageExplosion = false;
+	g_ChrDamageWeapon = 0;
 }
 
 void chrDie(struct chrdata *chr, s32 aplayernum)
@@ -6777,7 +6892,7 @@ void chrGoPosChooseAnimation(struct chrdata *chr)
 	}
 }
 
-bool chrGoToRoomPos(struct chrdata *chr, struct coord *pos, RoomNum *room, u32 goposflags)
+static bool chrGoToRoomPosAip(struct chrdata *chr, struct coord *pos, RoomNum *room, u32 goposflags)
 {
 	struct prop *prop = chr->prop;
 	struct waypoint *nextwaypoint;
@@ -6878,6 +6993,15 @@ bool chrGoToRoomPos(struct chrdata *chr, struct coord *pos, RoomNum *room, u32 g
 	}
 
 	return false;
+}
+
+bool chrGoToRoomPos(struct chrdata *chr, struct coord *pos, RoomNum *room, u32 goposflags)
+{
+	bool result;
+	AIP_ENTER(AIP_GOTO);
+	result = chrGoToRoomPosAip(chr, pos, room, goposflags);
+	AIP_LEAVE(AIP_GOTO);
+	return result;
 }
 
 struct path *pathFindById(u32 path_id)
@@ -7986,7 +8110,7 @@ bool chrGoToProp(struct chrdata *chr, struct prop *prop, u32 goposflags)
 	return false;
 }
 
-bool chrGoToPos(struct chrdata *chr, struct coord *pos, u32 goposflags)
+static bool chrGoToPosAip(struct chrdata *chr, struct coord *pos, u32 goposflags)
 {
 	RoomNum inrooms[21];
 	RoomNum aboverooms[21];
@@ -8017,6 +8141,15 @@ bool chrGoToPos(struct chrdata *chr, struct coord *pos, u32 goposflags)
 	}
 
 	return false;
+}
+
+bool chrGoToPos(struct chrdata *chr, struct coord *pos, u32 goposflags)
+{
+	bool result;
+	AIP_ENTER(AIP_GOTO);
+	result = chrGoToPosAip(chr, pos, goposflags);
+	AIP_LEAVE(AIP_GOTO);
+	return result;
 }
 
 s32 func0f03aca0(struct chrdata *chr, f32 arg1, u8 arg2)
@@ -13302,6 +13435,36 @@ const char var7f1a8c78[] = "CHARS -> numseenbond       \t= %d/%d";
 const char var7f1a8c9c[] = "CHARS -> DEAD = %d/%d";
 const char var7f1a8cb4[] = "chrdisttopad : %x -> %d : Dist=%f";
 
+#ifndef PLATFORM_N64
+/** A lift door nobody can use for now: locked in the Spawn Customizer, or by a key lock. */
+static bool chrLiftDoorIsLocked(struct doorobj *door)
+{
+	return door && (door->base.hidden & OBJHFLAG_LIFTDOOR)
+		&& (modSpawnDoorLocked(door) || door->keyflags != 0);
+}
+
+/** Whether the lift stop at this pad has a locked door. */
+static bool chrLiftStopIsLocked(s32 padnum)
+{
+	struct prop *liftprop = liftFindByPad(padnum);
+	s32 i;
+
+	if (!liftprop || !liftprop->obj || liftprop->obj->type != OBJTYPE_LIFT) {
+		return false;
+	}
+
+	for (i = 0; i < 4; i++) {
+		struct liftobj *lift = (struct liftobj *) liftprop->obj;
+
+		if (lift->pads[i] == padnum && lift->doors[i]) {
+			return chrLiftDoorIsLocked(lift->doors[i]);
+		}
+	}
+
+	return false;
+}
+#endif
+
 /**
  * Check for doors in front of the chr and open them if possible.
  *
@@ -13327,6 +13490,11 @@ struct prop *chrOpenDoor(struct chrdata *chr, struct coord *rangepos)
 #ifndef PLATFORM_N64
 	// MOD: a door locked in the Spawn Customizer is not one a guard opens
 	if (doorprop && modSpawnDoorLocked(doorprop->door)) {
+		return NULL;
+	}
+
+	// MOD: a civilian does not call a lift whose door is locked
+	if (doorprop && chrLiftDoorIsLocked(doorprop->door) && modRandomIsCivilianChr(chr)) {
 		return NULL;
 	}
 #endif
@@ -13393,6 +13561,10 @@ void modRandomOpenDoorFor(struct chrdata *chr, struct prop *doorprop)
 
 	if (modSpawnDoorLocked(door)) {
 		return; // locked in the Spawn Customizer
+	}
+
+	if (chrLiftDoorIsLocked(door) && modRandomIsCivilianChr(chr)) {
+		return; // a civilian does not call a locked lift
 	}
 
 	chrGoPosClearRestartTtl(chr);
@@ -14077,6 +14249,25 @@ void chrTickGoPos(struct chrdata *chr)
 
 				if (prevpad.flags & PADFLAG_AICROUCH) {
 					chr->act_gopos.flags |= GOPOSFLAG_CROUCH;
+				}
+			}
+#endif
+
+#ifndef PLATFORM_N64
+			// MOD: a civilian about to board a lift whose door is locked ignores
+			// it: it stops instead of calling the car and waiting for it
+			if ((pad.flags & PADFLAG_AIWAITLIFT) && modRandomIsCivilianChr(chr)) {
+				const s32 nextnum = chrGoPosGetNextPadNum(chr);
+
+				if (nextnum >= 0) {
+					struct pad nextlpad;
+
+					padUnpack(nextnum, PADFIELD_FLAGS, &nextlpad);
+
+					if ((nextlpad.flags & PADFLAG_AIONLIFT) && chrLiftStopIsLocked(waypoint->padnum)) {
+						chrStop(chr);
+						return;
+					}
 				}
 			}
 #endif

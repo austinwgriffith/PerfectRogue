@@ -54,7 +54,17 @@ enum { LG_LAYOUT_HUB, LG_LAYOUT_LAB, LG_LAYOUT_STREET, LG_LAYOUT_RAVINE, LG_LAYO
 	LG_LAYOUT_COUNT,
 	LG_LAYOUT_PIER = LG_LAYOUT_COUNT, LG_LAYOUT_TRAIL, LG_LAYOUT_STATION,
 	LG_LAYOUT_BUNKER2,                      /* (2026-11-26: a from-scratch GoldenEye Bunker 2; designed, never picked by a seed) */
+	LG_LAYOUT_COMPLEX,                      /* (2026-12-01: junctions, shaped halls, L rooms; random, but picked from the menus, not by a seed) */
 	LG_LAYOUT_ALL };
+/* layouts taken out of play: never dealt, not in the menus or the gauntlet
+ * pool; their slots stay so the numbers (saved gauntlet picks) don't move.
+ * The market town and the pipeworks 2026-11-19; the building site, the
+ * backwoods and the villa 2026-12-01 (the user: "remove villa, i think it is
+ * currently quite unfun") */
+#define LG_LAYOUT_REMOVED(l) ((l) == LG_LAYOUT_PLAZA || (l) == LG_LAYOUT_PIPEWORKS || (l) == LG_LAYOUT_SITE \
+	|| (l) == LG_LAYOUT_BACKWOODS || (l) == LG_LAYOUT_VILLA)
+/* the layouts built by the random generators (a seed's, and the Complex) */
+#define LG_LAYOUT_RANDOM(l) ((l) < LG_LAYOUT_COUNT || (l) == LG_LAYOUT_COMPLEX)
 #define LG_LAYOUT_DESIGNED(l) ((l) == LG_LAYOUT_PIER || (l) == LG_LAYOUT_TRAIL)
 /* built from the villa's pieces, flat-topped, the woods or the containers round them */
 #define LG_LAYOUT_FLATBUILT(l) ((l) == LG_LAYOUT_DOCKS || (l) == LG_LAYOUT_BACKWOODS || (l) == LG_LAYOUT_PLAZA || LG_LAYOUT_DESIGNED(l))
@@ -64,7 +74,7 @@ enum { LG_LAYOUT_HUB, LG_LAYOUT_LAB, LG_LAYOUT_STREET, LG_LAYOUT_RAVINE, LG_LAYO
 #define LG_LAYOUT_SKYLIKE(l) ((l) == LG_LAYOUT_ROOFTOP || LG_LAYOUT_HIGHRISE(l))
 #define LG_LAYOUT_WOODSLIKE(l) ((l) == LG_LAYOUT_BACKWOODS || (l) == LG_LAYOUT_TRAIL)
 enum { LG_AESTH_PLACEHOLDER, LG_AESTH_CHICAGO, LG_AESTH_CANYON, LG_AESTH_CITY, LG_AESTH_ROOFTOP, LG_AESTH_FACILITY, LG_AESTH_LABS, LG_AESTH_VILLA, LG_AESTH_COUNT,
-	LG_AESTH_HARBOUR = LG_AESTH_COUNT, LG_AESTH_WOODLAND, LG_AESTH_PENTHOUSE, LG_AESTH_SITE, LG_AESTH_STATION, LG_AESTH_MARKET, LG_AESTH_MALL, LG_AESTH_PIPEWORKS, LG_AESTH_BUNKER2, LG_AESTH_ALL };
+	LG_AESTH_HARBOUR = LG_AESTH_COUNT, LG_AESTH_WOODLAND, LG_AESTH_PENTHOUSE, LG_AESTH_SITE, LG_AESTH_STATION, LG_AESTH_MARKET, LG_AESTH_MALL, LG_AESTH_PIPEWORKS, LG_AESTH_BUNKER2, LG_AESTH_GRID2, LG_AESTH_PIPES2, LG_AESTH_MERIDIAN, LG_AESTH_CULT, LG_AESTH_ALL };
 
 enum { LG_STN_DEPOT, LG_STN_OFFICE, LG_STN_PLATFORM, LG_STN_SERVICE, LG_STN_ACCESS,
 	LG_STN_CONCOURSE, LG_STN_CAR, LG_STN_VESTIBULE };
@@ -109,6 +119,7 @@ typedef struct {
 	                       * that (cells3, over layer 1 cells; 2026-11-16, the rooftops' towers) */
 	uint8_t open;         /* outdoors: no ceiling, the sky over it (walls stand to ceil) */
 	uint8_t special;      /* LG_SPECIAL_*: 0 for an ordinary area */
+	int16_t glassDeckY;   /* optional walkable glass deck above the room's floor */
 } LgArea;
 
 /* A window (2026-11-14): a corridor-kind area through a wall's thickness whose
@@ -256,6 +267,9 @@ typedef struct {
 
 #define LG_DOOR_LIFT 2
 #define LG_LIFT_CAR_HEIGHT 250
+/* a lift's stop pad (the car's origin) over the storey's floor: the car's deck
+ * is then 11 over the floor (measured with --levelgen-lifttest, 2026-12-02) */
+#define LG_LIFT_PAD_Y (LG_LIFT_CAR_HEIGHT / 2)
 
 /* A lift (2026-11-17): a platform riding up and down a shaft (a bay area open
  * from its floor to the top storey's ceiling), stopping at each storey's floor

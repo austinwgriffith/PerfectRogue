@@ -12,6 +12,7 @@
 #include "data.h"
 #include "types.h"
 #include "game/modcustommodel.h"
+#include "game/modrandom.h"
 
 void bodiesReset(s32 stagenum)
 {
@@ -67,6 +68,25 @@ void bodiesReset(s32 stagenum)
 	} else {
 		headsavailablelist = g_MaleGuardHeads;
 		headsavailablelen = g_NumMaleGuardHeads;
+
+#ifndef PLATFORM_N64
+		// MOD: in the Gauntlet the guards' faces also include Griffey, Winner
+		// and the President
+		if (modRandomIsOn() && g_NumMaleGuardHeads < 90) {
+			static s32 extended[96];
+			s32 n;
+
+			for (n = 0; n < g_NumMaleGuardHeads; n++) {
+				extended[n] = g_MaleGuardHeads[n];
+			}
+
+			extended[n++] = HEAD_GRIFFEY;
+			extended[n++] = HEAD_WINNER;
+			extended[n++] = HEAD_PRESIDENT;
+			headsavailablelist = extended;
+			headsavailablelen = n;
+		}
+#endif
 	}
 
 	for (i = 0; i < g_NumActiveHeadsPerGender; i++) {

@@ -50,11 +50,12 @@ static const struct randomguardlook g_RandomGuardLooks[] = {
 // The looks above, then one "<name>: Full Dress" per head in Perfect Random's
 // head bank (modheads.c), which is read from perfect-random-heads/heads.txt
 #define NUM_FIXED_LOOKS ARRAYCOUNT(g_RandomGuardLooks)
+#define RANDOM_LOOK_G5_GUARD (NUM_FIXED_LOOKS + MODHEADS_MAX + MPBODY_G5_GUARD)
 static const s32 g_RandomGuardPresets[6][4] = {
 	{0,1,2,1}, {10,11,12,10}, {13,14,15,13},
-	{16,17,18,19}, {21,22,20,23}, {24,25,26,27},
+	{16,RANDOM_LOOK_G5_GUARD,4,19}, {21,22,20,23}, {24,25,26,27},
 };
-s32 g_RandomGuardModels[4] = {16,17,18,19}; // dataDyne
+s32 g_RandomGuardModels[4] = {16,RANDOM_LOOK_G5_GUARD,4,19}; // dataDyne
 // Guard pools use stable model IDs. Other roles reserve position 0 for their
 // default look. An empty string uses the legacy single choice for that role.
 char g_RandomModelPools[MOD_MODEL_ROLE_COUNT][MOD_RANDOM_MODEL_POOL_SIZE];

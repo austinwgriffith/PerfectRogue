@@ -4270,6 +4270,8 @@ extern u8 EXT_SEG _texturesdataSegmentRomStart;
 static const s32 g_CmDumpHeads[] = {
 	HEAD_ANKA, HEAD_EILEEN_T, HEAD_EILEEN_H, HEAD_ALEX, HEAD_JULIANNE,
 	HEAD_LAURA, HEAD_SECRETARY, HEAD_DARK_COMBAT, HEAD_DARK_FROCK,
+	// MOD: heads to look at for the Gauntlet's roster (Griffey, Winner, the President, Jonathan)
+	HEAD_GRIFFEY, HEAD_WINNER, HEAD_PRESIDENT, HEAD_JONATHAN,
 };
 
 static struct tex *cmFindTexByData(void *data)

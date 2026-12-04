@@ -2028,7 +2028,7 @@ void clipcheckStageLoad(void)
 	// gfxmemory.c sets aside extra display list memory for the debug view
 	// when it's on at stage load; turned on mid-level, it draws less
 	g_ClipDbgBudget = g_ClipDebug ? 6000 : 300;
-	g_ClipReady = pdphysIsReady() && g_Vars.stagenum < STAGE_TITLE;
+	g_ClipReady = pdphysIsReady() && STAGE_IS_LEVEL(g_Vars.stagenum);
 }
 
 void clipcheckTick(void)
@@ -2036,7 +2036,7 @@ void clipcheckTick(void)
 	s32 done = 0;
 	s32 r;
 
-	if (!g_ClipReady || g_Vars.stagenum >= STAGE_TITLE) {
+	if (!g_ClipReady || !STAGE_IS_LEVEL(g_Vars.stagenum)) {
 		return;
 	}
 

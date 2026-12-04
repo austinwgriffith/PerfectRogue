@@ -164,6 +164,27 @@ s32 sysArgGetInt(const char *arg, s32 defval)
 	return defval;
 }
 
+// MOD: AI cost log - a monotonic nanosecond clock for timing short calls (modaiperf.h)
+u64 sysGetNanoseconds(void)
+{
+#ifdef _WIN32
+	static LARGE_INTEGER freq;
+	LARGE_INTEGER now;
+
+	if (freq.QuadPart == 0) {
+		QueryPerformanceFrequency(&freq);
+	}
+
+	QueryPerformanceCounter(&now);
+
+	return (u64)((double)now.QuadPart * 1000000000.0 / (double)freq.QuadPart);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+#endif
+}
+
 u64 sysGetMicroseconds(void)
 {
 	struct timeval tv;

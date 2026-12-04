@@ -608,7 +608,7 @@ s32 gelevelsFileIsGe(s32 filenum)
 
 const char *gelevelsAllocation(s32 stagenum)
 {
-	return gelevelsIsStage(stagenum) ? GELEVELS_ALLOC : NULL;
+	return gelevelsIsStage(stagenum) || customLevelsName(stagenum) ? GELEVELS_ALLOC : NULL;
 }
 
 bool gelevelsGetEnv(s32 stagenum, struct fogenvironment **fog, struct nofogenvironment **nofog)
@@ -680,4 +680,252 @@ bool gelevelsGetMusic(s32 stagenum, s32 tracks[3])
 	}
 
 	return false;
+}
+
+/*
+ * All-in-One stores different maps under the same ROM filenames in separate
+ * packs. Register each map's four files under unique IDs, and use its pack's
+ * textures only while loading its background. The IDs below stay fixed even
+ * when an optional pack is missing, because Gauntlet saves them in pd.ini.
+ */
+enum customlevelpack {
+	CUSTOM_AIO, CUSTOM_DARK_NOON, CUSTOM_GEX, CUSTOM_GOLDFINGER, CUSTOM_KAKARIKO, CUSTOM_RAVINE2,
+};
+
+static const char *const g_CustomLevelPacks[] = {
+	"mod_allinone", "mod_dark_noon", "mod_gex", "mod_goldfinger_64", "mod_kakariko", "mod_ravine2",
+};
+
+struct customlevel {
+	enum customlevelpack pack;
+	const char *key;
+	const char *name;
+	bool stockGeometryFallback; // AIO falls back to the same named file in the base ROM
+	const char *background; // AIO can share background and collision with another arena
+};
+
+static const struct customlevel g_CustomLevels[] = {
+	{ CUSTOM_KAKARIKO, "mp20", "Kakariko Village" },
+	{ CUSTOM_AIO, "stat", "Offices" },
+	{ CUSTOM_AIO, "dest", "Training Day" },
+	{ CUSTOM_AIO, "eld", "Carrington Villa (MOD)" },
+	{ CUSTOM_AIO, "arch", "Suburb" },
+	{ CUSTOM_AIO, "lam", "All-in-One: lam" },
+	{ CUSTOM_AIO, "mp2", "Stack" },
+	{ CUSTOM_AIO, "mp6", "Caves" },
+	{ CUSTOM_AIO, "pam", "Deep Sea (MOD)" },
+	{ CUSTOM_AIO, "rit", "Air Force One (MOD)" },
+	{ CUSTOM_AIO, "sho", "Skedar Ruins (MOD)" },
+	{ CUSTOM_DARK_NOON, "crad", "Dark Noon: crad" },
+	{ CUSTOM_DARK_NOON, "mp3", "Dark Noon: mp3" },
+	{ CUSTOM_DARK_NOON, "mp7", "Dark Noon: mp7" },
+	{ CUSTOM_DARK_NOON, "oat", "Dark Noon: oat" },
+	{ CUSTOM_GEX, "arec", "Archives" },
+	{ CUSTOM_GEX, "ark", "Facility" },
+	{ CUSTOM_GEX, "cat", "GoldenEye X: cat" },
+	{ CUSTOM_GEX, "crad", "Cradle" },
+	{ CUSTOM_GEX, "jun", "GoldenEye X: jun" },
+	{ CUSTOM_GEX, "lam", "GoldenEye X: lam" },
+	{ CUSTOM_GEX, "lee", "GoldenEye X: lee" },
+	{ CUSTOM_GEX, "len", "GoldenEye X: len" },
+	{ CUSTOM_GEX, "mp10", "GoldenEye X: mp10" },
+	{ CUSTOM_GEX, "mp11", "GoldenEye X: mp11" },
+	{ CUSTOM_GEX, "mp12", "GoldenEye X: mp12" },
+	{ CUSTOM_GEX, "mp13", "GoldenEye X: mp13" },
+	{ CUSTOM_GEX, "mp14", "GoldenEye X: mp14" },
+	{ CUSTOM_GEX, "mp16", "GoldenEye X: mp16" },
+	{ CUSTOM_GEX, "mp18", "GoldenEye X: mp18" },
+	{ CUSTOM_GEX, "mp19", "GoldenEye X: mp19" },
+	{ CUSTOM_GEX, "mp2", "GoldenEye X: mp2" },
+	{ CUSTOM_GEX, "mp20", "GoldenEye X: mp20" },
+	{ CUSTOM_GEX, "mp3", "GoldenEye X: mp3" },
+	{ CUSTOM_GEX, "mp4", "GoldenEye X: mp4" },
+	{ CUSTOM_GEX, "mp5", "GoldenEye X: mp5" },
+	{ CUSTOM_GEX, "mp6", "Bunker", false, "tra" },
+	{ CUSTOM_GEX, "mp7", "GoldenEye X: mp7" },
+	{ CUSTOM_GEX, "mp8", "GoldenEye X: mp8" },
+	{ CUSTOM_GEX, "mp9", "GoldenEye X: mp9" },
+	{ CUSTOM_GEX, "oat", "GoldenEye X: oat" },
+	{ CUSTOM_GEX, "old", "GoldenEye X: old" },
+	{ CUSTOM_GEX, "ref", "GoldenEye X: ref" },
+	{ CUSTOM_GEX, "sev", "GoldenEye X: sev" },
+	{ CUSTOM_GEX, "silo", "Archives 1F" },
+	{ CUSTOM_GEX, "stat", "GoldenEye X: stat" },
+	{ CUSTOM_GOLDFINGER, "arec", "Goldfinger 64: arec" },
+	{ CUSTOM_GOLDFINGER, "crad", "Goldfinger 64: crad" },
+	{ CUSTOM_GOLDFINGER, "mp11", "Goldfinger 64: mp11" },
+	{ CUSTOM_GOLDFINGER, "ref", "Goldfinger 64: ref" },
+	{ CUSTOM_KAKARIKO, "arec", "Kakariko pack: arec" },
+	{ CUSTOM_KAKARIKO, "mp13", "Kakariko pack: mp13" },
+	{ CUSTOM_KAKARIKO, "ref", "Kakariko pack: ref" },
+	{ CUSTOM_AIO, "ame", "dataDyne Central (MOD)", true },
+	{ CUSTOM_AIO, "azt", "Crash Site (MOD)", true },
+	{ CUSTOM_AIO, "cave", "Air Base (MOD)", true },
+	{ CUSTOM_AIO, "dam", "Pelagic II (MOD)", true },
+	{ CUSTOM_AIO, "depo", "G5 Building (MOD)", true },
+	{ CUSTOM_AIO, "ear", "dataDyne Research (MOD)", true },
+	{ CUSTOM_AIO, "imp", "Carrington Institute (MOD)", true },
+	{ CUSTOM_AIO, "lee", "Attack Ship (MOD)", true },
+	{ CUSTOM_AIO, "lue", "Area 51 (MOD)", true },
+	{ CUSTOM_AIO, "pete", "Chicago (MOD)", true },
+	// These setups have their own pads but borrow geometry, as in mod_gex/modconfig.txt.
+	{ CUSTOM_GEX, "mp17", "Facility BZ", false, "mp5" },
+	{ CUSTOM_GEX, "cryp", "Train", false, "run" },
+	{ CUSTOM_RAVINE2, "ravine2", "Grid 2" },
+	{ CUSTOM_RAVINE2, "grid3", "Grid 3" },
+	{ CUSTOM_RAVINE2, "grid4", "Grid 4" },
+	{ CUSTOM_RAVINE2, "grid5", "Grid 5" },
+{ CUSTOM_RAVINE2, "pipes2", "Pipes 2" },
+{ CUSTOM_RAVINE2, "pipes3", "Pipes 3" },
+{ CUSTOM_RAVINE2, "pipes4", "Pipes 4" },
+	{ CUSTOM_RAVINE2, "grid6", "Grid 6" },   // (2026-12-02: the original Grid rebuilt by hand: tools/levelgen/ravine2.c buildGrid6)
+	{ CUSTOM_RAVINE2, "meridian", "Meridian Tower" },
+	{ CUSTOM_RAVINE2, "abyss", "The Abyss" },   // (2026-12-02: a cult's temple round a cavern of bridges over a death pit: tools/levelgen/abyss.c)
+};
+
+_Static_assert(ARRAYCOUNT(g_CustomLevels) <= CUSTOMLEVELS_MAX_STAGES, "Custom stage table overflow");
+static bool g_CustomLevelLoaded[CUSTOMLEVELS_MAX_STAGES];
+static s32 g_CustomLevelStages[CUSTOMLEVELS_MAX_STAGES];
+static s32 g_CustomLevelCount;
+static s32 g_CustomTextureStage;
+
+void customLevelsInit(void)
+{
+	const s32 template = stageGetIndex(STAGE_MP_SKEDAR);
+
+	if (template < 0) {
+		return;
+	}
+
+	for (s32 i = 0; i < (s32)ARRAYCOUNT(g_CustomLevels); i++) {
+		const struct customlevel *map = &g_CustomLevels[i];
+		// Reserve the old All-in-One stage IDs for saved Gauntlet settings.
+		if (map->pack != CUSTOM_RAVINE2) {
+			continue;
+		}
+		const char *pack = g_CustomLevelPacks[map->pack];
+		const char *geometry = map->background ? map->background : map->key;
+		const s32 stage = CUSTOMLEVELS_FIRST_ID + i;
+		char paths[4][FS_MAXPATH + 1];
+		s32 files[4];
+		bool complete = true;
+
+		snprintf(paths[0], sizeof(paths[0]), "$E/mods/%s/files/bgdata/bg_%s.seg", pack, geometry);
+		snprintf(paths[1], sizeof(paths[1]), "$E/mods/%s/files/bgdata/bg_%s_tilesZ", pack, geometry);
+		snprintf(paths[2], sizeof(paths[2]), "$E/mods/%s/files/bgdata/bg_%s_padsZ", pack, map->key);
+		snprintf(paths[3], sizeof(paths[3]), "$E/mods/%s/files/Ump_setup%sZ", pack, map->key);
+
+		if (stageGetIndex(stage) >= 0) {
+			continue;
+		}
+
+		for (s32 f = 0; f < 4; f++) {
+			const s32 size = fsFileSize(paths[f]);
+			files[f] = 0;
+			if (size > (f == 0 ? 512 : 0)) {
+				files[f] = romdataFileAdd(paths[f], paths[f]);
+			} else if (size < 0 && f < 3 && map->stockGeometryFallback) {
+				const char *relative = strstr(paths[f], "/files/") + sizeof("/files/") - 1;
+				files[f] = romdataFileGetNumForName(relative);
+			}
+			if (files[f] <= 0) {
+				complete = false;
+				break;
+			}
+		}
+		if (!complete) {
+			continue;
+		}
+
+		struct stagetableentry *row = &g_Stages[GELEVELS_STOCK_ROWS + GELEVELS_MAX_STAGES + i];
+		*row = g_Stages[template];
+		row->id = stage;
+		row->bgfileid = files[0];
+		row->tilefileid = files[1];
+		row->padsfileid = files[2];
+		row->setupfileid = files[3];
+		row->mpsetupfileid = files[3];
+		g_CustomLevelLoaded[i] = true;
+		g_CustomLevelStages[g_CustomLevelCount++] = stage;
+		sysLogPrintf(LOG_NOTE, "custom levels: 0x%02x %s", stage, map->name);
+	}
+}
+
+s32 customLevelsCount(void)
+{
+	return g_CustomLevelCount;
+}
+
+s32 customLevelsStageAt(s32 index)
+{
+	return index >= 0 && index < g_CustomLevelCount ? g_CustomLevelStages[index] : 0;
+}
+
+const char *customLevelsName(s32 stage)
+{
+	const s32 i = stage - CUSTOMLEVELS_FIRST_ID;
+	return i >= 0 && i < (s32)ARRAYCOUNT(g_CustomLevels) && g_CustomLevelLoaded[i]
+		? g_CustomLevels[i].name : NULL;
+}
+
+bool customLevelsIsGridFamily(s32 stage)
+{
+	return customLevelsName(stage) && g_CustomLevels[stage - CUSTOMLEVELS_FIRST_ID].pack == CUSTOM_RAVINE2;
+}
+
+bool customLevelsIsMeridian(s32 stage)
+{
+	return customLevelsName(stage) && !strcmp(g_CustomLevels[stage - CUSTOMLEVELS_FIRST_ID].key, "meridian");
+}
+
+s32 customLevelsTextureScope(s32 stage)
+{
+	const s32 previous = g_CustomTextureStage;
+	g_CustomTextureStage = customLevelsName(stage) ? stage : 0;
+	return previous;
+}
+
+s32 customLevelsTextureSource(void)
+{
+	if (!g_CustomTextureStage) {
+		return 0;
+	}
+
+	return GELEVELS_SRCMOD + 1 + g_CustomLevels[g_CustomTextureStage - CUSTOMLEVELS_FIRST_ID].pack;
+}
+
+s32 customLevelsPropFile(s32 stage, s32 filenum)
+{
+	if (!customLevelsName(stage)) {
+		return filenum;
+	}
+
+	const char *name = romdataFileGetName(filenum);
+	if (!name || name[0] != 'P') {
+		return filenum;
+	}
+
+	const enum customlevelpack pack = g_CustomLevels[stage - CUSTOMLEVELS_FIRST_ID].pack;
+	char path[FS_MAXPATH + 1];
+	snprintf(path, sizeof(path), "$E/mods/%s/files/%s", g_CustomLevelPacks[pack], name);
+	if (fsFileSize(path) > 0) {
+		const s32 replacement = romdataFileAdd(path, path);
+		if (replacement > 0) {
+			return replacement;
+		}
+	}
+	return filenum;
+}
+
+s32 customLevelsTextureLoad(u16 num, void *dst, u32 dstsize)
+{
+	char path[FS_MAXPATH + 1];
+
+	if (!g_CustomTextureStage) {
+		return -1;
+	}
+
+	const enum customlevelpack pack = g_CustomLevels[g_CustomTextureStage - CUSTOMLEVELS_FIRST_ID].pack;
+	snprintf(path, sizeof(path), "$E/mods/%s/textures/%04x.bin", g_CustomLevelPacks[pack], num);
+	return fsFileSize(path) > 0 ? fsFileLoadTo(path, dst, dstsize) : -1;
 }

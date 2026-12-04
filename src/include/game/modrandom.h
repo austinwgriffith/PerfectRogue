@@ -34,7 +34,7 @@ void modRandomSpawnFadeIn(struct chrdata *chr);
 bool modRandomVoiceIsFemale(s32 bodynum, s32 headnum);
 bool modRandomAssassinCloakActive(void);
 s32 modRandomGetAlienLeader(void);
-void modRandomUseArmCivs(void);     // the Arm The Civs item
+void modRandomUseArmCivs(void);     // the Riot Button item
 void modRandomUseTargetLocator(void); // mark the current objective target in the world
 bool modRandomGetTargetLocatorPos(struct coord *pos, bool *pacify);
 bool modRandomCanRelocateTarget(void);
@@ -108,6 +108,8 @@ s32 modRandomGetRooms(void);
 s32 modRandomGetCleared(void);
 s32 modRandomGetVersion(void);
 s32 modRandomGetAllyReserve(void);
+void modRandomBenchStart(s32 perside); // MOD: bench (modstress.c)
+void modRandomBenchCounts(s32 *allies, s32 *enemies, s32 *corpses, struct coord *centre);
 s32 modRandomGetWarzoneReserve(void);
 s32 modRandomGetStartingWeapon(void);
 s32 modRandomGetUtilityWeapon(void);

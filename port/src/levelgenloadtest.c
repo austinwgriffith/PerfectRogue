@@ -328,14 +328,14 @@ static void lgtCheckPool(void)
 	for (i = 0; i < count; i++) {
 		const s32 layout = LEVELGEN_POOLID_LAYOUT(modCareerPoolStage(i));
 
-		if (layout == LG_LAYOUT_VILLA) {
+		if (layout == LG_LAYOUT_HUB && modCareerPoolKind(i) == MODCAREER_KIND_GEN) {
 			found = i;
 		}
 		if (layout == LG_LAYOUT_STATION && modCareerPoolKind(i) == MODCAREER_KIND_GEN
 				&& !strcmp(modCareerPoolName(i), "(GEN) Switchback Station")) {
 			station = i;
 		}
-		if (layout > LG_LAYOUT_BUNKER2) {
+		if ((layout > LG_LAYOUT_BUNKER2 && layout != LG_LAYOUT_COMPLEX) || (layout >= 0 && LG_LAYOUT_REMOVED(layout))) {
 			retiredMaps = true;
 		}
 	}
@@ -343,8 +343,8 @@ static void lgtCheckPool(void)
 	sysLogPrintf(LOG_NOTE, "levelgen test: gauntlet pool: %d maps, generated level at %d (%d of that kind)", count, found,
 			modCareerKindCount(MODCAREER_KIND_GEN));
 	lgtCheck(found >= 0 && modCareerPoolKind(found) == MODCAREER_KIND_GEN
-			&& modCareerKindCount(MODCAREER_KIND_GEN) == LG_LAYOUT_COUNT - 1
-			&& !strcmp(modCareerPoolName(found), "(GEN) Villa")
+			&& modCareerKindCount(MODCAREER_KIND_GEN) == LG_LAYOUT_COUNT - 2   /* (the seeds' less the five removed, the station, Bunker 3, the Complex) */
+			&& !strcmp(modCareerPoolName(found), "(GEN) Hub")
 			&& station >= 0
 			&& !retiredMaps,
 			"levelgen-load: the gauntlet pool has Switchback Station and excludes retired layouts", "a layout is missing or incorrectly named");
@@ -2596,9 +2596,324 @@ static void lgtTourTick(void)
 	}
 }
 
+/* --levelgen-lifttest SEED (2026-12-02: "the elevator on penthouse ... doesn't
+ * work at all"): plays the lift as a player does, through the game's own
+ * activate (currentPlayerInteract), not by activating doors directly as the
+ * tour does. Calls the car to another storey, boards it, rides it, calls it
+ * from a third. Logs what the interact found, the car and its doors; pictures
+ * in source/test-results/lifttest/. Use with --levelgen-layout 8. */
+u32 g_LiftTestSeed = 0;
+bool g_LiftTest = false;
+static s32 g_LtPhase = 0, g_LtFrame = 0, g_LtStep = 0, g_LtPassed = 0, g_LtFailed = 0, g_LtStartStop = 0;
+static struct prop *g_LtLift = NULL;
+
+static struct liftobj *ltLift(void) { return g_LtLift ? (struct liftobj *)g_LtLift->obj : NULL; }
+
+static struct prop *ltFindLift(void)
+{
+	struct prop *p;
+	for (p = g_Vars.activeprops; p; p = p->next) {
+		if (p->type == PROPTYPE_OBJ && p->obj && p->obj->type == OBJTYPE_LIFT) return p;
+	}
+	for (p = g_Vars.pausedprops; p; p = p->next) {
+		if (p->type == PROPTYPE_OBJ && p->obj && p->obj->type == OBJTYPE_LIFT) return p;
+	}
+	return NULL;
+}
+
+static struct prop *ltDoor(s32 stop)
+{
+	struct linkliftdoorobj *l;
+	for (l = g_LiftDoors; l; l = l->next) {
+		if (l->lift == g_LtLift && l->stopnum == stop) return l->door;
+	}
+	return NULL;
+}
+
+static f32 ltStopFloor(s32 stop)
+{
+	struct coord c;
+	padGetCentre(ltLift()->pads[stop], &c);
+	return c.y - LG_LIFT_PAD_Y;
+}
+
+static void ltLog(const char *what)
+{
+	struct liftobj *l = ltLift();
+	struct player *p = g_Vars.bond;
+	char d[64];
+	s32 s, n = 0;
+
+	d[0] = 0;
+	for (s = 0; s < 4; s++) {
+		n += snprintf(d + n, sizeof(d) - n, " %.2f/%d", l->doors[s] ? l->doors[s]->frac : -1.0f, l->doors[s] ? l->doors[s]->mode : -1);
+	}
+	sysLogPrintf(LOG_NOTE, "lifttest %s: f%d car y %.0f cur %d aim %d doors%s | player %.0f %.0f %.0f ground %.0f lift %s",
+			what, g_LtFrame, g_LtLift->pos.y, l->levelcur, l->levelaim, d, p->prop->pos.x, p->prop->pos.y, p->prop->pos.z, p->vv_manground,
+			p->lift == g_LtLift ? "ON" : p->lift ? "other" : "no");
+}
+
+static void ltCheck(bool ok, const char *name, const char *detail)
+{
+	if (ok) g_LtPassed++; else g_LtFailed++;
+	sysLogPrintf(LOG_NOTE, "SELFTEST %s lifttest: %s%s%s", ok ? "PASS" : "FAIL", name, ok ? "" : ": ", ok ? "" : detail);
+}
+
+static void ltShot(const char *name)
+{
+	char path[160];
+	snprintf(path, sizeof(path), "source/test-results/lifttest/%s.bmp", name);
+	gfx_request_screenshot_small(path, 640);
+}
+
+/* stand at stop's door, in its lobby, 130 out, facing it */
+static bool ltStandAtDoor(s32 stop)
+{
+	struct prop *door = ltDoor(stop);
+	struct player *p = g_Vars.bond;
+	f32 dx, dz, len;
+
+	if (!door) return false;
+	dx = door->pos.x - g_LtLift->pos.x;
+	dz = door->pos.z - g_LtLift->pos.z;
+	len = sqrtf(dx * dx + dz * dz);
+	if (len < 1.0f) return false;
+	dx /= len; dz /= len;
+	if (!lgtTourTeleport(door->pos.x + dx * 130.0f, ltStopFloor(stop), door->pos.z + dz * 130.0f)) return false;
+	/* yaw 0 looks +z, 90 -x: face back along -d */
+	/* (the lift's sides are square to the axes) */
+	p->vv_theta = (dx > 0 ? dx : -dx) > (dz > 0 ? dz : -dz) ? (dx > 0 ? 90.0f : 270.0f) : (dz > 0 ? 180.0f : 0.0f);
+	p->vv_verta = 0;
+	return true;
+}
+
+static void ltPress(const char *what)
+{
+	struct prop *found = propFindForInteract(false);
+	bool none = currentPlayerInteract(false);
+
+	sysLogPrintf(LOG_NOTE, "lifttest %s: activate found %s (type %d objtype %d at y %.0f)%s", what, found ? "a prop" : "nothing",
+			found ? found->type : -1, found && found->obj ? found->obj->type : -1, found ? found->pos.y : 0.0f, none ? ", nothing handled it" : "");
+}
+
+void levelgenLiftTestTick(void)
+{
+	struct player *p = g_Vars.bond;
+	struct liftobj *l;
+
+	if (g_Vars.bond && g_Vars.stagenum == LEVELGEN_STAGENUM) {
+		g_Vars.bond->bondhealth = 1.0f;
+		g_PlayerInvincible = true;
+	}
+	if (g_LtPhase == 0) {
+		if (g_Vars.lvframenum > LGT_BOOTFRAMES && g_Vars.stagenum != LEVELGEN_STAGENUM) {
+			LGT_MKDIR("source"); LGT_MKDIR("source/test-results"); LGT_MKDIR("source/test-results/lifttest");
+			if (!levelgenStart(g_LiftTestSeed, sysArgGetInt("--levelgen-size", 1))) {
+				ltCheck(false, "the level starts", "levelgenStart failed");
+				exit(1);
+			}
+			g_LtPhase = 1;
+			g_LgtPrevFrame = 1 << 30;
+		}
+		return;
+	}
+	if (g_LtPhase == 1) {
+		if (g_Vars.lvframenum < g_LgtPrevFrame && g_Vars.stagenum == LEVELGEN_STAGENUM) {
+			g_LtPhase = 2;
+			g_LtFrame = -90;
+		}
+		g_LgtPrevFrame = g_Vars.lvframenum;
+		return;
+	}
+	if (!p || !p->prop) return;
+	if (++g_LtFrame < 0) return;
+	if (g_LtFrame == 0) {
+		struct linkliftdoorobj *k;
+		g_LtLift = ltFindLift();
+		if (!g_LtLift) { ltCheck(false, "the level has a lift", "none found"); exit(1); }
+		l = ltLift();
+		for (k = g_LiftDoors; k; k = k->next) {
+			sysLogPrintf(LOG_NOTE, "lifttest link: door %p at %.0f %.0f %.0f lift %s stop %d", (void *)k->door, k->door ? k->door->pos.x : 0, k->door ? k->door->pos.y : 0, k->door ? k->door->pos.z : 0,
+					k->lift == g_LtLift ? "this" : "other", k->stopnum);
+		}
+		sysLogPrintf(LOG_NOTE, "lifttest lift at %.0f %.0f %.0f pads %d %d %d %d", g_LtLift->pos.x, g_LtLift->pos.y, g_LtLift->pos.z, l->pads[0], l->pads[1], l->pads[2], l->pads[3]);
+		g_LtStartStop = l->levelcur;
+		ltLog("start");
+	}
+	l = ltLift();
+	if (g_LtStep != 2) p->speedforwards = p->speedsideways = p->speedtheta = 0;
+
+	switch (g_LtStep) {
+	case 0: {   /* call it to another storey, wait for it (doors open) */
+		const s32 want = g_LtStartStop == 1 ? 2 : 1;
+		const bool there = l->levelcur == want && l->levelaim == want && l->doors[want] && l->doors[want]->frac >= l->doors[want]->maxfrac - 0.01f;
+		if (g_LtFrame == 1) {
+			ltCheck(ltStandAtDoor(want), "stand at another storey's lift door", "no door or no room there");
+			ltShot("a0-at-door");
+		}
+		if (g_LtFrame == 20) { ltLog("before call"); ltPress("call"); }
+		if (g_LtFrame > 20 && g_LtFrame % 60 == 0) ltLog("calling");
+		if (g_LtFrame > 20 && (there || g_LtFrame == 3000)) {
+			ltLog("call done");
+			ltShot("a1-arrived");
+			sysLogPrintf(LOG_NOTE, "lifttest: the call took %d frames (%.1f s at 60)", g_LtFrame - 20, (g_LtFrame - 20) / 60.0f);
+			ltCheck(there, "the car comes when called and opens", "it did not arrive or open");
+			g_LtStep = 1; g_LtFrame = 0;
+		}
+		break;
+	}
+	case 1: {   /* walk in (teleport onto its deck), ride to the next stop */
+		static s32 from = -1;
+		if (g_LtFrame == 1) {
+			from = l->levelcur;
+			lgtTourTeleport(g_LtLift->pos.x, ltStopFloor(from) + 5.0f, g_LtLift->pos.z);
+			p->vv_theta += 180.0f;
+			if (p->vv_theta >= 360.0f) p->vv_theta -= 360.0f;
+		}
+		if (g_LtFrame == 40) {
+			ltLog("aboard");
+			ltCheck(p->lift == g_LtLift, "the player stands on the car", "the game has no lift under him");
+			ltCheck((p->vv_manground - ltStopFloor(from)) * (p->vv_manground - ltStopFloor(from)) < 400.0f, "the car's deck is level with the storey's floor", "it is not");
+			ltShot("b0-aboard");
+			ltPress("ride");
+		}
+		if (g_LtFrame > 40 && g_LtFrame % 60 == 0) ltLog("riding");
+		if (g_LtFrame > 60 && ((l->levelcur != from && l->levelcur == l->levelaim && l->doors[l->levelcur] && l->doors[l->levelcur]->frac >= l->doors[l->levelcur]->maxfrac - 0.01f) || g_LtFrame == 3000)) {
+			ltLog("ride done");
+			ltShot("b1-arrived");
+			sysLogPrintf(LOG_NOTE, "lifttest: the ride took %d frames", g_LtFrame - 40);
+			ltCheck(l->levelcur != from, "pressing activate aboard takes the car on", "it stayed");
+			ltCheck(p->lift == g_LtLift && (p->vv_manground - ltStopFloor(l->levelcur)) * (p->vv_manground - ltStopFloor(l->levelcur)) < 400.0f, "the player rode with it, level with the floor", "he is not on its deck at the floor");
+			g_LtStep = 2; g_LtFrame = 0;
+		}
+		if (g_LtStep == 2) break;
+		break;
+	}
+	case 2: {   /* step out onto the storey */
+		if (g_LtFrame == 1) {
+			ltLog("before stepping out");
+			playerAutoWalk(l->doors[l->levelcur]->base.pad, 60, 0, 0, 1);   /* walk out through the door, as the tour's balcony walks do */
+		}
+		if (g_LtFrame == 120) {
+			playerSetTickMode(TICKMODE_NORMAL);
+			ltLog("stepped out");
+			ltShot("c0-out");
+			ltCheck(p->lift != g_LtLift && (p->vv_manground - ltStopFloor(l->levelcur)) * (p->vv_manground - ltStopFloor(l->levelcur)) < 400.0f, "the player walks out onto the storey", "he is still in the car or not on the floor");
+			g_LtStep = 3; g_LtFrame = 0;
+		}
+		break;
+	}
+	case 3: {   /* call it from a third storey */
+		static s32 want = -1;
+		bool there;
+		if (g_LtFrame == 1) {
+			want = l->pads[2] < 0 ? 1 - l->levelcur : l->levelcur == 0 ? 2 : 0;   /* (a two-stop lift: the other one) */
+			ltCheck(ltStandAtDoor(want), "stand at a third lift door", "no door");
+		}
+		there = want >= 0 && l->levelcur == want && l->levelaim == want && l->doors[want] && l->doors[want]->frac >= l->doors[want]->maxfrac - 0.01f;
+		if (g_LtFrame == 20) { ltLog("before call 2"); ltPress("call 2"); }
+		if (g_LtFrame > 20 && g_LtFrame % 60 == 0) ltLog("calling 2");
+		if (g_LtFrame > 20 && (there || g_LtFrame == 3000)) {
+			ltShot("d0-arrived");
+			ltLog("call 2 done");
+			ltCheck(there, "the car comes to a third storey", "it did not");
+			sysLogPrintf(LOG_NOTE, "SELFTEST RESULT lifttest passed %d failed %d", g_LtPassed, g_LtFailed);
+			exit(g_LtFailed ? 1 : 0);
+		}
+		break;
+	}
+	}
+	p->vv_verta = 0;
+}
+
+/* --stage-shots FILE (2026-12-02): pictures of any stage, for Claude to look at
+ * (the hand-built custom maps have no LgLayout for the tour). Run with
+ * --boot-stage. FILE has one stop a line: x floory z yaw pitch name
+ * (yaw 0 looks +z, 90 -x, 180 -z, 270 +x). The pictures go to
+ * source/test-results/stageshots/NAME.bmp; the game exits when done. */
+const char *g_StageShotsFile = NULL;
+#define SSH_MAX 96
+static struct { f32 x, y, z, yaw, pitch; char name[32]; } g_Ssh[SSH_MAX];
+static s32 g_SshNum = -1, g_SshIdx = 0, g_SshFrame = -90, g_SshStage = -1;
+
+static void stageShotsTick(void)
+{
+	struct player *p = g_Vars.bond;
+
+	if (p == NULL || p->prop == NULL || g_Vars.lvframenum < 30) {
+		return;
+	}
+	if (g_SshNum < 0) {
+		FILE *fp = fopen(g_StageShotsFile, "r");
+		char line[160];
+
+		g_SshNum = 0;
+		g_SshStage = g_Vars.stagenum;
+		if (fp == NULL) {
+			sysLogPrintf(LOG_NOTE, "SELFTEST FAIL stage-shots: no file %s", g_StageShotsFile);
+			exit(1);
+		}
+		while (g_SshNum < SSH_MAX && fgets(line, sizeof(line), fp)) {
+			if (line[0] != '#' && sscanf(line, "%f %f %f %f %f %31s", &g_Ssh[g_SshNum].x, &g_Ssh[g_SshNum].y, &g_Ssh[g_SshNum].z,
+					&g_Ssh[g_SshNum].yaw, &g_Ssh[g_SshNum].pitch, g_Ssh[g_SshNum].name) == 6) {
+				g_SshNum++;
+			}
+		}
+		fclose(fp);
+		LGT_MKDIR("source");
+		LGT_MKDIR("source/test-results");
+		LGT_MKDIR("source/test-results/stageshots");
+		sysLogPrintf(LOG_NOTE, "stage shots: stage 0x%02x, %d stops", g_Vars.stagenum, g_SshNum);
+	}
+
+	p->bondhealth = 1.0f;
+	g_PlayerInvincible = true;
+	g_ModOptions.runtint = 0;
+
+	if (g_SshFrame < 0) {
+		g_SshFrame++;
+		return;
+	}
+	if (g_SshIdx >= g_SshNum) {
+		sysLogPrintf(LOG_NOTE, "SELFTEST RESULT stage-shots passed %d failed 0", g_SshNum);
+		exit(0);
+	}
+	if (g_SshFrame == 0 || g_SshFrame == 12) {
+		if (!lgtTourTeleport(g_Ssh[g_SshIdx].x, g_Ssh[g_SshIdx].y, g_Ssh[g_SshIdx].z)) {
+			sysLogPrintf(LOG_NOTE, "stage shots: %s: no room at %.0f %.0f %.0f", g_Ssh[g_SshIdx].name, g_Ssh[g_SshIdx].x, g_Ssh[g_SshIdx].y, g_Ssh[g_SshIdx].z);
+		}
+	}
+	p->vv_theta = g_Ssh[g_SshIdx].yaw;
+	p->vv_verta = g_Ssh[g_SshIdx].pitch;
+	p->speedforwards = 0;
+	p->speedsideways = 0;
+	p->speedtheta = 0;
+	if (g_SshFrame == 30) {
+		char path[200];
+
+		snprintf(path, sizeof(path), "source/test-results/stageshots/%s.bmp", g_Ssh[g_SshIdx].name);
+		gfx_request_screenshot_small(path, 640);
+		sysLogPrintf(LOG_NOTE, "stage shots: %s at %.0f %.0f %.0f (player %.0f %.0f %.0f room %d)", g_Ssh[g_SshIdx].name, g_Ssh[g_SshIdx].x, g_Ssh[g_SshIdx].y, g_Ssh[g_SshIdx].z,
+				p->prop->pos.x, p->prop->pos.y, p->prop->pos.z, p->prop->rooms[0]);
+	}
+	if (++g_SshFrame >= 36) {
+		g_SshIdx++;
+		g_SshFrame = 0;
+	}
+}
+
 void levelgenLoadTestTick(void)
 {
 	char tag[32];
+
+	if (g_StageShotsFile) {
+		stageShotsTick();
+		return;
+	}
+	if (g_LiftTest) {
+		levelgenLiftTestTick();
+		return;
+	}
 
 	if (!g_LevelGenLoadTest || g_Vars.currentplayer != g_Vars.bond) {
 		return;

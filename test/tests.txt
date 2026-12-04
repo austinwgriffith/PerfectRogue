@@ -24,10 +24,17 @@ levelgen-tour-street | --levelgen-tour 105 --levelgen-size 1 --levelgen-layout 2
 levelgen-tour-ravine | --levelgen-tour 5 --levelgen-size 1 --levelgen-layout 3
 levelgen-tour-rooftop | --levelgen-tour 3 --levelgen-size 1 --levelgen-layout 4
 levelgen-tour-docks | --levelgen-tour 21 --levelgen-size 1 --levelgen-layout 6
-levelgen-tour-backwoods | --levelgen-tour 21 --levelgen-size 1 --levelgen-layout 7
 levelgen-tour-penthouse | --levelgen-tour 23 --levelgen-size 1 --levelgen-layout 8
-levelgen-tour-site | --levelgen-tour 23 --levelgen-size 1 --levelgen-layout 9
 levelgen-tour-mall | --levelgen-tour 41 --levelgen-size 0 --levelgen-layout 11
+levelgen-tour-complex | --levelgen-tour 7 --levelgen-size 1 --levelgen-layout 17
 levelgen-tour-pier | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 13
 levelgen-tour-trail | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 14
 levelgen-tour-bunker2 | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 16
+grid6-shots | --boot-stage 0xe8 --stage-shots source/test/grid6-shots.txt
+abyss-shots | --boot-stage 0xea --stage-shots source/test/abyss-shots.txt
+levelgen-lift-penthouse | --levelgen-lifttest 23 --levelgen-size 1 --levelgen-layout 8
+levelgen-lift-mall | --levelgen-lifttest 41 --levelgen-size 0 --levelgen-layout 11
+bench-stock | --selftest-bench 80 --bench-decals 2
+bench-shipped | --selftest-bench 80 --bench-decals 1
+bench-shipped-2 | --selftest-bench 80 --bench-decals 1
+bench-stock-2 | --selftest-bench 80 --bench-decals 2

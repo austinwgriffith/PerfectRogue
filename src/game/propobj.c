@@ -25,6 +25,7 @@
 #ifndef PLATFORM_N64
 #include "system.h" // MOD: cutscene lift sound - sysLogPrintf
 #include "levelgenstage.h"
+#include "gelevels.h"
 #include "game/modlevelgen.h"
 #endif
 #include "game/objectives.h"
@@ -97,6 +98,7 @@
 #ifdef PD_GRAVITY
 #include "gravity.h" // MOD: gravity
 #include "game/modcustommodel.h" // MOD: perf - detail levels
+#include "game/modaiperf.h" // MOD: AI cost log
 #endif
 
 void rng2SetSeed(u32 seed);
@@ -1830,7 +1832,8 @@ struct hovtype g_HovTypes[];
  */
 static bool objIsGlassFloor(struct defaultobj *obj)
 {
-	return obj->type == OBJTYPE_GLASS && (obj->flags & OBJFLAG_00000100) == 0 && levelgenIsStage(g_Vars.stagenum);
+	return obj->type == OBJTYPE_GLASS && (obj->flags & OBJFLAG_00000100) == 0
+		&& (levelgenIsStage(g_Vars.stagenum) || customLevelsIsGridFamily(g_Vars.stagenum));
 }
 #endif
 
@@ -7493,7 +7496,14 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										}
 									}
 								} else if ((hitprop->type == PROPTYPE_CHR || hitprop->type == PROPTYPE_PLAYER)
-										&& chrGetShield(hitprop->chr) > 0.0f) {
+										&& chrGetShield(hitprop->chr) > 0.0f
+#ifndef PLATFORM_N64
+										// MOD: a thrown knife goes through a shield: it sticks
+										// instead of bouncing off (the shield still soaks the
+										// damage, unless Knife Expert kills straight through it)
+										&& !(weapon && WEAPON_IS_KNIFE(weapon->weaponnum))
+#endif
+										) {
 									stick = false;
 								}
 							}
@@ -8782,7 +8792,7 @@ bool liftLevelgenInteract(void)
 
 					padGetCentre(lift->pads[s], &c);
 					// Generated pads sit at the centre of the car, above its deck.
-					d = c.y - LG_LIFT_CAR_HEIGHT * 0.5f - g_Vars.currentplayer->vv_manground;
+					d = c.y - LG_LIFT_PAD_Y - g_Vars.currentplayer->vv_manground;
 					d = d < 0.0f ? -d : d;
 					if (d < bestd) {
 						bestd = d;
@@ -16922,8 +16932,12 @@ void objHit(struct shotdata *shotdata, struct hit *hit)
 			if ((obj->type == OBJTYPE_DOOR && !iswindoweddoor)
 					|| (obj->flags & OBJFLAG_INVINCIBLE)
 					|| (obj->flags2 & OBJFLAG2_IMMUNETOGUNFIRE)) {
+				// MOD: glass always takes the hole decal, never the opaque white
+				// bulletproof glass burst
+#ifdef PLATFORM_N64
 				// Use a bulletproof glass texture
 				textureindex += 10;
+#endif
 			}
 
 			wallhitCreate(&hit->hitthing.pos, &hit->hitthing.unk0c, &shotdata->gunpos3d, 0,
@@ -16958,8 +16972,11 @@ void objHit(struct shotdata *shotdata, struct hit *hit)
 					if (obj->type == OBJTYPE_DOOR
 							|| (obj->flags & OBJFLAG_INVINCIBLE)
 							|| (obj->flags2 & OBJFLAG2_IMMUNETOGUNFIRE)) {
+						// MOD: glass always takes the hole decal (see above)
+#ifdef PLATFORM_N64
 						// Use a bulletproof glass texture
 						textureindex += 10;
+#endif
 					}
 
 					spc4 = true;
@@ -18130,6 +18147,10 @@ s32 weaponGetPickupAmmoQty(struct weaponobj *weapon)
 
 #ifndef PLATFORM_N64
 	if (modRandomIsCassandraGun(weapon)) {
+		if (weaponHost(weapon->weaponnum) == WEAPON_FARSIGHT) {
+			return 16; // an objective target's Farsight comes with 16 rounds
+		}
+
 		return modRandomIsOn() && weaponHost(weapon->weaponnum) == WEAPON_REAPER ? 200 : 100;
 	}
 #endif
@@ -18189,6 +18210,8 @@ s32 weaponGetPickupAmmoQty(struct weaponobj *weapon)
 				qty = 200; // a Reaper in Perfect Random always comes with 200
 			} else if (host == WEAPON_SHOTGUN) {
 				qty = 20; // a shotgun in Perfect Random always comes with 20 rounds
+			} else if (host == WEAPON_FARSIGHT) {
+				qty = 16; // a Farsight in Perfect Random drops with 16 rounds
 			} else if (host == WEAPON_AR34 || host == WEAPON_KF7SPECIAL || host == WEAPON_KL01313) {
 				qty *= 2; // an assault rifle drops twice the rounds
 			}
@@ -22049,6 +22072,17 @@ void doorsChooseSwingDirection(struct prop *chrprop, struct doorobj *door)
 bool propdoorInteract(struct prop *doorprop)
 {
 	struct doorobj *door = doorprop->door;
+#ifndef PLATFORM_N64
+	// MOD (2026-12-02, "the elevator on penthouse ... doesn't work at all"): riding
+	// a generated level's lift, activate takes it on to its next stop. The doors
+	// of its storeys stand one over another, and the one the player is facing was
+	// often another storey's: that called the lift, which was taken (the player
+	// is in it), so nothing happened.
+	if (levelgenIsStage(g_Vars.stagenum) && (door->base.hidden & OBJHFLAG_LIFTDOOR) && g_Vars.currentplayer->lift) {
+		liftLevelgenInteract();
+		return TICKOP_NONE;
+	}
+#endif
 	bool usingeyespy = g_Vars.currentplayer->eyespy && g_Vars.currentplayer->eyespy->active;
 	struct prop *playerprop = usingeyespy ? g_Vars.currentplayer->eyespy->prop : g_Vars.currentplayer->prop;
 
@@ -22401,7 +22435,7 @@ void alarmTick(void)
 	}
 
 #ifndef PLATFORM_N64
-	modAlarmTick();
+	AIP_TIME(AIP_ALARM, modAlarmTick());
 #endif
 
 	gasTick();

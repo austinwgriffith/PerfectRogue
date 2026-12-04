@@ -443,7 +443,12 @@ extern struct drawslot *g_BgSpecialDrawSlot;
 extern u16 g_BgFrameCount;
 extern s32 g_BgNumPortalCameraCacheItems;
 extern f32 var8007fcb4;
-extern struct stagetableentry g_Stages[61 + 32];
+#ifdef PLATFORM_N64
+#define STAGE_TABLE_ROWS (61 + 32)
+#else
+#define STAGE_TABLE_ROWS (61 + 32 + 80)   // (2026-12-02: 80 custom levels, ids 0xa0-0xef; was 72)
+#endif
+extern struct stagetableentry g_Stages[STAGE_TABLE_ROWS];
 extern s32 g_RoomMtxNumSlots;
 extern u32 g_GfxNumSwaps;
 extern s32 g_NumReasonsToEndMpMatch;

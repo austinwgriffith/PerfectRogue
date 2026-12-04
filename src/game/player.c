@@ -1460,11 +1460,13 @@ void playerChooseBodyAndHead(s32 *bodynum, s32 *headnum, s32 *arg2)
 	outfit = g_Vars.currentplayer->bondtype;
 	solo = !(g_Vars.coopplayernum >= 0) || (g_Vars.currentplayer != g_Vars.coop);
 
+#ifdef PLATFORM_N64
 	if (cheatIsActive(CHEAT_PLAYASELVIS)) {
 		*bodynum = BODY_THEKING;
 		*headnum = HEAD_ELVIS;
 		return;
 	}
+#endif
 
 	if (g_Vars.stagenum == STAGE_VILLA && lvGetDifficulty() >= DIFF_PA) {
 		outfit = OUTFIT_NEGOTIATOR;
@@ -1476,6 +1478,12 @@ void playerChooseBodyAndHead(s32 *bodynum, s32 *headnum, s32 *arg2)
 		case STAGE_AIRBASE: outfit = OUTFIT_STEWARDESS; break;
 		}
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: the player is always Jo in her combat suit, whatever the mission
+	// (or a cheat) would dress her in
+	outfit = OUTFIT_DEFAULT;
+#endif
 
 	switch (outfit) {
 	default:
@@ -4137,7 +4145,14 @@ void playerTick(bool arg0)
 		// becomes a ragdoll, and the camera rides in its head (Immersive
 		// Death Camera). Otherwise the solo body is removed as usual.
 		if (g_Vars.currentplayer->isdead && ragdollWantPlayerBody()) {
-			playerTickChrBody();
+			// The death camera can keep rendering this body while the weapon
+			// changes state. Put a solo corpse in the model pool so its
+			// display lists and textures do not share the gun workspace.
+			if (g_Vars.mplayerisrunning) {
+				playerTickChrBody();
+			} else {
+				bodyViewSoloTick();
+			}
 			ragdollPlayerBodyTick();
 		} else if (bodyViewWantSoloBody()) {
 			bodyViewSoloTick(); // MOD: body awareness

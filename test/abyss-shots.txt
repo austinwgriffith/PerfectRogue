@@ -1,0 +1,18 @@
+# The Abyss: ./pd.x86_64.exe --boot-stage 0xea --stage-shots source/test/abyss-shots.txt
+# x floory z yaw pitch name  (yaw 0 looks +z, 90 -x, 180 -z, 270 +x)
+-1250 640 -1100 270 0 ab_west_rim
+50 1040 -1650 0 -30 ab_overview
+100 1040 -750 0 -10 ab_high_bridge
+-50 640 -150 270 10 ab_island
+750 640 -150 270 -15 ab_catwalk
+100 1040 -2250 180 5 ab_sanctum
+-1950 640 -1350 0 0 ab_gallery
+2200 640 -1050 0 -20 ab_reliq_deck
+2200 240 650 180 25 ab_reliq_crypt
+-750 1040 2250 270 -20 ab_ossuary
+100 640 2500 180 15 ab_nave
+-2150 640 2700 270 0 ab_catacomb
+-1800 660 -1550 180 15 ab_ramp
+-400 1040 250 90 -45 ab_pit_down
+2600 240 1150 180 0 ab_crypt_hall
+100 1040 -1950 0 0 ab_sightline

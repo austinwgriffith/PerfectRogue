@@ -72,6 +72,7 @@
 #include "system.h"
 #include "levelgenstage.h"
 #include "video.h"
+#include "game/modaiperf.h" // MOD: AI cost log
 #endif
 #endif
 
@@ -101,8 +102,15 @@ static struct {
 	s16 followers[MODRANDOM_WARZONE_ALLIES / MODRANDOM_WARZONE_WAVE_SIZE];
 	struct coord positions[2 * MODRANDOM_WARZONE_WAVE_SIZE];
 } g_ModRandomWarzone;
+// MOD: bench - the decal/corpse benchmark (modstress.c, --selftest-bench). When above 0, Warzone
+// is held at this many a side: they spawn round the player, are dealt again as they die and the
+// event never ends. 0 is the normal event.
+static s32 g_ModRandomBenchPerSide;
+#define MODRANDOM_WARZONE_MAXALLIES  (g_ModRandomBenchPerSide > 0 ? g_ModRandomBenchPerSide : MODRANDOM_WARZONE_ALLIES)
+#define MODRANDOM_WARZONE_MAXENEMIES (g_ModRandomBenchPerSide > 0 ? g_ModRandomBenchPerSide : MODRANDOM_WARZONE_ENEMIES)
 static bool g_ModRandomAlienWarActive;
 static s32 g_ModRandomAssassinsUntil;
+static s32 g_ModRandomAssassinsMore60; // when the second batch of punishment guards is queued (0: none due)
 static bool g_ModRandomEventFired;
 static s32 g_ModRandomEventChoice;
 #ifndef PLATFORM_N64
@@ -1126,7 +1134,8 @@ bool modRandomPadSettle(s32 padnum)
 	}
 
 	// a generated level's crates and doors stand where they were put
-	if (levelgenIsStage(mainGetStageNum()) && levelgenPadIsProp(padnum)) {
+	if (customLevelsIsGridFamily(mainGetStageNum())
+			|| (levelgenIsStage(mainGetStageNum()) && levelgenPadIsProp(padnum))) {
 		return false;
 	}
 
@@ -1470,6 +1479,12 @@ static void modRandomRollWeapons(struct modrandomlists *lists)
 		bool forchr = (weapon->base.flags & OBJFLAG_ASSIGNEDTOCHR) != 0;
 		s32 tries;
 
+		// MOD: the level's own weapon pickups stay as they are; only the guns
+		// the guards carry are rolled
+		if (!forchr) {
+			continue;
+		}
+
 		modRandomOpen(&rng, MODRANDOM_STREAM_WEAPON, i);
 
 		// generator 20 on: one guard in twenty carries a Laptop Gun
@@ -1547,6 +1562,9 @@ static void modRandomRollWeapons(struct modrandomlists *lists)
 static void modRandomRollCrates(struct modrandomlists *lists)
 {
 	s32 i;
+
+	// MOD: the level's own ammo crates stay as they are
+	return;
 
 	for (i = 0; i < lists->numcrates; i++) {
 		struct ammocrateobj *crate = (struct ammocrateobj *)lists->crates[i];
@@ -2100,6 +2118,10 @@ static s32 modRandomRollSpawn(struct modrandomlists *lists, u8 *reached)
 	s32 tries;
 
 	modRandomWalk(lists, modRandomPadRoom(stockpad), reached);
+#ifndef PLATFORM_N64
+	// This authored mission always begins outside reception.
+	if (customLevelsIsMeridian(mainGetStageNum())) return stockpad;
+#endif
 	stockreach = modRandomCountReached(reached);
 	bestreach = stockreach;
 
@@ -3179,6 +3201,16 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 	} else {
 		wanted = 1;
 	}
+#ifndef PLATFORM_N64
+	// Meridian's one objective waits in the director's office (authored pad 1).
+	if (customLevelsIsMeridian(mainGetStageNum()) && !modRandomIsEndless()) {
+		wanted = 1;
+		candidates[0]->padnum = 1;
+		for (s32 row = 0; row < lists->numchrs; row++) {
+			if (lists->chrs[row] == candidates[0]) lists->vanillachrpads[row] = 1;
+		}
+	}
+#endif
 	// Spread objectives across the map, relaxing the desired gap on crowded stages.
 	if (wanted > 1) {
 		static const f32 spacing[] = { 1800.0f, 1200.0f, 600.0f, 0.0f };
@@ -3803,6 +3835,25 @@ void modRandomRoll(s32 stagenum)
 	modRandomRollChrs(&lists);
 #ifndef PLATFORM_N64
 	modRandomApplyConfigGuards(&lists);
+	if (customLevelsIsMeridian(stagenum) && !hasconfig) {
+		// Only authored, furnished-floor positions: never put guards on desks or scenery.
+		s32 slot = 2;
+		for (s32 i = 0; i < lists.numchrs; i++) {
+			struct packedchr *chr = lists.chrs[i];
+			if (chr->chrnum < 0 || chr->team == TEAM_00 || chr->team == TEAM_NONCOMBAT
+					|| (chr->team & (TEAM_01 | TEAM_ALLY))) continue;
+			if (slot < 16) {
+				chr->padnum = lists.vanillachrpads[i] = slot++;
+				chr->chair = -1;
+				chr->ailistnum = GAILIST_UNALERTED;
+			} else {
+				chr->chrnum = -1;
+				chr->spawnflags &= ~(SPAWNFLAG_ONLYONA | SPAWNFLAG_ONLYONSA | SPAWNFLAG_ONLYONPA);
+				chr->spawnflags |= lvGetDifficulty() == DIFF_A ? SPAWNFLAG_ONLYONSA : SPAWNFLAG_ONLYONA;
+			}
+		}
+		for (s32 i = 0; i < g_ModRandomNumPatrols; i++) g_ModRandomPatrols[i].pending = false;
+	}
 #endif
 
 	if (lists.portalkeys) {
@@ -4434,7 +4485,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 			if (killer && killer->prop && killer->prop->chr) {
 				const s32 previousPlayer = g_Vars.currentplayernum;
 				setCurrentPlayerNum(playernum);
-				playerSetShieldFrac(playerGetShieldFrac() + 0.20f * modCareerCivShieldScale()); // +50% with the permanent boon
+				playerSetShieldFrac(playerGetShieldFrac() + 0.20f * modCareerCivShieldScale()); // doubled with the permanent boon
 				setCurrentPlayerNum(previousPlayer);
 			}
 		}
@@ -4443,7 +4494,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 			// the purge: no punishment guards while it lasts; a kill of the
 			// player's own is worth half a shield
 			if (playernum == g_Vars.bondplayernum) {
-				const f32 gain = 0.5f * modCareerCivShieldScale(); // +50% with the permanent boon
+				const f32 gain = 0.5f * modCareerCivShieldScale(); // doubled with the permanent boon
 				const f32 frac = playerGetShieldFrac() + gain;
 				char text[40];
 
@@ -5020,6 +5071,11 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 	s32 count = g_ModRandomNumTargets + g_ModRandomLists.numchrs;
 #ifndef PLATFORM_N64
 	s32 start = 0;
+	const bool meridian = customLevelsIsMeridian(mainGetStageNum());
+	if (meridian) {
+		if (authored) return NULL;
+		count = 1;
+	}
 	if (authored) {
 		struct modrandomstream rng;
 		count = modSpawnConfigCount(MODSPAWN_OBJECTIVE);
@@ -5665,10 +5721,13 @@ static void modRandomArmCivilian(struct modrandomcivilian *civilian, struct chrd
 	chr->chrflags &= ~CHRCFLAG_NEVERSLEEP;
 	chr->alertness = 90;
 	chr->target = -1;
-	chr->ailist = ailistFindById(GAILIST_INIT_DEFAULT_BUDDY);
+	// MOD: an armed civilian hunts the level's enemies (modRandomTickArmedCivs)
+	// instead of following the player around as a buddy would
+	chr->ailist = ailistFindById(GAILIST_IDLE);
 	chr->aioffset = 0;
 	chr->aireturnlist = -1;
 	chr->aishotlist = -1;
+	chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE;
 	chrStand(chr);
 	if (!chrGetHeldProp(chr, HAND_RIGHT)) {
 		g_ModRandomEventGrant = true;
@@ -5743,6 +5802,13 @@ static s32 g_ModRandomAlienAllyGot;
 static s32 g_ModRandomAlienAllyFaction;
 static s32 g_ModRandomAlienAllyTries;
 
+// MOD: the allied Skedar swarm. The first few stay with the player; the rest
+// hunt the level's enemies (modRandomTickSwarmHunters).
+#define MODRANDOM_SWARM_FOLLOWERS 3
+#define MODRANDOM_SWARM_MAXHUNTERS 24
+static s32 g_ModRandomSwarmHunters[MODRANDOM_SWARM_MAXHUNTERS];
+static s32 g_ModRandomNumSwarmHunters;
+
 void modRandomUseFriendPhone(void)
 {
 	if (g_ModRandomPhoneWanted > 0) {
@@ -5756,7 +5822,7 @@ void modRandomUseFriendPhone(void)
 		invRemoveItemByNum(WEAPON_TESTER);
 	}
 
-	g_ModRandomPhoneWanted = 1 + rngRandom() % 3;
+	g_ModRandomPhoneWanted = 3; // always three buddies
 	g_ModRandomPhoneGot = 0;
 	g_ModRandomPhoneTries = 0;
 	sysLogPrintf(0, "randomizer: friend phone used, %d wanted", g_ModRandomPhoneWanted);
@@ -5802,7 +5868,30 @@ static s32 modRandomSpawnAlienAllies(s32 count, s32 faction)
 		prop->chr->team = TEAM_ALLY;
 		prop->chr->voicebox = VOICEBOX_MALE0;
 		prop->chr->maxdamage *= MODRANDOM_ALLY_HEALTH_MULTIPLIER;
-		chrGiveWeaponWithAutoModel(prop->chr, faction == 1 ? WEAPON_CALLISTO : WEAPON_REAPER, 0);
+		if (faction == 1) {
+			chrGiveWeaponWithAutoModel(prop->chr, WEAPON_CALLISTO, 0);
+		} else {
+			// MOD: the swarm carries a Reaper, a Mauler or nothing but claws,
+			// and all but the first few go after the level's enemies
+			static const s32 swarmguns[] = { WEAPON_REAPER, WEAPON_MAULER, WEAPON_NONE };
+			const s32 gun = swarmguns[rngRandom() % ARRAYCOUNT(swarmguns)];
+
+			if (gun != WEAPON_NONE) {
+				chrGiveWeaponWithAutoModel(prop->chr, gun, 0);
+			}
+
+			if (g_ModRandomAlienAllyGot + spawned >= MODRANDOM_SWARM_FOLLOWERS
+					&& g_ModRandomNumSwarmHunters < MODRANDOM_SWARM_MAXHUNTERS) {
+				g_ModRandomSwarmHunters[g_ModRandomNumSwarmHunters++] = prop->chr->chrnum;
+				prop->chr->flags |= CHRFLAG0_AIVSAI;
+				prop->chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE;
+				prop->chr->target = -1;
+				prop->chr->ailist = ailistFindById(GAILIST_IDLE);
+				prop->chr->aioffset = 0;
+				prop->chr->aireturnlist = -1;
+				prop->chr->aishotlist = -1;
+			}
+		}
 		modRandomSpawnFadeIn(prop->chr);
 		spawned++;
 	}
@@ -5848,7 +5937,7 @@ static void modRandomTickArmedCivArrivals(void)
 	if (g_ModRandomArmCivsNext >= MODRANDOM_MAX_CIVILIANS
 			|| g_Vars.lvframe60 >= g_ModRandomArmCivsUntil60) {
 		char text[64];
-		snprintf(text, sizeof(text), "Arm the Civs: %d of %d armed civilians arrived\n",
+		snprintf(text, sizeof(text), "Riot Button: %d of %d armed civilians arrived\n",
 			g_ModRandomArmCivsNext - MODRANDOM_BASE_CIVILIANS, MODRANDOM_ARM_CIVS_EXTRA);
 		hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		g_ModRandomArmCivsUntil60 = 0;
@@ -6181,7 +6270,7 @@ static struct modrandompost {
 } g_ModRandomPosts[1024];
 static s32 g_ModRandomProneUntil[1024]; // when a prone enemy gets up (lvframe60)
 static u8 g_ModRandomProneMode[1024];   // 0 not yet down, 1 down and aiming, 2 down and firing
-#define MODRANDOM_PRONE_CHANCE 5        // one defender in five goes prone
+#define MODRANDOM_PRONE_CHANCE 2        // one defender in two (50%) goes prone
 #define MODRANDOM_PRONE_HOLD60 (60 * 120)
 static struct model *g_ModRandomTacticsModel[1024]; // whose slot this is: a new model means a new arrival
 static s32 g_ModRandomBorn60[1024];                    // when the tactics first saw it
@@ -7387,6 +7476,7 @@ static void modRandomEventReset(void)
 	memset(g_ModRandomBorn60, 0, sizeof(g_ModRandomBorn60));
 	modRandomDebugReset();
 	g_ModRandomAssassinsUntil = 0;
+	g_ModRandomAssassinsMore60 = 0;
 	memset(&g_ModRandomWarzone, 0, sizeof(g_ModRandomWarzone));
 	g_ModRandomEventKind = MODEVENT_NONE;
 	g_ModRandomInvaderKills = 0;
@@ -7409,6 +7499,7 @@ static void modRandomEventReset(void)
 	g_ModRandomAlienNextMaian60 = g_ModRandomAlienNextSkedar60 = g_ModRandomAlienNextWinner60 = 0;
 	g_ModRandomAlienAllyWanted = g_ModRandomAlienAllyGot = g_ModRandomAlienAllyTries = 0;
 	g_ModRandomAlienAllyFaction = 0;
+	g_ModRandomNumSwarmHunters = 0;
 	g_ModRandomEventLeft = g_ModRandomEventArrived = g_ModRandomEventTries = 0;
 	g_ModRandomEventNext60 = 0;
 	g_ModRandomEventBase = -1;
@@ -8196,6 +8287,10 @@ static void modRandomEventStart(s32 kind)
 	}
 	if (kind == MODEVENT_ASSASSINS) {
 		g_ModRandomAssassinsUntil = g_Vars.lvframe60 + TICKS(60 * 60);
+		// four punishment guards at the start (they arrive cloaked, like every
+		// hunter while the event lasts), and two more half a minute later
+		modAlarmQueueAssassins(4);
+		g_ModRandomAssassinsMore60 = g_Vars.lvframe60 + TICKS(30 * 60);
 	} else if (kind == MODEVENT_WARZONE) {
 		g_ModRandomWarzone.active = true;
 		g_ModRandomWarzone.next60 = g_Vars.lvframe60;
@@ -8525,15 +8620,17 @@ static bool modRandomSpawnMrBlond(void)
 }
 
 /**
- * Mr Blonde's Revenge: he fires his rocket launcher from far away. He stands
- * and shoots while he can see the player from beyond rocket arm's length, and
- * runs at the player otherwise.
+ * Mr Blonde's Revenge: he fires his rocket launcher whenever he can. Within
+ * rocket range (any distance up to 9000, however close) and with a clear
+ * line to the player he stands and shoots; he only runs at the player to get
+ * into range or into sight. Checked every few ticks, and a stand attack is
+ * ordered again as soon as anything else (a flinch, a run) has ended.
  */
 static void modRandomTickBlond(void)
 {
 	s32 i;
 
-	if (!g_Vars.bond || !g_Vars.bond->prop || g_Vars.lvframe60 % TICKS(15) != 0) {
+	if (!g_Vars.bond || !g_Vars.bond->prop || g_Vars.lvframe60 % TICKS(5) != 0) {
 		return;
 	}
 
@@ -8549,7 +8646,7 @@ static void modRandomTickBlond(void)
 
 		chr->target = g_Vars.bond->prop - g_Vars.props;
 		dist = chrGetDistanceToTarget(chr);
-		inrange = dist > 450.0f && dist < 9000.0f && chrHasLosToTarget(chr);
+		inrange = dist < 9000.0f && chrHasLosToTarget(chr);
 
 		if (inrange) {
 			if (chr->actiontype != ACT_ATTACK) {
@@ -8581,7 +8678,7 @@ struct modrandomwarzonepad {
 	f32 separation;
 };
 
-static s32 modRandomWarzonePads(struct modrandomwarzonepad *pads)
+static s32 modRandomWarzonePads(struct modrandomwarzonepad *pads, bool ally)
 {
 	s32 count = 0;
 	s32 waypoints = modRandomEventCountWaypoints();
@@ -8606,6 +8703,22 @@ static s32 modRandomWarzonePads(struct modrandomwarzonepad *pads)
 			f32 dy = pad.pos.y - pos->y;
 			f32 dz = pad.pos.z - pos->z;
 			separation = MIN(separation, dx * dx + dy * dy + dz * dz);
+		}
+
+		if (g_ModRandomBenchPerSide > 0 && g_Vars.bond && g_Vars.bond->prop) {
+			// MOD: bench - partners about 700 from the player, enemies about 2200, on the
+			// player's floor; the nearest to those distances come first
+			f32 bx = pad.pos.x - g_Vars.bond->prop->pos.x;
+			f32 by = pad.pos.y - g_Vars.bond->prop->pos.y;
+			f32 bz = pad.pos.z - g_Vars.bond->prop->pos.z;
+			f32 want = ally ? 700.0f : 2200.0f;
+			f32 off = bx * bx + bz * bz - want * want;
+
+			if (by > 300.0f || by < -300.0f) {
+				continue;
+			}
+
+			separation = off < 0.0f ? off : -off; // minus the miss: the smallest miss sorts first
 		}
 
 		s32 j = MIN(count, MODRANDOM_WARZONE_PADS - 1);
@@ -8666,7 +8779,7 @@ static s32 modRandomSpawnWarzoneNpc(s32 padnum, bool ally)
 	chr->ailist = ailistFindById(GAILIST_IDLE);
 	chr->aioffset = 0;
 	chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE; // Solo guards need this flag to hit enemy NPCs.
-	bool follower = ally && g_ModRandomWarzone.allies % MODRANDOM_WARZONE_WAVE_SIZE == 0;
+	bool follower = ally && g_ModRandomBenchPerSide == 0 && g_ModRandomWarzone.allies % MODRANDOM_WARZONE_WAVE_SIZE == 0;
 
 	if (follower) {
 		// Start the Friend Phone buddy loop ready to fight. The default buddy
@@ -8691,7 +8804,7 @@ static s32 modRandomSpawnWarzoneNpc(s32 padnum, bool ally)
 static s32 modRandomTryWarzoneSpawn(bool ally)
 {
 	struct modrandomwarzonepad pads[MODRANDOM_WARZONE_PADS];
-	s32 count = modRandomWarzonePads(pads);
+	s32 count = modRandomWarzonePads(pads, ally);
 
 	for (s32 i = 0; i < count; i++) {
 		s32 result = modRandomSpawnWarzoneNpc(pads[i].padnum, ally);
@@ -8725,8 +8838,8 @@ static s32 modRandomTryWarzoneSpawn(bool ally)
 static void modRandomAdvanceWarzoneWave(void)
 {
 	s32 due = (g_ModRandomWarzone.wave + 1) * MODRANDOM_WARZONE_WAVE_SIZE;
-	s32 allies = MIN(due, MODRANDOM_WARZONE_ALLIES);
-	s32 enemies = MIN(due, MODRANDOM_WARZONE_ENEMIES);
+	s32 allies = MIN(due, MODRANDOM_WARZONE_MAXALLIES);
+	s32 enemies = MIN(due, MODRANDOM_WARZONE_MAXENEMIES);
 
 	bool ally = g_ModRandomWarzone.allies < allies
 		&& (g_ModRandomWarzone.allies <= g_ModRandomWarzone.enemies || g_ModRandomWarzone.enemies == enemies);
@@ -8751,7 +8864,9 @@ static void modRandomAdvanceWarzoneWave(void)
 	if (g_ModRandomWarzone.allies == allies && g_ModRandomWarzone.enemies == enemies) {
 		g_ModRandomWarzone.wave++;
 		g_ModRandomWarzone.numspawned = 0;
-		g_ModRandomWarzone.next60 = MAX(g_ModRandomWarzone.next60, g_ModRandomWarzone.waveStart60 + MODRANDOM_WARZONE_WAVE_DELAY);
+		if (g_ModRandomBenchPerSide == 0) {
+			g_ModRandomWarzone.next60 = MAX(g_ModRandomWarzone.next60, g_ModRandomWarzone.waveStart60 + MODRANDOM_WARZONE_WAVE_DELAY);
+		}
 		sysLogPrintf(0, "warzone: wave %d at tick %d, %d partners and %d enemies arrived in total (started at tick %d)",
 				g_ModRandomWarzone.wave, g_Vars.lvframe60, allies, enemies, g_ModRandomWarzone.waveStart60);
 	}
@@ -8875,6 +8990,145 @@ static void modRandomWarzoneFight(struct chrdata *chr, struct chrdata **opponent
 	}
 }
 
+/**
+ * Armed civilians (the Riot Button, and the climax) go after the level's
+ * enemies wherever they are, rather than staying with the player: each picks
+ * the nearest living enemy, opens fire once it is in sight and in range, and
+ * otherwise runs at it. Every half second or so per civilian.
+ */
+static void modRandomTickArmedCivs(void)
+{
+	if (lvIsPaused() || g_InCutscene || g_ModRandomRunOver) {
+		return;
+	}
+
+	for (s32 c = 0; c < MODRANDOM_MAX_CIVILIANS; c++) {
+		struct modrandomcivilian *civilian = &g_ModRandomCivilians[c];
+		struct chrdata *chr;
+		struct prop *target = NULL;
+		f32 nearest = FLT_MAX;
+
+		if (civilian->chrnum < 0 || civilian->dead || !civilian->armed || g_Vars.lvframe60 < civilian->nextthink60) {
+			continue;
+		}
+
+		chr = chrFindByLiteralId(civilian->chrnum);
+
+		if (!chr || !chr->prop || !chr->model || chrIsDead(chr) || !modRandomTacticsCanGiveOrder(chr)) {
+			continue;
+		}
+
+		civilian->nextthink60 = g_Vars.lvframe60 + TICKS(30);
+
+		if (chr->ailist != ailistFindById(GAILIST_IDLE)) {
+			chr->ailist = ailistFindById(GAILIST_IDLE);
+			chr->aioffset = 0;
+		}
+
+		for (s32 i = 0; i < g_NumChrSlots; i++) {
+			struct chrdata *other = &g_ChrSlots[i];
+
+			if (other == chr || !modRandomWarzoneCombatant(other) || other->race != RACE_HUMAN
+					|| other->team == TEAM_ALLY || other->team == TEAM_NONCOMBAT || other->team == TEAM_00
+					|| modRandomIsCivilianChr(other)) {
+				continue;
+			}
+
+			f32 distance = chrGetSquaredDistanceToCoord(chr, &other->prop->pos);
+
+			if (distance < nearest) {
+				target = other->prop;
+				nearest = distance;
+			}
+		}
+
+		if (target == NULL) {
+			chr->target = -1;
+			continue;
+		}
+
+		const s32 targetnum = target - g_Vars.props;
+		const bool changed = chr->target != targetnum;
+		const bool canAttack = nearest <= MODRANDOM_WARZONE_RANGE_SQ && modRandomWarzoneTargetVisible(chr, target);
+
+		chr->target = targetnum;
+
+		if (canAttack) {
+			chrTryAttackStand(chr, ATTACKFLAG_AIMATTARGET, 0);
+		} else if (chr->actiontype != ACT_GOPOS || changed
+				|| chrGetSquaredDistanceToCoord(target->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f) {
+			chrGoToProp(chr, target, GOPOSFLAG_RUN);
+		}
+	}
+}
+
+/**
+ * The allied Skedar swarm's hunters (all but the first few to join) go after
+ * the level's enemies wherever they are: each picks the nearest living enemy,
+ * shoots it once it is in sight and in range, claws it when it is close and
+ * unarmed, and otherwise runs at it. About twice a second per Skedar.
+ */
+static void modRandomTickSwarmHunters(void)
+{
+	if (g_ModRandomNumSwarmHunters <= 0 || lvIsPaused() || g_InCutscene || g_ModRandomRunOver) {
+		return;
+	}
+
+	for (s32 h = 0; h < g_ModRandomNumSwarmHunters; h++) {
+		struct chrdata *chr = chrFindByLiteralId(g_ModRandomSwarmHunters[h]);
+		struct prop *target = NULL;
+		f32 nearest = FLT_MAX;
+
+		if (!chr || !chr->prop || !chr->model || chrIsDead(chr) || chr->team != TEAM_ALLY
+				|| (g_Vars.lvframe60 + chr->chrnum) % 30 >= g_Vars.lvupdate60 || !modRandomTacticsCanGiveOrder(chr)) {
+			continue;
+		}
+
+		if (chr->ailist != ailistFindById(GAILIST_IDLE)) {
+			chr->ailist = ailistFindById(GAILIST_IDLE);
+			chr->aioffset = 0;
+		}
+
+		for (s32 i = 0; i < g_NumChrSlots; i++) {
+			struct chrdata *other = &g_ChrSlots[i];
+
+			if (other == chr || !modRandomWarzoneCombatant(other)
+					|| other->team == TEAM_ALLY || other->team == TEAM_NONCOMBAT || other->team == TEAM_00
+					|| modRandomIsCivilianChr(other)) {
+				continue;
+			}
+
+			f32 distance = chrGetSquaredDistanceToCoord(chr, &other->prop->pos);
+
+			if (distance < nearest) {
+				target = other->prop;
+				nearest = distance;
+			}
+		}
+
+		if (target == NULL) {
+			chr->target = -1;
+			continue;
+		}
+
+		const s32 targetnum = target - g_Vars.props;
+		const bool changed = chr->target != targetnum;
+		const bool armed = chrGetHeldProp(chr, HAND_RIGHT) != NULL || chrGetHeldProp(chr, HAND_LEFT) != NULL;
+		const bool visible = modRandomWarzoneTargetVisible(chr, target);
+
+		chr->target = targetnum;
+
+		if (armed && nearest <= MODRANDOM_WARZONE_RANGE_SQ && visible) {
+			chrTryAttackStand(chr, ATTACKFLAG_AIMATTARGET, 0);
+		} else if (!armed && nearest <= 220.0f * 220.0f && visible) {
+			chrTryPunch(chr, 0);
+		} else if (chr->actiontype != ACT_GOPOS || changed
+				|| chrGetSquaredDistanceToCoord(target->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f) {
+			chrGoToProp(chr, target, GOPOSFLAG_RUN);
+		}
+	}
+}
+
 static bool modRandomWarzoneIsFollower(struct chrdata *chr)
 {
 	for (s32 i = 0; i < ARRAYCOUNT(g_ModRandomWarzone.followers); i++) {
@@ -8928,7 +9182,35 @@ static void modRandomEndWarzone(void)
 
 static void modRandomTickWarzone(void)
 {
-	if (g_ModRandomWarzone.enemies < MODRANDOM_WARZONE_ENEMIES || g_ModRandomWarzone.allies < MODRANDOM_WARZONE_ALLIES) {
+	if (g_ModRandomBenchPerSide > 0) {
+		// MOD: bench - count who is still fighting so the missing ones are dealt again
+		s32 liveallies = 0;
+		s32 liveenemies = 0;
+
+		for (s32 i = 0; i < g_NumChrSlots; i++) {
+			struct chrdata *chr = &g_ChrSlots[i];
+
+			if (!(chr->hidden2 & CHRH2FLAG_WARZONE) || !modRandomWarzoneCombatant(chr)) {
+				continue;
+			}
+
+			if (chr->team == TEAM_ALLY) {
+				liveallies++;
+			} else if (chr->team == TEAM_ENEMY) {
+				liveenemies++;
+			}
+		}
+
+		g_ModRandomWarzone.allies = liveallies;
+		g_ModRandomWarzone.enemies = liveenemies;
+		g_ModRandomWarzone.wave = 1000; // what is due is always the full number
+
+		if (g_ModRandomWarzone.numspawned > 6) {
+			g_ModRandomWarzone.numspawned = 0;
+		}
+	}
+
+	if (g_ModRandomWarzone.enemies < MODRANDOM_WARZONE_MAXENEMIES || g_ModRandomWarzone.allies < MODRANDOM_WARZONE_MAXALLIES) {
 		if (g_Vars.lvframe60 >= g_ModRandomWarzone.next60) {
 			modRandomAdvanceWarzoneWave();
 		}
@@ -8953,7 +9235,7 @@ static void modRandomTickWarzone(void)
 		}
 	}
 
-	if (g_ModRandomWarzone.enemies == MODRANDOM_WARZONE_ENEMIES && g_ModRandomWarzone.allies == MODRANDOM_WARZONE_ALLIES
+	if (g_ModRandomBenchPerSide == 0 && g_ModRandomWarzone.enemies == MODRANDOM_WARZONE_ENEMIES && g_ModRandomWarzone.allies == MODRANDOM_WARZONE_ALLIES
 			&& (allycount == 0 || enemycount == 0)) {
 		modRandomEndWarzone();
 		return;
@@ -8972,8 +9254,67 @@ static void modRandomTickWarzone(void)
 	}
 }
 
+/**
+ * MOD: bench - the decal/corpse benchmark (modstress.c). Starts Warzone held at
+ * perside partners and perside enemies (at most 50 each), dealt again as they die.
+ */
+void modRandomBenchStart(s32 perside)
+{
+	g_ModRandomBenchPerSide = perside < 1 ? 1 : (perside > MODRANDOM_WARZONE_ALLIES ? MODRANDOM_WARZONE_ALLIES : perside);
+	memset(&g_ModRandomWarzone, 0, sizeof(g_ModRandomWarzone));
+	g_ModRandomEventKind = MODEVENT_WARZONE; // holds the other events off
+	g_ModRandomEventLeft = 0;
+	g_ModRandomWarzone.active = true;
+	g_ModRandomWarzone.next60 = g_Vars.lvframe60;
+}
+
+/** The benchmark's live partners and enemies, every body lying about, and the middle of the fighters. */
+void modRandomBenchCounts(s32 *allies, s32 *enemies, s32 *corpses, struct coord *centre)
+{
+	struct coord sum = {0, 0, 0};
+	s32 n = 0;
+
+	*allies = *enemies = *corpses = 0;
+
+	for (s32 i = 0; i < g_NumChrSlots; i++) {
+		struct chrdata *chr = &g_ChrSlots[i];
+
+		if (chr->chrnum < 0 || !chr->prop || !chr->model || chr->prop->type != PROPTYPE_CHR) {
+			continue;
+		}
+
+		if (chrIsDead(chr)) {
+			(*corpses)++;
+		} else if ((chr->hidden2 & CHRH2FLAG_WARZONE) && (chr->team == TEAM_ALLY || chr->team == TEAM_ENEMY)) {
+			if (chr->team == TEAM_ALLY) {
+				(*allies)++;
+			} else {
+				(*enemies)++;
+			}
+
+			sum.x += chr->prop->pos.x;
+			sum.y += chr->prop->pos.y;
+			sum.z += chr->prop->pos.z;
+			n++;
+		}
+	}
+
+	if (n > 0) {
+		centre->x = sum.x / n;
+		centre->y = sum.y / n;
+		centre->z = sum.z / n;
+	}
+}
+
 static void modRandomTickNewEvents(void)
 {
+	if (g_ModRandomAssassinsMore60 > 0 && g_Vars.lvframe60 >= g_ModRandomAssassinsMore60) {
+		g_ModRandomAssassinsMore60 = 0;
+		if (g_ModRandomAssassinsUntil > 0) {
+			modAlarmQueueAssassins(2);
+		}
+	}
+
 	const bool cloakExpired = g_ModRandomAssassinsUntil > 0
 		&& g_Vars.lvframe60 >= g_ModRandomAssassinsUntil;
 
@@ -8992,6 +9333,7 @@ static void modRandomTickNewEvents(void)
 		modRandomQueueEventEndNotice();
 #endif
 		g_ModRandomAssassinsUntil = 0;
+		modAlarmEndAssassins();
 	}
 
 	if (g_ModRandomWarzone.active && g_Vars.lvupdate60 > 0) {
@@ -9012,18 +9354,20 @@ static void modRandomTickEvent(void)
 {
 	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.currentplayer == g_Vars.bond
 			&& !g_Vars.bond->isdead && !g_ModRandomRunOver && !g_InCutscene && !lvIsPaused()) {
-		modRandomTickNewEvents();
+		AIP_TIME(AIP_EVENTS, modRandomTickNewEvents());
 	}
-	modRandomTickAlienWar();
+	AIP_TIME(AIP_ALIENWAR, modRandomTickAlienWar());
 	modRandomDebugMarkStage();
-	modRandomTickArmGuards();
-	modRandomTickDoors();
-	modRandomTickBlasts();
-	modRandomTickTactics();
-	modRandomTickSurrendered();
-	modRandomTickPurge();
-	modRandomTickSurrenders();
-	modRandomTickSwarm();
+	AIP_TIME(AIP_ARMGUARDS, modRandomTickArmGuards());
+	AIP_TIME(AIP_MODOTHER, modRandomTickDoors());
+	AIP_TIME(AIP_MODOTHER, modRandomTickBlasts());
+	AIP_TIME(AIP_TACTICS, modRandomTickTactics());
+	AIP_TIME(AIP_MODOTHER, modRandomTickSurrendered());
+	AIP_TIME(AIP_MODOTHER, modRandomTickPurge());
+	AIP_TIME(AIP_MODOTHER, modRandomTickSurrenders());
+	AIP_TIME(AIP_MODOTHER, modRandomTickSwarm());
+	AIP_TIME(AIP_MODOTHER, modRandomTickArmedCivs());
+	AIP_TIME(AIP_MODOTHER, modRandomTickSwarmHunters());
 
 	if (g_ModRandomEventKind == MODEVENT_ALIEN_WAR || g_ModRandomEventKind == MODEVENT_NONE
 			|| g_ModRandomEventLeft <= 0 || g_ModRandomRunOver
@@ -9310,7 +9654,7 @@ PD_CONSTRUCTOR static void modRandomItemsInit(void)
 	invitem_psychosisknife.shortname = knife;
 
 	const u16 phone = langAddPortText("Friend Phone");
-	const u16 civs = langAddPortText("Arm The Civs");
+	const u16 civs = langAddPortText("Riot Button");
 	const u16 melt = langAddPortText("Mind Melt");
 	const u16 maian = langAddPortText("Maian Backup");
 	const u16 skedar = langAddPortText("Skedar Swarm");
@@ -9537,6 +9881,84 @@ static void modRandomTickGuaranteed(void)
 
 #ifndef PLATFORM_N64
 u64 g_ModPerfUs[48];
+
+// MOD: AI cost log (modaiperf.h). Filled by the wrapped AI functions, printed once a second
+// as the perf6 and perf7 lines, then cleared.
+s32 g_AiPerfOn = 1;
+u64 g_AiPerfNs[AIP_COUNT];
+u32 g_AiPerfCalls[AIP_COUNT];
+u8 g_AiPerfDepth[AIP_COUNT];
+u64 g_AiActNs[40];
+u32 g_AiActCalls[40];
+
+static const char *const g_AiActNames[40] = {
+	"init", "stand", "kneel", "anim", "die", "dead", "argh", "prearg", "attack", "attackwalk",
+	"attackroll", "sidestep", "jumpout", "runpos", "patrol", "gopos", "surrender", "lookattarget", "surprised", "startalarm",
+	"throwgrenade", "turndir", "test", "bondintro", "bonddie", "bondmulti", "null", "bot_attackstand", "bot_attackkneel", "bot_attackstrafe",
+	"druggeddrop", "druggedko", "druggedcomingup", "attackamount", "robotattack", "skjump", "punch", "cutfire", "act38", "act39",
+};
+
+static void modAiPerfLog(s32 frames)
+{
+	char buf[1200];
+	char *p = buf;
+	s32 n = 0;
+	s32 order[40];
+	s32 i, j;
+	const f32 f = frames > 0 ? (f32)frames : 1.0f;
+
+#define AIPMS(c) (g_AiPerfNs[c] / 1.0e6f / f)
+#define AIPN(c) ((f32)g_AiPerfCalls[c] / f)
+#define AIPUS(c) (g_AiPerfCalls[c] ? (f32)g_AiPerfNs[c] / 1000.0f / g_AiPerfCalls[c] : 0.0f)
+
+	sysLogPrintf(0, "perf6: AI per frame, ms (calls) [us a call]: chr ticks %.2f (%.1f) | AI scripts %.2f (%.1f) [%.1f] | "
+			"go-to orders %.2f (%.1f) [%.1f] | route searches %.3f (%.2f) [%.1f] | closest waypoint %.3f (%.2f) [%.1f] | "
+			"LOS tests %.2f (%.1f) [%.2f] | ray tests %.2f (%.1f) [%.2f] | move/volume tests %.2f (%.1f) [%.2f] | floor lookups %.2f (%.1f) [%.2f] "
+			"(these overlap: rays are inside LOS, and a chr tick holds all the rest)",
+			AIPMS(AIP_CHRTICK), AIPN(AIP_CHRTICK), AIPMS(AIP_SCRIPT), AIPN(AIP_SCRIPT), AIPUS(AIP_SCRIPT),
+			AIPMS(AIP_GOTO), AIPN(AIP_GOTO), AIPUS(AIP_GOTO), AIPMS(AIP_ROUTE), AIPN(AIP_ROUTE), AIPUS(AIP_ROUTE),
+			AIPMS(AIP_CLOSEWP), AIPN(AIP_CLOSEWP), AIPUS(AIP_CLOSEWP),
+			AIPMS(AIP_LOS), AIPN(AIP_LOS), AIPUS(AIP_LOS), AIPMS(AIP_RAY), AIPN(AIP_RAY), AIPUS(AIP_RAY),
+			AIPMS(AIP_MOVE), AIPN(AIP_MOVE), AIPUS(AIP_MOVE), AIPMS(AIP_GROUND), AIPN(AIP_GROUND), AIPUS(AIP_GROUND));
+
+	// the five costliest actions
+	for (i = 0; i < 40; i++) {
+		if (g_AiActCalls[i] > 0) {
+			order[n++] = i;
+		}
+	}
+
+	for (i = 0; i < n; i++) {
+		for (j = i + 1; j < n; j++) {
+			if (g_AiActNs[order[j]] > g_AiActNs[order[i]]) {
+				s32 t = order[i];
+				order[i] = order[j];
+				order[j] = t;
+			}
+		}
+	}
+
+	p += snprintf(p, sizeof(buf), "chr ticks by action, ms (chrs a frame):");
+
+	for (i = 0; i < n && i < 6; i++) {
+		p += snprintf(p, buf + sizeof(buf) - p, " %s %.2f (%.1f)%s", g_AiActNames[order[i]],
+				g_AiActNs[order[i]] / 1.0e6f / f, (f32)g_AiActCalls[order[i]] / f, i + 1 < n && i + 1 < 6 ? "," : "");
+	}
+
+	sysLogPrintf(0, "perf7: mod AI per frame, ms: tactics %.2f, events and Warzone %.2f, arming guards %.2f, Alien War %.2f, "
+			"doors/blasts/surrenders/purge/swarm %.2f, reinforcements and hunters (alarm) %.2f; %s",
+			AIPMS(AIP_TACTICS), AIPMS(AIP_EVENTS), AIPMS(AIP_ARMGUARDS), AIPMS(AIP_ALIENWAR), AIPMS(AIP_MODOTHER),
+			AIPMS(AIP_ALARM), buf);
+
+#undef AIPMS
+#undef AIPN
+#undef AIPUS
+
+	memset(g_AiPerfNs, 0, sizeof(g_AiPerfNs));
+	memset(g_AiPerfCalls, 0, sizeof(g_AiPerfCalls));
+	memset(g_AiActNs, 0, sizeof(g_AiActNs));
+	memset(g_AiActCalls, 0, sizeof(g_AiActCalls));
+}
 static u64 g_ModPrevPerf[28]; // g_ModPerfUs at the last tick (for the slow frame lines)
 #endif
 
@@ -9687,6 +10109,10 @@ void modRandomTick(void)
 							(f32)g_ModPerfUs[17] / sampleframes, (f32)g_ModPerfUs[18] / sampleframes,
 							(f32)g_ModPerfUs[19] / sampleframes,
 							g_ModPerfUs[10] / 1000.0f / sampleframes, g_ModPerfUs[11] / 1000.0f / sampleframes);
+				}
+
+				if (modRandomIsOn() && g_AiPerfOn) {
+					modAiPerfLog(sampleframes);
 				}
 
 				sampleat = now;

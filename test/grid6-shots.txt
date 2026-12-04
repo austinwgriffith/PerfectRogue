@@ -1,0 +1,16 @@
+# Grid 6 pictures: ./pd.x86_64.exe --boot-stage 0xe8 --stage-shots source/test/grid6-shots.txt
+# x floory z yaw pitch name  (yaw 0 looks +z, 90 -x, 180 -z, 270 +x); pictures in source/test-results/stageshots/
+0 0 -1150 180 12 nh_ground
+0 400 -2250 0 -20 nh_gallery
+0 400 -900 0 -15 bridge
+0 0 1150 180 12 sh_ground
+-850 0 -2000 0 0 wc_corridor
+-650 0 -2250 270 0 n_corridor
+-750 0 200 0 0 flank_store
+-700 400 -300 270 -15 balcony
+-1200 0 1200 180 15 stairs
+-1150 400 -600 0 10 stair_head
+-1250 0 -1400 0 0 west_room
+-1250 400 -2200 0 0 nw_upper
+850 400 -1600 90 -20 ec_gallery
+0 0 1450 90 0 s_corridor

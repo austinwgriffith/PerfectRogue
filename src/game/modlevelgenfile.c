@@ -1296,9 +1296,104 @@ typedef struct {
 } LgAesthetic;
 
 static const LgAesthetic g_LglAesthetics[LG_AESTH_ALL] = {
+	/* LG_AESTH_CULT (2026-12-02, the Abyss): a drowned sea cult's temple dug
+	 * into a cave. Black-green basalt blocks with a frieze of glowing glyphs,
+	 * wet rock above; the pit's walls slimed, its floor a glowing ichor;
+	 * bridges of verdigris bronze grating; an altar's ring mosaic; ossuary
+	 * walls of bone. Cold green light, the sanctum and the ossuary lit warmer.
+	 * Themes: 0 cavern rims, 1 sanctum, 2 passages, 3 ramps, 4 the altar
+	 * island, 5 the pit, 6 the bridges, 7 the reliquary, 8 the ossuary,
+	 * 9 the catacombs, 10 the bone chapel, 11 the west gallery */
+	[LG_AESTH_CULT] = {
+		{
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 512, 512 }, { 0, 0, 0 }, { LGTEX_CULT_GLYPHS, LGTEX_CULT_ROCK }, { 1200, 1500 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 512, 512 }, { 0, 0, 0 }, { LGTEX_CULT_GLYPHS, LGTEX_CULT_BLOCKS }, { 1200, 1500 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 512, 512 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_ROCK, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 640, 512 } },
+			{ { LGTEX_CULT_MOSAIC, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 512, 512, 512 } },
+			{ { LGTEX_CULT_ICHOR, LGTEX_CULT_SLIMEROCK, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 512, 640, 512 }, { 0, 0, 0 }, { LGTEX_CULT_ROCK, 0 }, { 600, 0 } },
+			{ { LGTEX_CULT_GRATE, LGTEX_CULT_ROCK, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1000, 640, 512 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 512, 512 }, { 0, 0, 0 }, { LGTEX_CULT_GLYPHS, LGTEX_CULT_BLOCKS }, { 600, 900 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BONES, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 2560, 512 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BONES, LGTEX_CULT_ROCK }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 2560, 640 } },
+			{ { LGTEX_CULT_MOSAIC, LGTEX_CULT_GLYPHS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 512, 680, 512 } },
+			{ { LGTEX_CULT_FLAGS, LGTEX_CULT_BLOCKS, LGTEX_CULT_CEILING }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1024, 512, 512 }, { 0, 0, 0 }, { LGTEX_CULT_GLYPHS, LGTEX_CULT_BLOCKS }, { 900, 1200 } },
+		},
+		{
+			{ 215, { 215, 255, 238 } },   /* the cavern: cold green */
+			{ 215, { 255, 200, 150 } },   /* the sanctum: braziers */
+			{ 215, { 238, 255, 232 } },
+			{ 240, { 237, 255, 231 } },   /* the ramps */
+			{ 215, { 190, 255, 210 } },   /* the altar */
+			{ 230, { 175, 255, 185 } },   /* the pit: the ichor's glow */
+			{ 215, { 215, 255, 238 } },
+			{ 215, { 170, 220, 255 } },   /* the reliquary: cold blue */
+			{ 215, { 255, 210, 160 } },   /* the ossuary: candles */
+			{ 215, { 255, 222, 177 } },   /* the catacombs */
+			{ 215, { 185, 255, 200 } },   /* the bone chapel */
+			{ 215, { 233, 255, 227 } },
+		},
+		LGTEX_CULT_GRATE, 0xc0180002u, 100,
+		LGTEX_CULT_CEILING, LGTEX_CULT_ICHOR,   /* (no light panels on a cave's roof: the fittings are its rock) */
+		0, 0,
+		0, 0, 0,
+		0,
+	},
+	[LG_AESTH_MERIDIAN] = {
+		{
+			{{LGTEX_PAVING,LGTEX_FACADE_GLASS,LGTEX_CONCRETE},{0xc0080002u,0xc0080002u,0xc0080002u},{1024,400,800}},
+			{{LGTEX_MARBLE,LGTEX_PLASTER_BEIGE,LGTEX_CEIL_COFFER},{0xc0080002u,0xc0080002u,0xc0080002u},{1024,800,800}},
+			{{LGTEX_CARPET_BLUE,LGTEX_PLASTER_BEIGE,LGTEX_LIGHT_PANELS},{0xc0080002u,0xc0080002u,0xc0080002u},{800,800,800}},
+			{{LGTEX_MARBLE,LGTEX_WALNUT,LGTEX_PLASTER_BEIGE},{0xc0080002u,0xc0080002u,0xc0080002u},{1024,800,800}},
+			{{LGTEX_CARPET_CHARCOAL,LGTEX_WALNUT,LGTEX_CEIL_COFFER},{0xc0080002u,0xc0080002u,0xc0080002u},{800,800,800}},
+			{{LGTEX_TEAK_DECK,LGTEX_MARBLE,LGTEX_CONCRETE},{0xc0080002u,0xc0080002u,0xc0080002u},{640,800,800}},
+			{{LGTEX_OAK_FLOOR,LGTEX_SILK_WALL,LGTEX_CEIL_COFFER},{0xc0080002u,0xc0080002u,0xc0080002u},{800,800,800}},
+			{{LGTEX_FLOOR_TILES_GREY,LGTEX_PANEL_GREY,LGTEX_LIGHT_PANELS},{0xc0080002u,0xc0080002u,0xc0080002u},{1024,800,800}},
+			{{LGTEX_CONCRETE,LGTEX_FACADE_OFFICE,LGTEX_CONCRETE},{0xc0080002u,0xc0080002u,0xc0080002u},{800,400,800}},
+		},
+		{{190,{180,202,255}},{245,{255,243,219}},{235,{231,241,255}},{235,{255,242,218}},
+		 {230,{255,230,198}},{195,{183,211,255}},{242,{255,234,206}},{220,{228,239,255}},{150,{180,203,255}}},
+		0x0190,0xc0180002u,100,LGTEX_LIGHT_PANELS,LGTEX_LIGHT_PANELS,
+	},
+	[LG_AESTH_PIPES2] = {
+		{
+			{ { 0x0c1, 0x0c0, 0x0c0 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 930, 440, 470 } },
+			{ { 0x0c1, 0x0ba, 0x0c0 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 930, 530, 470 } },
+			{ { 0x0c1, 0x0b5, 0x0b5 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 930, 990, 540 } },
+			{ { 0x0c1, 0x0b2, 0x0c0 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 930, 900, 470 } },
+			{ { 0x0be, 0x0bb, 0x0c0 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 200, 990, 470 } },
+			{ { 0x0c1, 0x0c0, 0x0c0 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 930, 440, 470 } },
+		},
+		{
+			{235,{242,238,214}}, {230,{228,240,220}}, {220,{235,230,215}},
+			{230,{228,240,220}}, {240,{238,231,212}}, {230,{230,238,218}},
+		},
+		0x0190, 0xc0180002u, 100, 0x0246, 0x0246,
+	},
+	[LG_AESTH_GRID2] = {
+		/* Stock texture references from mp15, with repeat UVs for the new rooms. */
+		{
+			{ { 0x0969, 0x0964, 0x0cbe }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 510, 680, 1020 } },
+			{ { 0x0969, 0x0964, 0x0da7 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 510, 680, 1520 } },
+			{ { 0x0969, 0x0da8, 0x0969 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 510, 370, 510 } },
+			{ { 0x0969, 0x0964, 0x0da7 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 510, 680, 1520 } },
+			{ { 0x0da7, 0x0da6, 0x0969 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 1020, 360, 510 } },
+			{ { 0x0969, 0x0964, 0x0cbe }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 510, 680, 1020 } },
+		},
+		{
+			{ 250, { 214, 231, 255 } },
+			{ 240, { 215, 230, 255 } },
+			{ 232, { 218, 235, 255 } },
+			{ 240, { 215, 230, 255 } },
+			{ 235, { 232, 238, 255 } },
+			{ 240, { 215, 230, 255 } },
+		},
+		0x0190, 0xc0180002u, 100,
+		0x0cbe, 0x0cbe,
+	},
 	/* LG_AESTH_PLACEHOLDER: the first texture picks (2026-11-12), from several
 	 * Combat Simulator maps mixed; kept so that old levels do not change */
-	{
+	[LG_AESTH_PLACEHOLDER] = {
 		{
 			{ { 0x028a, 0x02ef, 0x02ef }, { 0xc0080002u, 0xc0180002u, 0xc0180002u }, { 860, 980, 620 } },   /* lab: mp9, sho */
 			{ { 0x011e, 0x0109, 0x0116 }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 760, 1000, 2160 } }, /* office: the commonest of each surface */
@@ -2321,7 +2416,7 @@ static int lglEdges(const LgLayout *lg, int ai, LgEdge *out, int max)
 			e->nb = -1;
 			e->holelo = e->holehi = 0;
 			e->topa = e->topb = LGL_FLATTOP;
-			if (lg->theme.layout == LG_LAYOUT_STATION || lg->theme.layout == LG_LAYOUT_PENTHOUSE
+			if (lg->theme.layout == LG_LAYOUT_STATION || lg->theme.layout == LG_LAYOUT_PENTHOUSE || lg->theme.layout == LG_LAYOUT_MALL
 					|| lg->theme.layout == LG_LAYOUT_ROOFTOP) {
 				const int landing = lglCrossLayerNeighbour(lg, ai, side, cx, cz);
 				if (landing >= 0) {
@@ -2454,6 +2549,11 @@ static int lglEdges(const LgLayout *lg, int ai, LgEdge *out, int max)
 				e->top = a->floor + (a->floor > 260 ? LGL_VL_PARAPET : LGL_VL_GROUNDWALL);   /* (the grounds' wall's top: a parapet) */
 			}
 
+			/* The headquarters' open-air forecourt and roof terrace have parapets. */
+			if (!open && a->open && lg->theme.aesthetic == LG_AESTH_MERIDIAN
+					&& (nx < 0 || nz < 0 || nx >= lg->gw || nz >= lg->gd || !LG_CELLS(lg,a->layer)[nz][nx])) {
+				e->top = a->floor + 110;
+			}
 			/* a villa roof's edge with nothing across it (over a ramp up to it,
 			 * beside the landing): no wall stands on a roof */
 			if (!open && a->special == LG_SPECIAL_ROOF) {
@@ -2479,11 +2579,16 @@ static int lglEdges(const LgLayout *lg, int ai, LgEdge *out, int max)
 					/* The three lift doors share this vertical strip in the
 					 * shaft. The lobby at ground level must not wall off
 					 * the two higher doorways as seen from inside the car. */
-					if ((lg->theme.layout == LG_LAYOUT_PENTHOUSE || lg->theme.layout == LG_LAYOUT_MALL) && lg->numlifts && ai == lg->lifts[0].area) {
+					if ((a->glassDeckY && lg->theme.aesthetic != LG_AESTH_CULT) || ((lg->theme.layout == LG_LAYOUT_PENTHOUSE || lg->theme.layout == LG_LAYOUT_MALL) && lg->numlifts && ai == lg->lifts[0].area)) {
 						e->top = e->bottom;
 					}
-					if (b->layer == a->layer && (b->flags & LG_AREAFLAG_UNDER) && b->ceil + LG_MEZZ_SLAB < a->ceil) {
-						e->top = b->ceil + LG_MEZZ_SLAB;   /* above the slab the mezzanine looks out */
+					/* above the slab the mezzanine looks out, over its own
+					 * room (2026-12-01: not over a hall of another room; there
+					 * the mezzanine's side is a wall seen only from inside it,
+					 * and the hall drew nothing over the slab: the sky showed
+					 * through over a lab's doorway, seed 104 medium) */
+					if (b->layer == a->layer && (b->flags & LG_AREAFLAG_UNDER) && b->ceil + LG_MEZZ_SLAB < a->ceil && b->room == a->room) {
+						e->top = b->ceil + LG_MEZZ_SLAB;
 					}
 					/* (the rooftops: over a building's door or window, its wall up
 					 * to its top, not to the sky's ceiling, 2026-11-16) */
@@ -2517,6 +2622,8 @@ static int lglEdges(const LgLayout *lg, int ai, LgEdge *out, int max)
  * than this area's, the wall from this floor up to that one (a terrace's edge
  * seen from the hub floor below). Gives the four heights; returns 0 if there
  * is none. */
+static int lglIsStairs(const LgLayout *lg, int ai);
+
 static int lglRiser(const LgLayout *lg, int ai, const LgEdge *e, int32_t *lowa, int32_t *lowb, int32_t *higha, int32_t *highb)
 {
 	if (!e->open || e->nb < 0) {
@@ -2530,6 +2637,28 @@ static int lglRiser(const LgLayout *lg, int ai, const LgEdge *e, int32_t *lowa, 
 	if (*highb < *lowb) *highb = *lowb;
 	if (*higha > lg->areas[ai].ceil) *higha = lg->areas[ai].ceil;   /* a low undercroft: up to its ceiling */
 	if (*highb > lg->areas[ai].ceil) *highb = lg->areas[ai].ceil;
+	return *higha > *lowa || *highb > *lowb;
+}
+
+/* the face drawn for a ledge: lglRiser's, but beside stairs (2026-12-02) a
+ * face up to a flight stops at its foot (its stringers are the face over
+ * that: the two fought where they lay in one plane), and a flight's own face
+ * down to a lower floor starts at its foot, behind its treads, not on the
+ * slope between them. The collision (the tiles) keeps lglRiser's. */
+static int lglRiserDrawn(const LgLayout *lg, int ai, const LgEdge *e, int32_t *lowa, int32_t *lowb, int32_t *higha, int32_t *highb)
+{
+	if (!lglRiser(lg, ai, e, lowa, lowb, higha, highb)) {
+		return 0;
+	}
+	if (lglIsStairs(lg, e->nb)) {
+		const int32_t foot = lg->areas[e->nb].floorlo;
+
+		if (*higha > foot) *higha = foot > *lowa ? foot : *lowa;
+		if (*highb > foot) *highb = foot > *lowb ? foot : *lowb;
+	}
+	if (lglIsStairs(lg, ai)) {
+		*lowa = *lowb = lg->areas[ai].floorlo;
+	}
 	return *higha > *lowa || *highb > *lowb;
 }
 
@@ -2585,7 +2714,9 @@ static int lglIsGlassRail(const LgLayout *lg, const LgObstacle *o)
 {
 	/* (and the ravine's, 2026-11-15: "Railings should be glass") */
 	return (lg->theme.layout == LG_LAYOUT_STREET || lg->theme.layout == LG_LAYOUT_RAVINE || lg->theme.layout == LG_LAYOUT_ROOFTOP || lg->theme.layout == LG_LAYOUT_PENTHOUSE
-			|| lg->theme.layout == LG_LAYOUT_MALL) && o->rail;   /* (the mall's galleries, 2026-11-19) */
+			|| lg->theme.layout == LG_LAYOUT_MALL) && o->rail   /* (the mall's galleries, 2026-11-19) */
+			&& lg->theme.aesthetic != LG_AESTH_GRID2;   /* but not the hand-built Grid maps' (2026-12-02: "you cant shoot over the railing"):
+			                                             * a pane is a whole object the shots stop at; a railing's tiles are wall-only */
 }
 
 /* A ravine's bridges and catwalk are a see-through grating (2026-11-15: "catwalks
@@ -2605,6 +2736,9 @@ static int lglIsGrating(const LgLayout *lg, const LgArea *a)
 /* the pipeworks' own grating, else the ravine's (bg_arec's) */
 static uint32_t lglGrateTex(const LgLayout *lg)
 {
+	if (lg->theme.aesthetic == LG_AESTH_CULT) {
+		return LGTEX_CULT_GRATE;   /* (the Abyss's bronze, 2026-12-02) */
+	}
 	return lg->theme.layout == LG_LAYOUT_PIPEWORKS ? (uint32_t)LGTEX_PW_GRATE : (uint32_t)LGL_GRATETEX;
 }
 
@@ -2906,6 +3040,323 @@ static void lglFireEscapeRail(const LgLayout *lg, int ai, const LgEdge *e, int32
 }
 
 /* One area's room: geometry relative to its centre, its box about it */
+/* Hallways with shape (2026-12-01, the user: "throughout perfect dark every
+ * hallway is geometrically interesting, these random ones are flat in
+ * comparison"). Perfect Dark's corridors are rarely a plain box: the walls
+ * slope in under the ceiling, frames of pilasters and a beam cross them at
+ * intervals, and a kick strip runs along the foot of the walls. A corridor
+ * (indoors, at least 3 cells long) gets some of these, chosen by a hash of
+ * the seed and the area so each corridor has its own character:
+ * - bevels: the top of each long wall slopes in to the ceiling (75%);
+ * - frames: pilasters on both walls and a beam across, every 2-4 cells, kept
+ *   between the strip lights and clear of openings (65%);
+ * - a kick strip along the foot of every wall (50%).
+ * All of it is drawn only, no collision: the pilasters and kick strip stand
+ * out less than a walker's radius from the wall (so nobody is ever seen
+ * inside them), the bevels and beams are over head height. */
+#define LGL_HALL_PILASTER 14   /* how far a pilaster stands off the wall */
+#define LGL_HALL_PILHALF  22   /* half its width along the hall */
+#define LGL_HALL_BEAM     34   /* a beam's depth under the ceiling */
+#define LGL_HALL_BEAMHALF 16   /* half its thickness along the hall */
+#define LGL_HALL_KICKH    24   /* the kick strip's height */
+#define LGL_HALL_KICKD    8    /* and how far it stands off the wall */
+
+/* the closed, full-height wall edge on side `side` at cell `k` along it, or -1 */
+static int lglHallWall(const LgEdge *edges, int nedges, int side, int32_t ax, int32_t az, int32_t h)
+{
+	int i;
+
+	for (i = 0; i < nedges; i++) {
+		if (edges[i].side == side && edges[i].ax == ax && edges[i].az == az) {
+			return !edges[i].open && edges[i].bottom == 0 && edges[i].top == h && edges[i].topa == LGL_FLATTOP
+				&& edges[i].holehi <= edges[i].holelo ? i : -1;
+		}
+	}
+	return -1;
+}
+
+static void lglHallDress(const LgLayout *lg, int ai, LgBatchList *lists, const LgTexSet *T,
+		const LgEdge *edges, int nedges, const int32_t (*lpos)[2], int nown)
+{
+	const LgArea *a = &lg->areas[ai];
+	const int32_t C = LG_CELL, h = a->ceil;
+	const int32_t X0 = lg->originx + a->x * C, Z0 = lg->originz + a->z * C;
+	const int alongx = a->w >= a->d;
+	const int len = alongx ? a->w : a->d, wid = alongx ? a->d : a->w;
+	const uint32_t hs = lglHash3((int32_t)lg->seed, ai, 91);
+	const int bevel = hs % 100 < 75, frames = (hs >> 8) % 100 < 65, kick = (hs >> 16) % 100 < 50 && !lglIsStairs(lg, ai);   /* (a sloped strip would cut through steps) */
+	const int spacing = 2 + (int)((hs >> 24) % 3);
+	const int32_t B = wid >= 2 ? 45 : 28, V = B * 4 / 3;
+	int32_t c[4][3], sa[4], ta[4];
+	int i, k;
+
+	if (a->kind != LG_AREA_CORRIDOR || a->open || a->special || len < 3 || h - a->floor < 260) {
+		return;
+	}
+
+	for (i = 0; i < nedges; i++) {
+		const LgEdge *e = &edges[i];
+		const int ex = e->az == e->bz;   /* the edge runs along x */
+		const int32_t nx = ex ? 0 : (e->ax == X0 ? 1 : -1), nz = ex ? (e->az == Z0 ? 1 : -1) : 0;
+		const int32_t dx = e->bx > e->ax ? 1 : e->bx < e->ax ? -1 : 0, dz = e->bz > e->az ? 1 : e->bz < e->az ? -1 : 0;
+		int end;
+
+		if (e->open || e->bottom != 0 || e->top != h || e->topa != LGL_FLATTOP || e->holehi > e->holelo) {
+			continue;
+		}
+		/* the kick strip, on every wall: its face and its top, sloping with a ramp */
+		if (kick) {
+			const int32_t fa = modLevelGenFloorAt(lg, ai, e->ax, e->az), fb = modLevelGenFloorAt(lg, ai, e->bx, e->bz);
+			const int32_t up[3] = { 0, 1, 0 }, out[3] = { nx, 0, nz };
+
+			c[0][0] = e->ax + nx * LGL_HALL_KICKD; c[0][1] = fa; c[0][2] = e->az + nz * LGL_HALL_KICKD;
+			c[1][0] = e->bx + nx * LGL_HALL_KICKD; c[1][1] = fb; c[1][2] = e->bz + nz * LGL_HALL_KICKD;
+			c[2][0] = c[1][0]; c[2][1] = fb + LGL_HALL_KICKH; c[2][2] = c[1][2];
+			c[3][0] = c[0][0]; c[3][1] = fa + LGL_HALL_KICKH; c[3][2] = c[0][2];
+			for (k = 0; k < 4; k++) { sa[k] = ex ? c[k][0] : c[k][2]; ta[k] = -c[k][1]; }
+			lglQuad(&lists[LGSURF_CEIL], c, sa, ta, T->uv[LGSURF_CEIL], out);
+			c[0][0] = e->ax; c[0][1] = fa + LGL_HALL_KICKH; c[0][2] = e->az;
+			c[1][0] = e->bx; c[1][1] = fb + LGL_HALL_KICKH; c[1][2] = e->bz;
+			c[2][0] = e->bx + nx * LGL_HALL_KICKD; c[2][1] = fb + LGL_HALL_KICKH; c[2][2] = e->bz + nz * LGL_HALL_KICKD;
+			c[3][0] = e->ax + nx * LGL_HALL_KICKD; c[3][1] = fa + LGL_HALL_KICKH; c[3][2] = e->az + nz * LGL_HALL_KICKD;
+			for (k = 0; k < 4; k++) { sa[k] = ex ? c[k][0] : c[k][2]; ta[k] = ex ? c[k][2] : c[k][0]; }
+			lglQuad(&lists[LGSURF_CEIL], c, sa, ta, T->uv[LGSURF_CEIL], up);
+			/* its ends where the wall stops (an opening, or a corner turning out) */
+			for (end = 0; end < 2; end++) {
+				const int32_t px = end ? e->bx : e->ax, pz = end ? e->bz : e->az, f = end ? fb : fa;
+				const int32_t dir[3] = { end ? dx : -dx, 0, end ? dz : -dz };
+				const int nb = end ? lglHallWall(edges, nedges, e->side, e->bx, e->bz, h)
+						: -1;
+				int prev = 0, j;
+
+				if (end) {
+					if (nb >= 0) continue;
+				} else {
+					for (j = 0; j < nedges && !prev; j++) {
+						prev = edges[j].side == e->side && edges[j].bx == e->ax && edges[j].bz == e->az
+							&& lglHallWall(edges, nedges, e->side, edges[j].ax, edges[j].az, h) == j;
+					}
+					if (prev) continue;
+				}
+				c[0][0] = px; c[0][1] = f; c[0][2] = pz;
+				c[1][0] = px + nx * LGL_HALL_KICKD; c[1][1] = f; c[1][2] = pz + nz * LGL_HALL_KICKD;
+				c[2][0] = c[1][0]; c[2][1] = f + LGL_HALL_KICKH; c[2][2] = c[1][2];
+				c[3][0] = px; c[3][1] = f + LGL_HALL_KICKH; c[3][2] = pz;
+				for (k = 0; k < 4; k++) { sa[k] = ex ? c[k][2] : c[k][0]; ta[k] = -c[k][1]; }
+				lglQuad(&lists[LGSURF_CEIL], c, sa, ta, T->uv[LGSURF_CEIL], dir);
+			}
+		}
+		/* the bevel, along the long walls only */
+		if (bevel && ex == alongx) {
+			const int32_t nrm[3] = { nx * 4, -3, nz * 4 };
+
+			c[0][0] = e->ax; c[0][1] = h - V; c[0][2] = e->az;
+			c[1][0] = e->bx; c[1][1] = h - V; c[1][2] = e->bz;
+			c[2][0] = e->bx + nx * B; c[2][1] = h; c[2][2] = e->bz + nz * B;
+			c[3][0] = e->ax + nx * B; c[3][1] = h; c[3][2] = e->az + nz * B;
+			for (k = 0; k < 4; k++) { sa[k] = ex ? c[k][0] : c[k][2]; ta[k] = -c[k][1] - (ex ? c[k][2] * nz : c[k][0] * nx); }
+			lglQuad(&lists[LGSURF_WALL], c, sa, ta, T->uv[LGSURF_WALL], nrm);
+			/* a cap where the bevel stops, so its wedge is closed */
+			for (end = 0; end < 2; end++) {
+				const int32_t px = end ? e->bx : e->ax, pz = end ? e->bz : e->az;
+				const int32_t dir[3] = { end ? dx : -dx, 0, end ? dz : -dz };
+				int other = -1, j;
+
+				if (end) {
+					other = lglHallWall(edges, nedges, e->side, e->bx, e->bz, h);
+				} else {
+					for (j = 0; j < nedges && other < 0; j++) {
+						if (edges[j].side == e->side && edges[j].bx == e->ax && edges[j].bz == e->az
+								&& lglHallWall(edges, nedges, e->side, edges[j].ax, edges[j].az, h) == j) {
+							other = j;
+						}
+					}
+				}
+				if (other >= 0) {
+					continue;
+				}
+				c[0][0] = px; c[0][1] = h - V; c[0][2] = pz;
+				c[1][0] = px + nx * B; c[1][1] = h; c[1][2] = pz + nz * B;
+				c[2][0] = px; c[2][1] = h; c[2][2] = pz;
+				c[3][0] = px; c[3][1] = h; c[3][2] = pz;
+				for (k = 0; k < 4; k++) { sa[k] = ex ? c[k][2] : c[k][0]; ta[k] = -c[k][1]; }
+				lglQuad(&lists[LGSURF_WALL], c, sa, ta, T->uv[LGSURF_WALL], dir);
+			}
+		}
+	}
+
+	/* frames across the hall: at cell lines, clear of the ends, the strip
+	 * lights (150 either side of each) and each other */
+	if (frames) {
+		const int32_t A0 = alongx ? X0 : Z0, W0 = alongx ? Z0 : X0, W1 = W0 + wid * C;
+		int32_t last = -0x7fffffff;
+		int p;
+
+		for (p = 1; p < len; p++) {
+			const int32_t at = A0 + p * C;
+			int32_t f0, f1, foot;
+			int clear = 1, side;
+
+			if (at - last < spacing * C) {
+				continue;
+			}
+			for (i = 0; i < nown; i++) {
+				const int32_t d = (alongx ? lpos[i][0] : lpos[i][1]) - at;
+
+				if (d > -170 && d < 170) clear = 0;
+			}
+			if (!clear) {
+				continue;
+			}
+			f0 = modLevelGenFloorAt(lg, ai, alongx ? at - LGL_HALL_PILHALF : W0, alongx ? W0 : at - LGL_HALL_PILHALF);
+			f1 = modLevelGenFloorAt(lg, ai, alongx ? at + LGL_HALL_PILHALF : W0, alongx ? W0 : at + LGL_HALL_PILHALF);
+			foot = f0 < f1 ? f0 : f1;
+			/* both walls closed either side of the line, or no frame here */
+			for (side = 0; side < 2 && clear; side++) {
+				const int32_t wline = side ? W1 : W0;
+				int cell;
+
+				for (cell = 0; cell < 2 && clear; cell++) {
+					const int32_t s0 = at - C + cell * C;
+					int j, found = 0;
+
+					for (j = 0; j < nedges && !found; j++) {
+						const LgEdge *e = &edges[j];
+						const int ex = e->az == e->bz;
+						const int32_t elo = ex ? (e->ax < e->bx ? e->ax : e->bx) : (e->az < e->bz ? e->az : e->bz);
+
+						if (ex == alongx && (ex ? e->az : e->ax) == wline && elo == s0) {
+							found = 1;
+							clear = !e->open && e->bottom == 0 && e->top == h && e->topa == LGL_FLATTOP;
+						}
+					}
+					clear &= found;
+				}
+			}
+			if (!clear) {
+				continue;
+			}
+			last = at;
+			if (alongx) {
+				lglBox(&lists[LGSURF_CEIL], at - LGL_HALL_PILHALF, foot, W0, at + LGL_HALL_PILHALF, h, W0 + LGL_HALL_PILASTER, T->uv[LGSURF_CEIL], 0);
+				lglBox(&lists[LGSURF_CEIL], at - LGL_HALL_PILHALF, foot, W1 - LGL_HALL_PILASTER, at + LGL_HALL_PILHALF, h, W1, T->uv[LGSURF_CEIL], 0);
+				lglBox(&lists[LGSURF_CEIL], at - LGL_HALL_BEAMHALF, h - LGL_HALL_BEAM, W0, at + LGL_HALL_BEAMHALF, h, W1, T->uv[LGSURF_CEIL], 1);
+			} else {
+				lglBox(&lists[LGSURF_CEIL], W0, foot, at - LGL_HALL_PILHALF, W0 + LGL_HALL_PILASTER, h, at + LGL_HALL_PILHALF, T->uv[LGSURF_CEIL], 0);
+				lglBox(&lists[LGSURF_CEIL], W1 - LGL_HALL_PILASTER, foot, at - LGL_HALL_PILHALF, W1, h, at + LGL_HALL_PILHALF, T->uv[LGSURF_CEIL], 0);
+				lglBox(&lists[LGSURF_CEIL], W0, h - LGL_HALL_BEAM, at - LGL_HALL_BEAMHALF, W1, h, at + LGL_HALL_BEAMHALF, T->uv[LGSURF_CEIL], 1);
+			}
+		}
+	}
+}
+
+/* Short flights of stairs (2026-12-01, the user asked for them): an indoor
+ * ramp is drawn, 70% of the time, as steps about 50 deep, each tread at the
+ * slope's height in its middle; the collision stays the slope (the tiles),
+ * as Perfect Dark's own stairs are, so walkers and guards climb it as before
+ * and a foot is never more than half a step off a tread. Each step has a
+ * riser facing down, and a stringer face down each side so an open side
+ * shows no gap under the treads. Not outdoors, not a special area. */
+static int lglIsStairs(const LgLayout *lg, int ai)
+{
+	const LgArea *a = &lg->areas[ai];
+
+	return a->ramp && !a->open && !a->special && a->floor - a->floorlo >= 120 && !lglIsGrating(lg, a)
+		&& (lg->theme.aesthetic == LG_AESTH_MERIDIAN || lglHash3((int32_t)lg->seed, ai, 53) % 100 < 70);
+}
+
+/* the edge of the flight's side line `line` (the other axis's coordinate)
+ * over along-position `pos` is open (nothing of the room's walls there) */
+static int lglStairSideOpen(const LgEdge *edges, int nedges, int alongx, int32_t line, int32_t pos)
+{
+	int i;
+
+	for (i = 0; i < nedges; i++) {
+		const LgEdge *e = &edges[i];
+		const int ex = e->az == e->bz;
+		const int32_t lo = ex ? (e->ax < e->bx ? e->ax : e->bx) : (e->az < e->bz ? e->az : e->bz);
+		const int32_t hi = ex ? (e->ax > e->bx ? e->ax : e->bx) : (e->az > e->bz ? e->az : e->bz);
+
+		if (ex == alongx && (ex ? e->az : e->ax) == line && pos >= lo && pos < hi) {
+			return e->open;
+		}
+	}
+	return 0;
+}
+
+static void lglStairs(const LgLayout *lg, int ai, LgBatchList *lists, const LgTexSet *T, const LgEdge *edges, int nedges)
+{
+	const LgArea *a = &lg->areas[ai];
+	const int32_t C = LG_CELL;
+	const int32_t X0 = lg->originx + a->x * C, Z0 = lg->originz + a->z * C, X1 = X0 + a->w * C, Z1 = Z0 + a->d * C;
+	const int alongx = a->ramp == LG_RAMP_XP || a->ramp == LG_RAMP_XN;
+	const int up = a->ramp == LG_RAMP_XP || a->ramp == LG_RAMP_ZP;   /* rises toward the high coordinate */
+	const int32_t L = alongx ? X1 - X0 : Z1 - Z0;
+	const int32_t A0 = alongx ? Z0 : X0, A1 = alongx ? Z1 : X1;    /* across */
+	const int n = (L + 25) / 50 > 1 ? (L + 25) / 50 : 2;
+	const int32_t lo = a->floorlo, hi = a->floor;
+	const int32_t upn[3] = { 0, 1, 0 };
+	const int32_t down[3] = { alongx ? (up ? -1 : 1) : 0, 0, alongx ? 0 : (up ? -1 : 1) };
+	int32_t c[4][3], sa[4], ta[4];
+	int i, k, side;
+	int32_t u;
+
+	for (i = 0; i <= n; i++) {
+		const int32_t t0 = L * i / n, t1 = L * (i + 1) / n;
+		const int32_t y = lo + (int32_t)((int64_t)(hi - lo) * (2 * i + 1) / (2 * n));   /* this tread's height */
+		const int32_t yprev = i == 0 ? lo : lo + (int32_t)((int64_t)(hi - lo) * (2 * i - 1) / (2 * n));
+		const int32_t ytop = i == n ? hi : y;
+		/* world along-coordinate of a t (0 at the low end) */
+#define LGST_W(t) (up ? (alongx ? X0 : Z0) + (t) : (alongx ? X1 : Z1) - (t))
+
+		/* the riser at t0, from the tread below up to this one (at the top, to the landing) */
+		for (u = A0; u < A1; u += C) {
+			const int32_t u1 = u + C < A1 ? u + C : A1, w = LGST_W(t0);
+
+			c[0][0] = alongx ? w : u;  c[0][1] = yprev; c[0][2] = alongx ? u : w;
+			c[1][0] = alongx ? w : u1; c[1][1] = yprev; c[1][2] = alongx ? u1 : w;
+			c[2][0] = c[1][0];         c[2][1] = ytop;  c[2][2] = c[1][2];
+			c[3][0] = c[0][0];         c[3][1] = ytop;  c[3][2] = c[0][2];
+			for (k = 0; k < 4; k++) { sa[k] = alongx ? c[k][2] : c[k][0]; ta[k] = -c[k][1]; }
+			if (ytop > yprev) lglQuad(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], down);
+		}
+		if (i == n) {
+			break;
+		}
+		/* the tread */
+		for (u = A0; u < A1; u += C) {
+			const int32_t u1 = u + C < A1 ? u + C : A1, wa = LGST_W(t0), wb = LGST_W(t1);
+
+			c[0][0] = alongx ? wa : u;  c[0][2] = alongx ? u : wa;
+			c[1][0] = alongx ? wb : u;  c[1][2] = alongx ? u : wb;
+			c[2][0] = alongx ? wb : u1; c[2][2] = alongx ? u1 : wb;
+			c[3][0] = alongx ? wa : u1; c[3][2] = alongx ? u1 : wa;
+			for (k = 0; k < 4; k++) { c[k][1] = y; sa[k] = c[k][0]; ta[k] = c[k][2]; }
+			lglQuad(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], upn);
+		}
+		/* the stringers down the open sides, from the flight's foot up to each
+		 * tread (a walled side has the wall; a stringer there would lie in the
+		 * plane of the next room's wall and fight it) */
+		for (side = 0; side < 2; side++) {
+			const int32_t uu = side ? A1 : A0, wa = LGST_W(t0), wb = LGST_W(t1);
+			const int32_t out[3] = { alongx ? 0 : (side ? 1 : -1), 0, alongx ? (side ? 1 : -1) : 0 };
+			const int32_t ylow = lo;
+
+			if (!lglStairSideOpen(edges, nedges, alongx, uu, (wa < wb ? wa : wb))) {
+				continue;
+			}
+
+			c[0][0] = alongx ? wa : uu; c[0][1] = ylow; c[0][2] = alongx ? uu : wa;
+			c[1][0] = alongx ? wb : uu; c[1][1] = ylow; c[1][2] = alongx ? uu : wb;
+			c[2][0] = c[1][0];          c[2][1] = y;    c[2][2] = c[1][2];
+			c[3][0] = c[0][0];          c[3][1] = y;    c[3][2] = c[0][2];
+			for (k = 0; k < 4; k++) { sa[k] = alongx ? c[k][0] : c[k][2]; ta[k] = -c[k][1]; }
+			lglQuad(&lists[LGSURF_WALL], c, sa, ta, T->uv[LGSURF_WALL], out);
+		}
+#undef LGST_W
+	}
+}
+
 static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t ptr, Buf *room,
 		int32_t centre[3], int32_t bbox[6])
 {
@@ -2924,7 +3375,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 	Buf gdl = { 0 };
 	int32_t c[4][3], sa[4], ta[4];
 	uint32_t nv = 0, vtxat, colat, gdlat;
-	int nedges, i, k, x, z, ok = 1;
+	int nedges, i, k, x, z, ok = 1, stairs;
 
 	memset(lists, 0, sizeof(lists));
 	/* the shading takes the lights of this area and of every area it opens
@@ -2961,6 +3412,11 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 	lc.tint = lglAesthetic(lg)->mood[lglMoodTheme(lg, ai)].tint;
 	lc.factor = lglAreaFactor(lg, ai);
 	lc.ambient = a->open ? LGL_SKYLIGHT : a->special == LG_SPECIAL_WINDOW ? LGL_SKYLIGHT / 2 : 0;
+	/* the Abyss's cavern (2026-12-02): the ichor glows up the pit, and some of
+	 * it reaches the rims and bridges (the roof's lights are far up) */
+	if (lg->theme.aesthetic == LG_AESTH_CULT && a->room == 0) {
+		lc.ambient = a->special == LG_SPECIAL_PIT ? 520 : 300;
+	}
 	/* a tall space's lights reach further down (the hub's ceiling is 900 up) */
 	lc.reach = 220 + (h - a->floor > 300 ? (h - a->floor - 300) / 2 : 0);
 	lc.lg = lg;
@@ -2971,6 +3427,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 		return 0;
 	}
 	nedges = lglEdges(lg, ai, edges, lglEdgeMax(a));
+	stairs = lglIsStairs(lg, ai);
 
 	/* floor and ceiling */
 	for (z = 0; z < a->d; z += LGL_FQUAD) {
@@ -2987,8 +3444,8 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 				c[i][0] = xs[i]; c[i][1] = lglFloorDrawn(lg, ai, xs[i], zs[i]); c[i][2] = zs[i];
 				sa[i] = turn ? zs[i] : xs[i]; ta[i] = turn ? xs[i] : zs[i];
 			}
-			if (a->special == LG_SPECIAL_PIPE) {
-				/* (round: lglPipe) */
+			if (a->special == LG_SPECIAL_PIPE || stairs) {
+				/* (round: lglPipe; steps: lglStairs) */
 			} else if (lglIsGrating(lg, a)) {
 				lglQuad(&lists[5], c, sa, ta, LGL_GRATEUV, up);
 			} else {
@@ -3006,6 +3463,9 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 	/* the pipeworks' pipes, and the ladders up from this floor (2026-11-19) */
 	if (a->special == LG_SPECIAL_PIPE) {
 		lglPipe(lg, ai, lists, &T);
+	}
+	if (stairs) {
+		lglStairs(lg, ai, lists, &T, edges, nedges);
 	}
 	for (i = 0; i < lg->numladders; i++) {
 		if (lg->ladders[i].low == ai) {
@@ -3043,7 +3503,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 	 * and the edges of their decks, so they are there whatever room the game is
 	 * drawing (looking up from under one, no opening of the bridge's own room is
 	 * in view). The underside is the slab's, LG_MEZZ_SLAB under the deck. */
-	if (!a->layer && a->open) {
+	if (!a->layer && (a->open || lg->theme.layout == LG_LAYOUT_COMPLEX)) {   /* (and the Complex's walkways over its junctions, 2026-12-01) */
 		int cx, cz;
 
 		for (cz = a->z; cz < a->z + a->d; cz++) {
@@ -3167,7 +3627,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 			lglFireEscapeRail(lg, ai, e, c);
 			lglQuad(&lists[4], c, s, t, 100, normal);
 		}
-		if (!lglRiser(lg, ai, e, &la, &lb, &ha, &hb)) {
+		if (!lglRiserDrawn(lg, ai, e, &la, &lb, &ha, &hb)) {
 			continue;
 		}
 		nrm[0] = alongx ? 0 : (e->ax == X0 ? 1 : -1);
@@ -3206,6 +3666,7 @@ static int lglRoom(const LgLayout *lg, int ai, const LgBoxParams *th, uint32_t p
 			lglWallQuad(lists, &T, c, sa, nrm);
 		}
 	}
+	lglHallDress(lg, ai, lists, &T, edges, nedges, (const int32_t (*)[2])lpos, nown);
 	free(edges);
 
 	/* pillars and low cover: four faces, and low cover a top */
@@ -3998,7 +4459,7 @@ static const LgObstacle *lglCrate(const LgLayout *lg, int k)
 #define LGL_GLASSFLOORFLAGS (LGL_GLASSFLAGS & ~0x00000100u)
 
 /* (the building site's openings have no glass yet, 2026-11-17) */
-#define LGL_GLAZED(lg, a) ((a)->special == LG_SPECIAL_GLASS || ((a)->special == LG_SPECIAL_WINDOW && (lg)->theme.layout != LG_LAYOUT_SITE))
+#define LGL_GLAZED(lg, a) ((a)->glassDeckY || (a)->special == LG_SPECIAL_GLASS || ((a)->special == LG_SPECIAL_WINDOW && (lg)->theme.layout != LG_LAYOUT_SITE))
 
 static int lglNumGlass(const LgLayout *lg)
 {
@@ -4144,12 +4605,12 @@ static int lglGlassPad(const LgLayout *lg, int k, LgGlassPad *pad)
 	for (i = 0; i < lg->numareas; i++) {
 		const LgArea *a = &lg->areas[i];
 
-		if (a->special == LG_SPECIAL_GLASS && k-- == 0) {
+		if ((a->glassDeckY || a->special == LG_SPECIAL_GLASS) && k-- == 0) {
 			pad->area = i;
 			pad->alongx = 0;
 			pad->flat = 1;
 			pad->x = lg->originx + a->x * LG_CELL + a->w * LG_CELL / 2;
-			pad->y = a->floor;
+			pad->y = a->glassDeckY ? a->glassDeckY : a->floor;
 			pad->z = lg->originz + a->z * LG_CELL + a->d * LG_CELL / 2;
 			pad->halfwidth = a->w * LG_CELL * 0.5f;
 			pad->halfheight = a->d * LG_CELL * 0.5f;
@@ -4287,7 +4748,7 @@ static int layoutPads(const LgLayout *lg, LgBuf *out)
 			bufU16(&head, start + body.n);
 			bufU32(&body, ((uint32_t)(st == 0 ? LGL_LIFTPADFLAGS_BOX : LGL_LIFTPADFLAGS) << 14) | ((uint32_t)(lg->lifts[li].area + 1) << 4));
 			bufU16(&body, (uint32_t)(lg->originx + sh->x * LG_CELL + sh->w * LG_CELL / 2) & 0xffff);
-			bufU16(&body, (uint32_t)(lg->lifts[li].stop[st] + LG_LIFT_CAR_HEIGHT / 2) & 0xffff);
+			bufU16(&body, (uint32_t)(lg->lifts[li].stop[st] + LG_LIFT_PAD_Y) & 0xffff);
 			bufU16(&body, (uint32_t)(lg->originz + sh->z * LG_CELL + sh->d * LG_CELL / 2) & 0xffff);
 			bufU16(&body, 0);
 			{
@@ -4439,7 +4900,8 @@ static int layoutSetup(const LgLayout *lg, LgBuf *out)
 		bufSet32(&f, at + 0xc4, 0x00000800);                  /* sound type 8 */
 		if (lift) {
 			bufSet32(&f, at + 0x5c, 0x0000e666);              /* open to .9 */
-			bufSet32(&f, at + 0x70, 0x00800000);              /* door flags 0080, sliding */
+			bufSet32(&f, at + 0x70, 0x08800000);              /* door flags 0080 | UNBLOCKABLEOPEN (0800), sliding: (2026-12-02) a player standing at
+			                                                   * the door, or the car itself at the bottom stop, held it shut when the lift came */
 			bufSet32(&f, at + 0x78, 0x00100000);              /* (closes by itself after a day: only when used) */
 			bufSet32(&f, at + 0xc4, 0x00001c00);              /* sound type 28: the lift door's */
 		}
@@ -4506,7 +4968,7 @@ static int layoutSetup(const LgLayout *lg, LgBuf *out)
 					bufSet32(&f, at + 0x64 + 4 * s, (uint32_t)(d - lglLiftCmd(lg, i)));
 				}
 			}
-			bufSet32(&f, at + 0x7c, 0x0000071c);              /* accel .0278 a tick (dataDyne's) */
+			bufSet32(&f, at + 0x7c, 0x00001c70);              /* accel .111 a tick (dataDyne's .0278 made a storey a long wait, 2026-12-02) */
 			bufSet32(&f, at + 0x80, 0x0010aaaa);              /* top speed 16.7 a tick */
 			bufSet32(&f, at + 0x84, 0x16000000);              /* sound type 22 */
 			pad += l->nstops;

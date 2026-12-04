@@ -9,10 +9,13 @@
 #include "game/mainmenu.h"
 #include "game/menu.h"
 #include "game/modcareer.h"
+#include "game/gamefile.h"
+#include "game/filemgr.h"
 #include "game/modghost.h"
 #include "game/modoptions.h"
 #include "game/modheads.h"
 #include "config.h"
+#include "input.h"
 #include "game/modrandom.h"
 #include "game/modrun.h"
 #include "game/modspawnedit.h"
@@ -123,7 +126,7 @@ static MenuItemHandlerResult menuhandlerLevelGenStart(s32 operation, struct menu
 // is left out (removed 2026-11-19): option k is the k-th layout but for it.
 static bool levelGenMenuHidden(s32 layout)
 {
-	return layout == LG_LAYOUT_PLAZA || layout == LG_LAYOUT_PIPEWORKS;   // (removed, 2026-11-19)
+	return LG_LAYOUT_REMOVED(layout);   // (the market town and pipeworks 2026-11-19; building site, backwoods, villa 2026-12-01)
 }
 
 // option 1.. = the layouts in order but the removed ones, then the station
@@ -136,7 +139,19 @@ static s32 levelGenMenuLayout(s32 option)
 			return layout;
 		}
 	}
-	return option == LG_LAYOUT_COUNT ? LG_LAYOUT_BUNKER2 : LG_LAYOUT_STATION;   // (the last two: the station, then Bunker 2)
+	// (the last three: the station, Bunker 2, then the Complex)
+	return option == k + 3 ? LG_LAYOUT_COMPLEX : option == k + 2 ? LG_LAYOUT_BUNKER2 : LG_LAYOUT_STATION;
+}
+
+// how many entries the dropdown has: Random, the layouts still in play, the station, Bunker 2, the Complex
+static s32 levelGenMenuCount(void)
+{
+	s32 layout, k = 0;
+
+	for (layout = 0; layout < LG_LAYOUT_COUNT; layout++) {
+		k += !levelGenMenuHidden(layout);
+	}
+	return k + 4;
 }
 
 static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct menuitem *item, union handlerdata *data)
@@ -145,7 +160,7 @@ static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct men
 	case MENUOP_CHECKDISABLED:
 		return !levelgenIsStage(LEVELGEN_STAGENUM);
 	case MENUOP_GETOPTIONCOUNT:
-		data->dropdown.value = LG_LAYOUT_COUNT + 1;   // Random, the layouts but the two removed, the station, Bunker 2
+		data->dropdown.value = levelGenMenuCount();
 		break;
 	case MENUOP_GETOPTIONTEXT:
 		return (intptr_t)(data->dropdown.value == 0 ? "Random" : modLevelGenLayoutName(levelGenMenuLayout((s32)data->dropdown.value)));
@@ -156,7 +171,7 @@ static MenuItemHandlerResult menuhandlerLevelGenLayout(s32 operation, struct men
 		s32 k;
 
 		data->dropdown.value = 0;
-		for (k = 1; k <= LG_LAYOUT_COUNT; k++) {
+		for (k = 1; k < levelGenMenuCount(); k++) {
 			if (levelGenMenuLayout(k) == g_LevelGenLayoutSetting) {
 				data->dropdown.value = k;
 			}
@@ -242,6 +257,65 @@ static struct menudialogdef g_PerfectRandomArenaMenuDialog = {
 	NULL,
 	MENUDIALOGFLAG_LITERAL_TEXT,
 	NULL,
+};
+
+static s32 g_CustomLevelSelection;
+
+static MenuItemHandlerResult menuhandlerCustomLevelMap(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 count = customLevelsCount();
+
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->dropdown.value = count ? count : 1;
+		break;
+	case MENUOP_GETOPTIONTEXT: {
+		const char *name = customLevelsName(customLevelsStageAt(data->dropdown.value));
+		return (intptr_t)(name ? name : "(No custom maps installed)");
+	}
+	case MENUOP_GETSELECTEDINDEX:
+		data->dropdown.value = g_CustomLevelSelection;
+		break;
+	case MENUOP_SET:
+		if (data->dropdown.value < count) {
+			g_CustomLevelSelection = data->dropdown.value;
+		}
+		break;
+	}
+
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCustomLevelStart(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 stage = customLevelsStageAt(g_CustomLevelSelection);
+
+	if (operation == MENUOP_CHECKDISABLED) {
+		return stage == 0;
+	}
+	if (operation == MENUOP_SET && stage) {
+		modGhostDisarmTrial();
+		modRandomDisarmMission();
+		g_ModOptions.randomendless = 0;
+		g_ModOptions.randomversion = MODRANDOM_VERSION_DEFAULT;
+		modRunStartArenaMission(stage);
+	}
+	return 0;
+}
+
+static struct menuitem g_CustomLevelItems[] = {
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS,
+		(uintptr_t)"Map", 0, menuhandlerCustomLevelMap },
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Difficulty", 0, menuhandlerCombatMissionDifficulty },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Start Mission", 0, menuhandlerCustomLevelStart },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_CustomLevelDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Custom Levels", g_CustomLevelItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
 };
 
 // Generated maps start as Perfect Random missions, rather than as generic
@@ -344,32 +418,6 @@ static char *menutextGauntletObjectives(struct menuitem *item)
 	return "Kill objectives rise from 2 to 5\n";
 }
 
-static MenuItemHandlerResult menuhandlerGauntletLength(s32 operation, struct menuitem *item, union handlerdata *data)
-{
-	static char text[32];
-	const s32 steps = (MODCAREER_MAXMISSIONS - MODCAREER_MINMISSIONS) / 2 + 1;
-
-	switch (operation) {
-	case MENUOP_GETOPTIONCOUNT:
-		data->dropdown.value = steps + 1;
-		break;
-	case MENUOP_GETOPTIONTEXT:
-		if (data->dropdown.value == steps) return (intptr_t)"Unlimited";
-		snprintf(text, sizeof(text), "%d missions", MODCAREER_MINMISSIONS + 2 * (s32)data->dropdown.value);
-		return (intptr_t)text;
-	case MENUOP_SET:
-		g_ModCareerLength = data->dropdown.value == steps ? MODCAREER_UNLIMITED
-			: MODCAREER_MINMISSIONS + 2 * (s32)data->dropdown.value;
-		break;
-	case MENUOP_GETSELECTEDINDEX:
-		data->dropdown.value = modCareerLength() == MODCAREER_UNLIMITED ? steps
-			: (modCareerLength() - MODCAREER_MINMISSIONS) / 2;
-		break;
-	}
-
-	return 0;
-}
-
 /**
  * Which maps a gauntlet may deal: one scrolling list with a tick beside every
  * map, like the Combat Simulator's soundtrack picker. The first two rows are
@@ -400,8 +448,6 @@ static s32 gauntletMapListCount(void)
 
 static MenuItemHandlerResult menuhandlerGauntletMapList(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-	static char text[64];
-	static const char *kinds[MODCAREER_NUMKINDS] = { "PD", "GE", "CS", "GN" };
 	const s32 count = modCareerPoolCount();
 	s32 i;
 
@@ -409,21 +455,47 @@ static MenuItemHandlerResult menuhandlerGauntletMapList(s32 operation, struct me
 	case MENUOP_GETOPTIONCOUNT:
 		data->list.value = gauntletMapListCount() + GAUNTLET_LIST_EXTRA;
 		break;
-	case MENUOP_GETOPTIONTEXT:
-		if (data->list.value == 0) {
-			return (intptr_t)"Select All";
+	case MENUOP_GETOPTGROUPCOUNT:
+	case MENUOP_GETOPTGROUPTEXT:
+	case MENUOP_GETGROUPSTARTINDEX: {
+		static const char *const titles[MODCAREER_NUMKINDS] = {
+			"Perfect Dark Missions", "GoldenEye Missions", "Combat Simulator", "Generated Levels", "Custom Levels",
+		};
+		const s32 requested = data->list.value;
+		s32 group = 1; // The selection controls occupy the first group.
+		s32 row = GAUNTLET_LIST_EXTRA;
+		s32 previous = -1;
+		if (operation != MENUOP_GETOPTGROUPCOUNT && requested == 0) {
+			if (operation == MENUOP_GETOPTGROUPTEXT) return (intptr_t)"Map Selection";
+			data->list.groupstartindex = 0;
+			break;
 		}
-		if (data->list.value == 1) {
-			return (intptr_t)"Select None";
+		for (i = 0; i < count; i++) {
+			if (!modCareerPoolMapVisible(i)) continue;
+			const s32 kind = modCareerPoolKind(i);
+			if (kind != previous) {
+				if (requested == group && operation != MENUOP_GETOPTGROUPCOUNT) {
+					if (operation == MENUOP_GETOPTGROUPTEXT) return (intptr_t)titles[kind];
+					data->list.groupstartindex = row;
+					return 0;
+				}
+				previous = kind;
+				group++;
+			}
+			row++;
 		}
+		if (operation == MENUOP_GETOPTGROUPCOUNT) data->list.value = group;
+		else if (operation == MENUOP_GETGROUPSTARTINDEX) data->list.groupstartindex = row;
+		break;
+	}
+	case MENUOP_GETOPTIONTEXT: {
+		if (data->list.value == 0) return (intptr_t)"Select All";
+		if (data->list.value == 1) return (intptr_t)"Select None";
 		i = gauntletMapListIndex(data->list.value - GAUNTLET_LIST_EXTRA);
 		if (i < 0) return (intptr_t)"";
-		if (modCareerPoolKind(i) == MODCAREER_KIND_GEN) {
-			snprintf(text, sizeof(text), "%s", modCareerPoolName(i));   // "(GEN) Lab"
-		} else {
-			snprintf(text, sizeof(text), "%s: %s", kinds[modCareerPoolKind(i)], modCareerPoolName(i));
-		}
-		return (intptr_t)text;
+		const char *name = modCareerPoolName(i);
+		return (intptr_t)(strncmp(name, "(GEN) ", 6) == 0 ? name + 6 : name);
+	}
 	case MENUOP_SET:
 		if (data->list.value == 0 || data->list.value == 1) {
 			for (i = 0; i < count; i++) {
@@ -690,7 +762,7 @@ static struct menudialogdef g_GauntletStartingDifficultyDialog = {
 static char *menutextGauntletBest(struct menuitem *item)
 {
 	static char text[64];
-	snprintf(text, sizeof(text), "High score: %d maps cleared\n", g_ModCareerBest);
+	snprintf(text, sizeof(text), "High Score: %d Perfect Agent Maps Cleared\n", g_ModCareerBest);
 	return text;
 }
 
@@ -701,7 +773,6 @@ static struct menuitem g_GauntletItems[] = {
 		(uintptr_t)&menutextGauntletStatus, 0, NULL },
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT,
 		(uintptr_t)&menutextGauntletBest, 0, NULL },
-	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Length", 0, menuhandlerGauntletLength },
 	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Difficulty", 0, menuhandlerCombatMissionDifficulty },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Maps", 0, (void *)&g_GauntletMissionDialog },
@@ -902,12 +973,61 @@ bool randomMenuPermShow(void)
  * to. Its one button leaves for the main menu, as the end screens do.
  */
 static char g_GauntletSummaryTitle[32];
-static char g_GauntletSummaryText[6][64];
+static char g_GauntletSummaryText[MODCAREER_SUMMARY_LINES][MODCAREER_SUMMARY_LINELEN];
+static char g_GauntletHitsText[MODCAREER_HITS_LINES][MODCAREER_SUMMARY_LINELEN];
+static char g_GauntletWeaponsText[MODCAREER_WEAPONS_LINES][MODCAREER_SUMMARY_LINELEN];
 
-#define SUMMARYLINE { MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT, 0, 0, NULL }
+// A summary row with no text is left out, so a stat that is zero can hide itself.
+static MenuItemHandlerResult menuhandlerSummaryLine(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		const char *text = (const char *)item->param2;
+		return text == NULL || text[0] == '\0';
+	}
 
-static struct menuitem g_GauntletSummaryItems[] = {
+	return 0;
+}
+
+#define SUMMARYLINE { MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT, 0, 0, menuhandlerSummaryLine }
+#define SUMMARYBACK { MENUITEMTYPE_SELECTABLE, 0, \
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT, \
+		(uintptr_t)"Back", 0, NULL }
+
+// Page 2: where the player's hits landed
+static struct menuitem g_GauntletHitsItems[] = {
 	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYBACK,
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_GauntletHitsDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Hit Locations", g_GauntletHitsItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
+};
+
+// Page 3: the weapons used on NPCs most
+static struct menuitem g_GauntletWeaponsItems[] = {
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYBACK,
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_GauntletWeaponsDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Weapons Used (kills)", g_GauntletWeaponsItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
+};
+
+// Page 1: the run. The detail pages open from it; Main Menu is the way out.
+static struct menuitem g_GauntletSummaryItems[] = {
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYLINE, SUMMARYLINE,
+	{ MENUITEMTYPE_SELECTABLE, 0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Hit Locations", 0, (void *)&g_GauntletHitsDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Weapons Used", 0, (void *)&g_GauntletWeaponsDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Main Menu", 0, NULL },
@@ -924,10 +1044,20 @@ void randomMenuSummaryPush(void)
 	const u32 prevplayernum = g_MpPlayerNum;
 
 	modCareerSummaryText(g_GauntletSummaryText, g_GauntletSummaryTitle, sizeof(g_GauntletSummaryTitle));
+	modCareerSummaryHitsText(g_GauntletHitsText);
+	modCareerSummaryWeaponsText(g_GauntletWeaponsText);
 	g_GauntletSummaryDialog.title = (uintptr_t)g_GauntletSummaryTitle;
 
-	for (s32 i = 0; i < 6; i++) {
+	for (s32 i = 0; i < MODCAREER_SUMMARY_LINES; i++) {
 		g_GauntletSummaryItems[i].param2 = (uintptr_t)g_GauntletSummaryText[i];
+	}
+
+	for (s32 i = 0; i < MODCAREER_HITS_LINES; i++) {
+		g_GauntletHitsItems[i].param2 = (uintptr_t)g_GauntletHitsText[i];
+	}
+
+	for (s32 i = 0; i < MODCAREER_WEAPONS_LINES; i++) {
+		g_GauntletWeaponsItems[i].param2 = (uintptr_t)g_GauntletWeaponsText[i];
 	}
 
 	g_MpPlayerNum = 0;
@@ -958,6 +1088,83 @@ bool randomMenuGauntletPageShow(void)
 	menuPushDialog(&g_GauntletMenuDialog);
 	lvSetPaused(true);
 	pl->pausemode = PAUSEMODE_PAUSED;
+	g_MpPlayerNum = prevplayernum;
+
+	return true;
+}
+
+/**
+ * The intermission: a window at the start of each mission after the first,
+ * showing the mission just cleared on its own. Comes up before the briefing;
+ * Continue moves on to it.
+ */
+static char g_GauntletInterTitle[32];
+static char g_GauntletInterText[MODCAREER_INTERMISSION_LINES][MODCAREER_SUMMARY_LINELEN];
+
+static MenuItemHandlerResult menuhandlerGauntletInter(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		modCareerIntermissionAck();
+	}
+
+	return 0;
+}
+
+static struct menuitem g_GauntletInterItems[] = {
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYLINE, SUMMARYLINE,
+	{ MENUITEMTYPE_SELECTABLE, 0,
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Continue", 0, menuhandlerGauntletInter },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_GauntletInterDialog = {
+	MENUDIALOGTYPE_SUCCESS, 0, g_GauntletInterItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
+};
+
+/** True while the intermission is up; opens it when the game is in a state to take it. */
+bool randomMenuIntermissionShow(void)
+{
+	const s32 prevplayernum = g_MpPlayerNum;
+	struct player *pl = g_Vars.currentplayer;
+	const s32 pnum = g_Vars.currentplayernum;
+	const s32 menu = g_Vars.mplayerisrunning ? g_Vars.playerstats[pnum].mpindex : 0;
+
+	if (menu < 0 || menu >= MAX_PLAYERS) {
+		return false;
+	}
+
+	if (g_Menus[menu].curdialog != NULL) {
+		return g_Menus[menu].curdialog->definition == &g_GauntletInterDialog;
+	}
+
+	if (!pl || !pl->prop || pl->isdead || g_Vars.in_cutscene || g_Menus[menu].openinhibit != 0
+			|| pl->pausemode != PAUSEMODE_UNPAUSED) {
+		return false;
+	}
+
+	modCareerIntermissionText(g_GauntletInterText, g_GauntletInterTitle, sizeof(g_GauntletInterTitle));
+	g_GauntletInterDialog.title = (uintptr_t)g_GauntletInterTitle;
+
+	for (s32 i = 0; i < MODCAREER_INTERMISSION_LINES; i++) {
+		g_GauntletInterItems[i].param2 = (uintptr_t)g_GauntletInterText[i];
+	}
+
+	if (!g_Vars.mplayerisrunning) {
+		g_MpPlayerNum = 0;
+		g_Menus[0].playernum = 0;
+		menuPushRootDialog(&g_GauntletInterDialog, MENUROOT_MAINMENU);
+		lvSetPaused(true);
+		pl->pausemode = PAUSEMODE_PAUSED;
+	} else {
+		g_MpPlayerNum = menu;
+		g_Menus[menu].playernum = pnum;
+		menuPushRootDialog(&g_GauntletInterDialog, MENUROOT_MPPAUSE);
+	}
+
 	g_MpPlayerNum = prevplayernum;
 
 	return true;
@@ -2155,7 +2362,8 @@ static MenuItemHandlerResult menuhandlerSpawnEditGe(s32 operation, struct menuit
 #define SPAWNEDIT_GAME_PD     0
 #define SPAWNEDIT_GAME_GE     1
 #define SPAWNEDIT_GAME_COMBAT 2
-#define SPAWNEDIT_NUMGAMES    3
+#define SPAWNEDIT_GAME_CUSTOM 3
+#define SPAWNEDIT_NUMGAMES    4
 
 static s32 g_PerfectRandomSpawnEditGame;
 static s32 g_PerfectRandomSpawnEditMap;
@@ -2191,6 +2399,8 @@ static s32 spawnEditMapCount(void)
 		return NUM_SOLOSTAGES;
 	case SPAWNEDIT_GAME_GE:
 		return gelevelsCount();
+	case SPAWNEDIT_GAME_CUSTOM:
+		return customLevelsCount();
 	default:
 		while (spawnEditArenaAt(n) >= 0) {
 			n++;
@@ -2210,6 +2420,8 @@ static s32 spawnEditStage(void)
 		return i >= 0 && i < NUM_SOLOSTAGES ? (s32)g_SoloStages[i].stagenum : 0;
 	case SPAWNEDIT_GAME_GE:
 		return i >= 0 && i < gelevelsCount() ? gelevelsStageAt(i) : 0;
+	case SPAWNEDIT_GAME_CUSTOM:
+		return customLevelsStageAt(i);
 	default:
 		i = spawnEditArenaAt(i);
 		return i >= 0 ? g_MpArenas[i].stagenum : 0;
@@ -2218,7 +2430,7 @@ static s32 spawnEditStage(void)
 
 static MenuItemHandlerResult menuhandlerSpawnEditGame(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-	static const char *names[SPAWNEDIT_NUMGAMES] = { "Perfect Dark", "GoldenEye", "Combat Simulator" };
+	static const char *names[SPAWNEDIT_NUMGAMES] = { "Perfect Dark", "GoldenEye", "Combat Simulator", "Custom Levels" };
 
 	switch (operation) {
 	case MENUOP_GETOPTIONCOUNT:
@@ -2262,6 +2474,10 @@ static MenuItemHandlerResult menuhandlerSpawnEditMap(s32 operation, struct menui
 		case SPAWNEDIT_GAME_GE: {
 			const char *name = i >= 0 && i < gelevelsCount() ? gelevelsName(gelevelsStageAt(i)) : NULL;
 			return (intptr_t)(name ? name : "(run tools/geconvert first)");
+		}
+		case SPAWNEDIT_GAME_CUSTOM: {
+			const char *name = customLevelsName(customLevelsStageAt(i));
+			return (intptr_t)(name ? name : "(none)");
 		}
 		default:
 			i = spawnEditArenaAt(i);
@@ -2402,6 +2618,8 @@ static struct menuitem g_PerfectRandomSingleMissionItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Combat Sim Mission", 0, (void *)&g_PerfectRandomArenaMenuDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Custom Levels", 0, (void *)&g_CustomLevelDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Generated Levels (experimental)", 0, (void *)&g_PerfectRandomGeneratedLevelDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Rogue Difficulty", 0, (void *)&g_PerfectRandomDifficultyDialog },
@@ -2464,11 +2682,56 @@ static struct menuitem g_PerfectRandomMenuItems[] = {
 	{ MENUITEMTYPE_END },
 };
 
+/**
+ * The welcome page: comes up once per agent profile, the first time that
+ * profile opens Perfect Rogue from the main menu. The "seen" bit lives in the
+ * agent's own save (GAMEFILEFLAG_ROGUE_WELCOMESEEN), so a new profile gets
+ * the page again (gamefileLoadDefaults clears the flags). The two quick
+ * grenade keys can be set right here.
+ */
+extern MenuItemHandlerResult menuhandlerBindQuick(s32 operation, struct menuitem *item, union handlerdata *data); // optionsmenu.c
+
+static struct menuitem g_RogueWelcomeItems[] = {
+	CREDITLINE("Welcome to Perfect Rogue."),
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	CREDITLINE("Kill Objective targets, knock out pacify targets"),
+	CREDITLINE("Change NPC models in the options menu"),
+	{ MENUITEMTYPE_DROPDOWN, CK_QUICK_GRENADE, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Pick quick grenade", 0, menuhandlerBindQuick },
+	{ MENUITEMTYPE_DROPDOWN, CK_CYCLE_GRENADE, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Pick quick grenade swap", 0, menuhandlerBindQuick },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	CREDITLINE("See how long you can last."),
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_SELECTABLE, 0,
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Continue", 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_RogueWelcomeDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Welcome", g_RogueWelcomeItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
+/** The Perfect Rogue page: on its first tick of the first visit the welcome page opens over it. */
+static MenuDialogHandlerResult menudialogPerfectRogue(s32 operation, struct menudialogdef *dialog, union handlerdata *data)
+{
+	if (operation == MENUOP_TICK && !gamefileHasFlag(GAMEFILEFLAG_ROGUE_WELCOMESEEN) && g_Menus[g_MpPlayerNum].curdialog
+			&& g_Menus[g_MpPlayerNum].curdialog->definition == dialog) {
+		gamefileSetFlag(GAMEFILEFLAG_ROGUE_WELCOMESEEN);
+		menuPushDialog(&g_RogueWelcomeDialog);
+		filemgrSaveOrLoad(&g_GameFileGuid, FILEOP_SAVE_GAME_000, 0); // keep the bit in the agent's save
+	}
+
+	return 0;
+}
+
 struct menudialogdef g_PerfectRandomMenuDialog = {
 	MENUDIALOGTYPE_DEFAULT,
 	(uintptr_t)"Perfect Rogue",
 	g_PerfectRandomMenuItems,
-	NULL,
+	menudialogPerfectRogue,
 	MENUDIALOGFLAG_LITERAL_TEXT,
 	NULL,
 };

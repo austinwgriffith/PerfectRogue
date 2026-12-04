@@ -190,6 +190,7 @@ static s32 g_ModAlarmReserve = 0;
 static s32 g_ModAlarmPunishmentPending;
 static s32 g_ModAlarmPunishmentNext60;
 static bool g_ModAlarmSpawningPunishment;
+static s32 g_ModAlarmAssassinsPending; // event punishment guards still to arrive as cloaked assassins
 static bool g_ModAlarmPadGraph = false; // this stage's waypoints are modAlarmBuildPadWaypoints()'s
 
 #ifndef PLATFORM_N64
@@ -1953,6 +1954,7 @@ void modAlarmReset(void)
 	g_ModAlarmPunishmentPending = 0;
 	g_ModAlarmPunishmentNext60 = 0;
 	g_ModAlarmSpawningPunishment = false;
+	g_ModAlarmAssassinsPending = 0;
 
 	for (i = 0; i < MODALARM_MAXGUARDS; i++) {
 		g_ModAlarmGuards[i].chr = NULL;
@@ -2739,7 +2741,12 @@ static bool modAlarmSpawnOne(const void *tmpl)
 		}
 
 		s32 assassinpistol = -1;
-		if (modRandomAssassinCloakActive() && rngRandom() % 4 == 0) {
+		if (g_ModAlarmSpawningPunishment && g_ModAlarmAssassinsPending > 0 && modRandomAssassinCloakActive()) {
+			// an event assassin: always cloaked until it fires, with a silenced Falcon 2
+			g_ModAlarmAssassinsPending--;
+			assassinpistol = WEAPON_FALCON2_SILENCER;
+			chr->hidden2 |= CHRH2FLAG_ASSASSINCLOAK;
+		} else if (modRandomAssassinCloakActive() && rngRandom() % 4 == 0) {
 			assassinpistol = g_ModAlarmPistols[rngRandom() % ARRAYCOUNT(g_ModAlarmPistols)];
 			chr->hidden2 |= CHRH2FLAG_ASSASSINCLOAK;
 		}
@@ -2837,6 +2844,35 @@ void modAlarmStartCivilianPunishment(void)
 #ifndef PLATFORM_N64
 	sysLogPrintf(0, "civilian: punishment queued 8 guards (%d pending)", g_ModAlarmPunishmentPending);
 #endif
+}
+
+/** Punishment guards on demand (the Invisible assassins event): the same queue a civilian kill feeds. */
+void modAlarmQueuePunishment(s32 count)
+{
+	if (!modRandomHasReinforcements() || count <= 0) return;
+	if (g_ModAlarmPunishmentPending == 0) g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(120);
+	g_ModAlarmPunishmentPending += count;
+#ifndef PLATFORM_N64
+	sysLogPrintf(0, "event: %d punishment guards queued (%d pending)", count, g_ModAlarmPunishmentPending);
+#endif
+}
+
+/**
+ * Punishment guards for the Invisible assassins event. They come through the
+ * same queue, but each of these arrives cloaked (until it fires) with a
+ * silenced Falcon 2, for as long as the event lasts.
+ */
+void modAlarmQueueAssassins(s32 count)
+{
+	if (!modRandomHasReinforcements() || count <= 0) return;
+	g_ModAlarmAssassinsPending += count;
+	modAlarmQueuePunishment(count);
+}
+
+/** The event is over: guards still queued come as ordinary punishment guards. */
+void modAlarmEndAssassins(void)
+{
+	g_ModAlarmAssassinsPending = 0;
 }
 
 void modAlarmRecordGuardKill(s32 aplayernum)

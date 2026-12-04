@@ -1,0 +1,6 @@
+PerfectRandomSpawns 1
+stage 0x2f
+name objective-test
+objective 27.8 10.0 2659.6 -1.3647 7
+escape 406.8 10.0 2676.0 -1.5231 7
+guard -3726.0 83.5 2291.0 0.7855 32

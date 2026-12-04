@@ -151,7 +151,7 @@ u32 langGetLangBankIndexFromStagenum(s32 stagenum)
 
 #ifndef PLATFORM_N64
 	// MOD: GoldenEye levels have no text bank of their own (gelevels.c)
-	if (gelevelsIsStage(stagenum) || levelgenIsStage(stagenum)) {
+	if (gelevelsIsStage(stagenum) || customLevelsName(stagenum) || levelgenIsStage(stagenum)) {
 		stagenum = STAGE_MP_SKEDAR;
 	}
 #endif

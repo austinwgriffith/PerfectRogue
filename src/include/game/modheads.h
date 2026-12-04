@@ -31,6 +31,7 @@
 #define MODHEADS_MAX         64
 #define MODHEADS_SRCMOD_BASE 0xc0 // tex->srcmod is 8 bits; mods use 1 + their dir index
 #define MODHEADS_DIR         "$E/mods/CustomModels/perfect-random-heads"
+#define MODHEADS_BUILTIN_DIR "$E/data/builtin-female-heads"
 #define MODHEADS_PACKED_BASE (-100) // a head in a packed setup record: -100 - slot
 
 // One character per head ID. An empty string uses the default pool.

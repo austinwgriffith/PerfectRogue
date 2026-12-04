@@ -1199,7 +1199,7 @@
 #define GAMEFILEFLAG_HOWTO_DOORS          0x49
 #define GAMEFILEFLAG_HOWTO_ELEVATORS      0x4a
 #define GAMEFILEFLAG_HOWTO_TERMINALS      0x4b
-#define GAMEFILEFLAG_4C                   0x4c
+#define GAMEFILEFLAG_ROGUE_WELCOMESEEN    0x4c // MOD: this agent has been shown Perfect Rogue's welcome page (was unused)
 #define GAMEFILEFLAG_4D                   0x4d
 #define GAMEFILEFLAG_4E                   0x4e
 

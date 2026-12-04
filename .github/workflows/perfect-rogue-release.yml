@@ -55,9 +55,6 @@ jobs:
           - runner: macos-15-intel
             platform: macOS-x86_64
             arch: x86_64
-          - runner: macos-15
-            platform: macOS-arm64
-            arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -158,9 +155,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Perfect Rogue beta build ${{ github.run_number }}
           body: |
-            Windows, Linux, and macOS builds of Perfect Rogue.
+            Windows, Linux, and Intel macOS builds of Perfect Rogue.
 
-            - Monumental performance improvments
+            - Extensive gameplay improvments
+            - New UI
 
             HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
 

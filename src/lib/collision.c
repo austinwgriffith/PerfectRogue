@@ -15,6 +15,7 @@
 #include "data.h"
 #include "types.h"
 #include "system.h"
+#include "game/modaiperf.h" // MOD: AI cost log
 
 #define SURFACE_FLOOR   0
 #define SURFACE_CEILING 1
@@ -2237,7 +2238,7 @@ bool cd0002a13c(struct coord *pos, f32 radius, f32 ymax, f32 ymin, RoomNum *room
 	return false;
 }
 
-f32 cdFindGroundInfoAtCyl(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol,
+static f32 cdFindGroundInfoAtCylAip(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol,
 		u8 *floortype, u16 *floorflags, RoomNum *floorroom, s32 *inlift, struct prop **lift)
 {
 	struct collision collisions[21];
@@ -2289,6 +2290,16 @@ f32 cdFindGroundInfoAtCyl(struct coord *pos, f32 radius, RoomNum *rooms, u16 *fl
 	return ground;
 }
 
+f32 cdFindGroundInfoAtCyl(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol,
+		u8 *floortype, u16 *floorflags, RoomNum *floorroom, s32 *inlift, struct prop **lift)
+{
+	f32 result;
+	AIP_ENTER(AIP_GROUND);
+	result = cdFindGroundInfoAtCylAip(pos, radius, rooms, floorcol, floortype, floorflags, floorroom, inlift, lift);
+	AIP_LEAVE(AIP_GROUND);
+	return result;
+}
+
 /**
  * This function must come immediately after cdFindGroundInfoAtCyl.
  *
@@ -2301,12 +2312,21 @@ f32 cdReturnZero(void)
 	return 0;
 }
 
-f32 cdFindGroundAtCyl(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol, u8 *floortype)
+static f32 cdFindGroundAtCylAip(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol, u8 *floortype)
 {
 	return cdFindGroundInfoAtCyl(pos, radius, rooms, floorcol, floortype, NULL, NULL, NULL, NULL);
 }
 
-f32 cdFindFloorYColourTypeAtPos(struct coord *pos, RoomNum *rooms, u16 *floorcol, u8 *floortype)
+f32 cdFindGroundAtCyl(struct coord *pos, f32 radius, RoomNum *rooms, u16 *floorcol, u8 *floortype)
+{
+	f32 result;
+	AIP_ENTER(AIP_GROUND);
+	result = cdFindGroundAtCylAip(pos, radius, rooms, floorcol, floortype);
+	AIP_LEAVE(AIP_GROUND);
+	return result;
+}
+
+static f32 cdFindFloorYColourTypeAtPosAip(struct coord *pos, RoomNum *rooms, u16 *floorcol, u8 *floortype)
 {
 	struct geo *geo;
 	RoomNum sp30[2];
@@ -2330,7 +2350,16 @@ f32 cdFindFloorYColourTypeAtPos(struct coord *pos, RoomNum *rooms, u16 *floorcol
 	return result;
 }
 
-s32 cdFindFloorRoomAtPos(struct coord *pos, RoomNum *nearrooms)
+f32 cdFindFloorYColourTypeAtPos(struct coord *pos, RoomNum *rooms, u16 *floorcol, u8 *floortype)
+{
+	f32 result;
+	AIP_ENTER(AIP_GROUND);
+	result = cdFindFloorYColourTypeAtPosAip(pos, rooms, floorcol, floortype);
+	AIP_LEAVE(AIP_GROUND);
+	return result;
+}
+
+static s32 cdFindFloorRoomAtPosAip(struct coord *pos, RoomNum *nearrooms)
 {
 	struct geo *geo;
 	RoomNum room;
@@ -2339,6 +2368,15 @@ s32 cdFindFloorRoomAtPos(struct coord *pos, RoomNum *nearrooms)
 	cdFindClosestVertical(pos, nearrooms, GEOFLAG_FLOOR1 | GEOFLAG_FLOOR2, &geo, &room, &sp2c, 0, SURFACE_FLOOR);
 
 	return room;
+}
+
+s32 cdFindFloorRoomAtPos(struct coord *pos, RoomNum *nearrooms)
+{
+	s32 result;
+	AIP_ENTER(AIP_GROUND);
+	result = cdFindFloorRoomAtPosAip(pos, nearrooms);
+	AIP_LEAVE(AIP_GROUND);
+	return result;
 }
 
 #if VERSION >= VERSION_NTSC_1_0
@@ -2446,7 +2484,7 @@ RoomNum cdFindCeilingRoomYColourFlagsNormalAtPos(struct coord *pos, RoomNum *roo
 /**
  * Tests if a cylinder volume fits in the given position.
  */
-s32 cdTestVolume(struct coord *pos, f32 width, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+static s32 cdTestVolumeAip(struct coord *pos, f32 width, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
 {
 	struct collision collisions[2];
 	bool result = true;
@@ -2461,7 +2499,16 @@ s32 cdTestVolume(struct coord *pos, f32 width, RoomNum *rooms, s32 types, bool c
 	return result;
 }
 
-s32 cdExamCylMove01(struct coord *pos, struct coord *pos2, f32 radius, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+s32 cdTestVolume(struct coord *pos, f32 width, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+{
+	s32 result;
+	AIP_ENTER(AIP_MOVE);
+	result = cdTestVolumeAip(pos, width, rooms, types, checkvertical, ymax, ymin);
+	AIP_LEAVE(AIP_MOVE);
+	return result;
+}
+
+static s32 cdExamCylMove01Aip(struct coord *pos, struct coord *pos2, f32 radius, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
 {
 	struct collision collisions[2];
 	s32 cdresult;
@@ -2526,7 +2573,16 @@ s32 cdExamCylMove01(struct coord *pos, struct coord *pos2, f32 radius, RoomNum *
 	return cdresult;
 }
 
-s32 cdExamCylMove02(struct coord *origpos, struct coord *dstpos, f32 width, RoomNum *dstrooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+s32 cdExamCylMove01(struct coord *pos, struct coord *pos2, f32 radius, RoomNum *rooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+{
+	s32 result;
+	AIP_ENTER(AIP_MOVE);
+	result = cdExamCylMove01Aip(pos, pos2, radius, rooms, types, checkvertical, ymax, ymin);
+	AIP_LEAVE(AIP_MOVE);
+	return result;
+}
+
+static s32 cdExamCylMove02Aip(struct coord *origpos, struct coord *dstpos, f32 width, RoomNum *dstrooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
 {
 	struct collision collisions[21];
 	struct coord dist;
@@ -2544,6 +2600,15 @@ s32 cdExamCylMove02(struct coord *origpos, struct coord *dstpos, f32 width, Room
 		cd0002901c(origpos, &dist, width, collisions);
 	}
 
+	return result;
+}
+
+s32 cdExamCylMove02(struct coord *origpos, struct coord *dstpos, f32 width, RoomNum *dstrooms, s32 types, bool checkvertical, f32 ymax, f32 ymin)
+{
+	s32 result;
+	AIP_ENTER(AIP_MOVE);
+	result = cdExamCylMove02Aip(origpos, dstpos, width, dstrooms, types, checkvertical, ymax, ymin);
+	AIP_LEAVE(AIP_MOVE);
 	return result;
 }
 
@@ -3394,7 +3459,7 @@ bool cdExamAToBGeolist(u8 *start, u8 *end, struct coord *arg2, struct coord *arg
 	return !result;
 }
 
-bool cdTestAToB(struct coord *pos, struct coord *coord2, RoomNum *rooms, u32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
+static bool cdTestAToBAip(struct coord *pos, struct coord *coord2, RoomNum *rooms, u32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
 {
 	s32 roomnum;
 	RoomNum *roomptr;
@@ -3448,7 +3513,16 @@ bool cdTestAToB(struct coord *pos, struct coord *coord2, RoomNum *rooms, u32 typ
 	return true;
 }
 
-s32 cdExamAToB(struct coord *arg0, struct coord *arg1, RoomNum *rooms, s32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
+bool cdTestAToB(struct coord *pos, struct coord *coord2, RoomNum *rooms, u32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
+{
+	bool result;
+	AIP_ENTER(AIP_RAY);
+	result = cdTestAToBAip(pos, coord2, rooms, types, geoflags, checkvertical, arg6, ymax, ymin);
+	AIP_LEAVE(AIP_RAY);
+	return result;
+}
+
+static s32 cdExamAToBAip(struct coord *arg0, struct coord *arg1, RoomNum *rooms, s32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
 {
 	s32 roomnum;
 	RoomNum *roomptr;
@@ -3506,6 +3580,15 @@ s32 cdExamAToB(struct coord *arg0, struct coord *arg1, RoomNum *rooms, s32 types
 	}
 
 	return !sp2c0;
+}
+
+s32 cdExamAToB(struct coord *arg0, struct coord *arg1, RoomNum *rooms, s32 types, u16 geoflags, bool checkvertical, s32 arg6, f32 ymax, f32 ymin)
+{
+	s32 result;
+	AIP_ENTER(AIP_RAY);
+	result = cdExamAToBAip(arg0, arg1, rooms, types, geoflags, checkvertical, arg6, ymax, ymin);
+	AIP_LEAVE(AIP_RAY);
+	return result;
 }
 
 bool cdTestCylMove01(struct coord *pos, RoomNum *rooms, struct coord *targetpos, u32 types, u32 arg4, f32 ymax, f32 ymin)
@@ -3627,7 +3710,7 @@ s32 cdExamCylMove08(struct coord *arg0, RoomNum *arg1, struct coord *arg2, RoomN
 	return result;
 }
 
-bool cdTestLos03(struct coord *viewpos, RoomNum *rooms, struct coord *targetpos, u32 types, u16 geoflags)
+static bool cdTestLos03Aip(struct coord *viewpos, RoomNum *rooms, struct coord *targetpos, u32 types, u16 geoflags)
 {
 	RoomNum sp44[21];
 	RoomNum sp34[8];
@@ -3637,12 +3720,21 @@ bool cdTestLos03(struct coord *viewpos, RoomNum *rooms, struct coord *targetpos,
 	return cdTestAToB(viewpos, targetpos, sp44, types, geoflags, CHECKVERTICAL_YES, 1, 0, 0);
 }
 
+bool cdTestLos03(struct coord *viewpos, RoomNum *rooms, struct coord *targetpos, u32 types, u16 geoflags)
+{
+	bool result;
+	AIP_ENTER(AIP_LOS);
+	result = cdTestLos03Aip(viewpos, rooms, targetpos, types, geoflags);
+	AIP_LEAVE(AIP_LOS);
+	return result;
+}
+
 bool cdTestLos04(struct coord *frompos, RoomNum *fromrooms, struct coord *topos, s32 types)
 {
 	return cdTestLos03(frompos, fromrooms, topos, types, GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT | GEOFLAG_BLOCK_SHOOT);
 }
 
-bool cdTestLos05(struct coord *coord, RoomNum *rooms, struct coord *coord2, RoomNum *rooms2, s32 types, u16 geoflags)
+static bool cdTestLos05Aip(struct coord *coord, RoomNum *rooms, struct coord *coord2, RoomNum *rooms2, s32 types, u16 geoflags)
 {
 	bool result;
 	RoomNum sp44[20];
@@ -3659,12 +3751,21 @@ bool cdTestLos05(struct coord *coord, RoomNum *rooms, struct coord *coord2, Room
 	return result;
 }
 
+bool cdTestLos05(struct coord *coord, RoomNum *rooms, struct coord *coord2, RoomNum *rooms2, s32 types, u16 geoflags)
+{
+	bool result;
+	AIP_ENTER(AIP_LOS);
+	result = cdTestLos05Aip(coord, rooms, coord2, rooms2, types, geoflags);
+	AIP_LEAVE(AIP_LOS);
+	return result;
+}
+
 bool cdTestLos06(struct coord *arg0, RoomNum *rooms1, struct coord *arg2, RoomNum *rooms2, u32 types)
 {
 	return cdTestLos05(arg0, rooms1, arg2, rooms2, types, GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT | GEOFLAG_BLOCK_SHOOT);
 }
 
-bool cdTestLos07(struct coord *pos, RoomNum *rooms, struct coord *pos2, RoomNum *rooms2, RoomNum *rooms3, u32 types, u16 geoflags)
+static bool cdTestLos07Aip(struct coord *pos, RoomNum *rooms, struct coord *pos2, RoomNum *rooms2, RoomNum *rooms3, u32 types, u16 geoflags)
 {
 	bool result;
 	RoomNum sp34[20];
@@ -3680,7 +3781,16 @@ bool cdTestLos07(struct coord *pos, RoomNum *rooms, struct coord *pos2, RoomNum 
 	return result;
 }
 
-s32 cdExamLos08(struct coord *pos, RoomNum *rooms, struct coord *pos2, u32 types, u16 geoflags)
+bool cdTestLos07(struct coord *pos, RoomNum *rooms, struct coord *pos2, RoomNum *rooms2, RoomNum *rooms3, u32 types, u16 geoflags)
+{
+	bool result;
+	AIP_ENTER(AIP_LOS);
+	result = cdTestLos07Aip(pos, rooms, pos2, rooms2, rooms3, types, geoflags);
+	AIP_LEAVE(AIP_LOS);
+	return result;
+}
+
+static s32 cdExamLos08Aip(struct coord *pos, RoomNum *rooms, struct coord *pos2, u32 types, u16 geoflags)
 {
 	RoomNum sp44[21];
 	RoomNum sp34[8];
@@ -3690,18 +3800,36 @@ s32 cdExamLos08(struct coord *pos, RoomNum *rooms, struct coord *pos2, u32 types
 	return cdExamAToB(pos, pos2, sp44, types, geoflags, CHECKVERTICAL_YES, 1, 0, 0);
 }
 
+s32 cdExamLos08(struct coord *pos, RoomNum *rooms, struct coord *pos2, u32 types, u16 geoflags)
+{
+	s32 result;
+	AIP_ENTER(AIP_LOS);
+	result = cdExamLos08Aip(pos, rooms, pos2, types, geoflags);
+	AIP_LEAVE(AIP_LOS);
+	return result;
+}
+
 s32 cdExamLos09(struct coord *pos, RoomNum *rooms, struct coord *pos2, u32 types)
 {
 	return cdExamLos08(pos, rooms, pos2, types, GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT | GEOFLAG_BLOCK_SHOOT);
 }
 
-s32 cdTestLos10(struct coord *arg0, RoomNum *arg1, struct coord *arg2, RoomNum *arg3, u32 types, u16 geoflags)
+static s32 cdTestLos10Aip(struct coord *arg0, RoomNum *arg1, struct coord *arg2, RoomNum *arg3, u32 types, u16 geoflags)
 {
 	RoomNum rooms[21];
 
 	portal00018148(arg0, arg2, arg1, arg3, rooms, 20);
 
 	return cdTestAToB(arg0, arg2, rooms, types, geoflags, CHECKVERTICAL_YES, 1, 0, 0);
+}
+
+s32 cdTestLos10(struct coord *arg0, RoomNum *arg1, struct coord *arg2, RoomNum *arg3, u32 types, u16 geoflags)
+{
+	s32 result;
+	AIP_ENTER(AIP_LOS);
+	result = cdTestLos10Aip(arg0, arg1, arg2, arg3, types, geoflags);
+	AIP_LEAVE(AIP_LOS);
+	return result;
 }
 
 s32 cdTestLos11(struct coord *arg0, RoomNum *arg1, struct coord *arg2, RoomNum *arg3, u32 types)

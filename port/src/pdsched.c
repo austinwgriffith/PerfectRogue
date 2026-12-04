@@ -382,7 +382,7 @@ void schedResetArtifacts(void)
 	// MOD: split-screen glares (fix) - only stages with a level loaded: the
 	// credits and the boot/menu stages above STAGE_TITLE have no rooms
 	// (g_Rooms is NULL before the first level, or the last level's)
-	if (g_Vars.stagenum < STAGE_TITLE && g_Rooms != NULL) {
+	if (STAGE_IS_LEVEL(g_Vars.stagenum) && g_Rooms != NULL) {
 		for (s32 i = 1; i < g_Vars.roomcount; i++) {
 			numlights += g_Rooms[i].numlights;
 		}

@@ -22,13 +22,14 @@
 #define MODCAREER_KIND_GE    1 // a GoldenEye mission (GE Plus)
 #define MODCAREER_KIND_ARENA 2 // a Combat Simulator map
 #define MODCAREER_KIND_GEN   3 // a generated level (levelgenstage.c)
-#define MODCAREER_NUMKINDS   4
+#define MODCAREER_KIND_CUSTOM 4
+#define MODCAREER_NUMKINDS   5
 #define MODCAREER_MAXPOOL    256
 
 // The gauntlet's settings, saved in pd.ini (port/src/main.c) and edited from
 // the Perfect Random > Gauntlet page.
 extern s32 g_ModCareerLength;
-extern s32 g_ModCareerBest;         // most missions cleared in one run
+extern s32 g_ModCareerBest;         // most missions cleared in one Perfect Agent run
 extern s32 g_ModCareerHideUnfunMaps;
 #define MODCAREER_NUMEVENTS 7
 #define MODCAREER_BASE_WAVE_SIZE 2
@@ -114,8 +115,8 @@ void modCareerBoonTake(s32 slot);     // the player's pick (an offer slot)
 enum {
 	MODCAREER_PERM_THROWABLES, // Double Starting Throwables
 	MODCAREER_PERM_PHONE,      // Free Friend Phone (every mission)
-	MODCAREER_PERM_CIVS,       // Free Arm the Civs (every mission)
-	MODCAREER_PERM_CIVSHIELD,  // 50% more shield on a civilian kill
+	MODCAREER_PERM_CIVS,       // Free Riot Button (every mission)
+	MODCAREER_PERM_CIVSHIELD,  // double the shield a civilian kill gives
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
 	MODCAREER_PERM_PSYCHOSIS_KNIVES,
 	MODCAREER_PERM_COUNT
@@ -126,12 +127,12 @@ const char *modCareerPermLabel(s32 slot);
 void modCareerPermTake(s32 slot);
 bool modCareerHasPerm(s32 perm);
 s32 modCareerThrowableScale(void);     // 2 with Double Starting Throwables
-f32 modCareerCivShieldScale(void);     // 1.5 with 50% More Shield on Civ Kill
+f32 modCareerCivShieldScale(void);     // 2.0 with Double Civ Shields
 // Mine Layer: 4 enemies killed by one of the player's grenades earns it as an offer next mission.
 void modCareerGrenadeExploding(bool on); // a player grenade is exploding: explosions made now are its
 s16 modCareerGrenadeTag(void);           // the id to give an explosion being made
 void modCareerGrenadeSource(s16 id);     // damage from this grenade's explosion is being dealt (0: not)
-bool modCareerSpendCharge(s32 weaponnum); // a Friend Phone / Arm The Civs was used: true if another is left (keep the item)
+bool modCareerSpendCharge(s32 weaponnum); // a Friend Phone / Riot Button was used: true if another is left (keep the item)
 void modCareerCloakReward(void);
 void modCareerAlienWarReward(bool maian); // offer a faction reward on the next map
 void modCareerBlondReward(void); // offer the Devastator boon on the next map
@@ -142,7 +143,24 @@ bool modCareerLeaveToGauntletPage(void); // the closing screen's button: back to
 bool modCareerGauntletPageDue(void);
 void modCareerGauntletPageDone(void);
 bool modCareerSummaryTake(bool *won); // true once after a gauntlet ends: show its closing screen
-void modCareerSummaryText(char lines[][64], char *title, size_t titlesize);
+#define MODCAREER_SUMMARY_LINES 12
+#define MODCAREER_SUMMARY_LINELEN 72
+#define MODCAREER_HITS_LINES 6
+#define MODCAREER_WEAPONS_LINES 6
+void modCareerSummaryText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize); // page 1: the run
+void modCareerSummaryHitsText(char lines[][MODCAREER_SUMMARY_LINELEN]);    // page 2: where the player's hits landed
+void modCareerSummaryWeaponsText(char lines[][MODCAREER_SUMMARY_LINELEN]); // page 3: the weapons most used on NPCs
+// The intermission: after a mission is cleared, a window at the start of the next one shows that mission's stats alone.
+#define MODCAREER_INTERMISSION_LINES 14
+bool modCareerIntermissionPending(void);
+void modCareerIntermissionAck(void); // its Continue button
+void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize);
+struct gset;
+struct prop;
+// The player's gun (or knife) hit an NPC, in the damage code.
+void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct prop *aprop, s32 hitpart);
+// The player is about to psychosis an NPC (call before the flag is set).
+void modCareerNotePsychosis(struct chrdata *chr, struct prop *aprop);
 bool modCareerObjectiveShield(void);   // the modifier gives kill targets shields
 void modCareerModsText(char *buf, size_t size); // "Modifiers: ..." for the briefing
 void modCareerTickMods(void);          // once a frame: the enemy modifiers

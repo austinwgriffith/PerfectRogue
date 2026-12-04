@@ -13,6 +13,7 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "levelgenstage.h"
+#include "game/modaiperf.h" // MOD: AI cost log
 #endif
 
 /**
@@ -76,7 +77,7 @@ void navSetSeed(u32 upper, u32 lower)
  * The function will return NULL if there are no waypoints at all within the
  * position's room or its neighbours.
  */
-struct waypoint *waypointFindClosestToPos(struct coord *pos, RoomNum *rooms)
+static struct waypoint *waypointFindClosestToPosAip(struct coord *pos, RoomNum *rooms)
 {
 	struct waypoint *closest = NULL;
 	struct waypoint *fallback = NULL;
@@ -253,6 +254,15 @@ struct waypoint *waypointFindClosestToPos(struct coord *pos, RoomNum *rooms)
 	}
 
 	return closest;
+}
+
+struct waypoint *waypointFindClosestToPos(struct coord *pos, RoomNum *rooms)
+{
+	struct waypoint * result;
+	AIP_ENTER(AIP_CLOSEWP);
+	result = waypointFindClosestToPosAip(pos, rooms);
+	AIP_LEAVE(AIP_CLOSEWP);
+	return result;
 }
 
 /**
@@ -650,7 +660,7 @@ void waypointFindSegmentIntoGroup(struct waygroup *fromgroup, struct waygroup *t
  *
  * The return value is the number of elements populated into the array.
  */
-s32 navFindRoute(struct waypoint *frompoint, struct waypoint *topoint, struct waypoint **arr, s32 arrlen)
+static s32 navFindRouteAip(struct waypoint *frompoint, struct waypoint *topoint, struct waypoint **arr, s32 arrlen)
 {
 	struct waypoint **arrptr = arr;
 	struct waygroup *groups = g_StageSetup.waygroups;
@@ -688,6 +698,15 @@ s32 navFindRoute(struct waypoint *frompoint, struct waypoint *topoint, struct wa
 	arrptr++;
 
 	return arrptr - arr;
+}
+
+s32 navFindRoute(struct waypoint *frompoint, struct waypoint *topoint, struct waypoint **arr, s32 arrlen)
+{
+	s32 result;
+	AIP_ENTER(AIP_ROUTE);
+	result = navFindRouteAip(frompoint, topoint, arr, arrlen);
+	AIP_LEAVE(AIP_ROUTE);
+	return result;
 }
 
 void waypointResetAllSteps(void)

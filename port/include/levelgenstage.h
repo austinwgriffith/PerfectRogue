@@ -85,6 +85,9 @@ void levelgenLoadTestTick(void);
 
 // --levelgen-tour SEED: the same hook walks the player through every room taking pictures
 extern bool g_LevelGenTour;
+extern const char *g_StageShotsFile;   // --stage-shots FILE (levelgenloadtest.c)
+extern bool g_LiftTest;                 // --levelgen-lifttest SEED (levelgenloadtest.c)
+extern u32 g_LiftTestSeed;
 
 // --levelgen-map: pictures of generated levels from above, then exit (main.c)
 s32 levelgenMapCommand(u32 seed, s32 size, s32 count);

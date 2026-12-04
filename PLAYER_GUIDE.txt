@@ -335,6 +335,9 @@ Contents
       0 shows it all the time.
     BodyAwarenessDrop=0
       Draws your body this much lower (0 to 60).
+    BodyAwarenessSkirt=24
+      Extra distance (0 to 80) a body in a dress or skirt is drawn behind the
+      view, since the skirt flares out in front of where trousers would be.
 
   [Ragdoll]
     RagdollDeathCamControl=1

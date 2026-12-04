@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "game/atan2f.h"
 #include "game/cheats.h"
 #include "game/lv.h"
 #include "game/chr.h"
@@ -250,5 +251,310 @@ void modStressTestTick(void)
 
 	if (now - g_St.measurestart >= (u64)g_StressSeconds * 1000000u) {
 		modStressFinish();
+	}
+}
+
+/* ---------------------------------------------------------------------
+ * Decal and corpse benchmark, run with:
+ *
+ *   pd.x86_64.exe --selftest-bench [TOTAL] [--bench-seconds S] [--bench-stage 0x32] [--bench-decals 0|1]
+ *
+ * (or double-click "Run Decal Benchmark.cmd", which runs it both ways and
+ * prints the two results side by side).
+ *
+ * Starts the stage as a Perfect Random mission, makes the player invincible and
+ * holds Warzone at TOTAL / 2 partners against TOTAL / 2 enemies (default 80 in
+ * all, at most 100): they spawn round the player, fight each other, and every
+ * one that dies is dealt again, so blood and bodies pile up for the whole run.
+ * The view follows the middle of the fight. The frame limiter is lifted.
+ *
+ * --bench-decals picks the decal limits for the run, so one build tests them all:
+ *   1  unlimited decals and blood, the game as shipped
+ *   0  blood unlimited only (Video.UnlimitedDecals off: no generic pool, no extra display list memory)
+ *   2  fully stock: 360 decals, no gore pool
+ * (Without it pd.ini decides.)
+ *
+ * Every five seconds it logs the frame rate, who is up, how many bodies and
+ * decals there are. At the end it logs one "BENCH RESULT" line and appends it
+ * to bench-results.txt. The run is split in thirds, because what the
+ * limit costs shows when the blood has piled up.
+ * --------------------------------------------------------------------- */
+
+s32 g_BenchTotal = 0;     // --selftest-bench [TOTAL]; 0 is off
+s32 g_BenchSeconds = 90;  // --bench-seconds
+s32 g_BenchStage = 0x32;  // --bench-stage
+s32 g_BenchDecals = -1;   // --bench-decals: -1 leaves pd.ini alone; 1 unlimited decals and blood (the game as shipped); 0 blood only; 2 fully stock limits
+s32 g_BenchStockBlood = 0; // 1: wallhitreset.c leaves the stock blood limits (--bench-decals 2)
+
+#define BENCH_MAXFRAMES 400000
+
+static struct {
+	s32 phase;
+	s32 waited;
+	s32 prevframe;
+	bool reloaded;
+	s32 perside;
+	u64 start;
+	u64 last;
+	u64 samplestart;
+	s32 sampleframes;
+	u64 samplesum;
+	u64 samplemax;
+	s32 frames;
+	u32 *dt; // every frame's time in microseconds
+	s32 peakfighters;
+	s32 peakcorpses;
+	u32 peakdecals;
+	u32 minfree;
+	s32 unlimited;
+	// what pd.ini had, put back before exiting (the game saves its settings on exit)
+	s32 origdecals;
+	s32 origfps;
+	s32 origmaxguards;
+	s32 origspawncount;
+} g_Bn;
+
+static void modBenchRestore(void)
+{
+	g_UnlimitedDecals = g_Bn.origdecals;
+	g_BenchStockBlood = 0;
+	videoSetFramerateLimit(g_Bn.origfps);
+	g_ModOptions.randommaxguards = g_Bn.origmaxguards;
+	g_ModOptions.randomspawncount = g_Bn.origspawncount;
+}
+
+/** Decals the game is holding: settled ones on the walls plus the ones still fading or growing. */
+static u32 modBenchDecals(void)
+{
+	return g_WallhitsNumSettled + g_WallhitsNumUsed;
+}
+
+static int modBenchCmpU32(const void *a, const void *b)
+{
+	u32 x = *(const u32 *)a;
+	u32 y = *(const u32 *)b;
+
+	return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static f32 modBenchAvgMs(const u32 *dt, s32 from, s32 to)
+{
+	u64 sum = 0;
+	s32 i;
+
+	if (to <= from) {
+		return 0.0f;
+	}
+
+	for (i = from; i < to; i++) {
+		sum += dt[i];
+	}
+
+	return (f32)sum / (to - from) / 1000.0f;
+}
+
+static void modBenchFinish(void)
+{
+	char line[512];
+	s32 n = g_Bn.frames;
+	f32 avg = modBenchAvgMs(g_Bn.dt, 0, n);
+	f32 t1 = modBenchAvgMs(g_Bn.dt, 0, n / 3);
+	f32 t2 = modBenchAvgMs(g_Bn.dt, n / 3, 2 * n / 3);
+	f32 t3 = modBenchAvgMs(g_Bn.dt, 2 * n / 3, n);
+	f32 p50 = 0, p95 = 0, p99 = 0, worst = 0;
+	s32 allies = 0, enemies = 0, corpses = 0;
+	struct coord centre = {0, 0, 0};
+	FILE *fp;
+
+	if (n > 0) {
+		// the thirds above are in time order; sort for the percentiles
+		u32 *sorted = malloc(sizeof(u32) * n);
+
+		if (sorted) {
+			memcpy(sorted, g_Bn.dt, sizeof(u32) * n);
+			qsort(sorted, n, sizeof(u32), modBenchCmpU32);
+			p50 = sorted[n / 2] / 1000.0f;
+			p95 = sorted[(s32)(n * 0.95f)] / 1000.0f;
+			p99 = sorted[(s32)(n * 0.99f)] / 1000.0f;
+			worst = sorted[n - 1] / 1000.0f;
+			free(sorted);
+		}
+	}
+
+	modRandomBenchCounts(&allies, &enemies, &corpses, &centre);
+
+	snprintf(line, sizeof(line),
+			"BENCH RESULT decals %s | %d fighters, %d s, %d frames | avg %.2f ms (%.0f fps), median %.2f, p95 %.2f, p99 %.2f, worst %.1f ms | "
+			"fps by third of the run: %.0f / %.0f / %.0f | end: %d bodies, %u decals stored (peak %u of %d slots), least stage memory free %u KB",
+			g_Bn.unlimited == 2 ? "STOCK (all limits)" : (g_Bn.unlimited ? "UNLIMITED (as shipped)" : "blood only"), g_Bn.perside * 2, g_BenchSeconds, n, avg, avg > 0 ? 1000.0f / avg : 0.0f, p50, p95, p99, worst,
+			t1 > 0 ? 1000.0f / t1 : 0.0f, t2 > 0 ? 1000.0f / t2 : 0.0f, t3 > 0 ? 1000.0f / t3 : 0.0f,
+			corpses, modBenchDecals(), g_Bn.peakdecals, (s32)g_WallhitsMax, g_Bn.minfree / 1024);
+	sysLogPrintf(LOG_NOTE, "%s", line);
+
+	fp = fopen("bench-results.txt", "a");
+
+	if (fp) {
+		fprintf(fp, "stage 0x%02x: %s\n", g_BenchStage, line);
+		fclose(fp);
+	}
+
+	modStressCheck(g_Bn.peakfighters * 10 >= g_Bn.perside * 2 * 8, "most of the fighters came up",
+			"fewer than 80% of the fighters were ever up");
+	modStressCheck(g_Bn.peakcorpses >= g_Bn.perside / 2, "the fighters killed each other", "hardly any bodies");
+	modStressCheck(n > 100, "enough frames were measured", "fewer than 100 frames");
+
+	sysLogPrintf(LOG_NOTE, "SELFTEST RESULT bench passed %d failed %d", g_St.passed, g_St.failed);
+	free(g_Bn.dt);
+	modBenchRestore();
+	exit(g_St.failed ? 1 : 0);
+}
+
+/** Called every tick from modRunTick(). */
+void modBenchTick(void)
+{
+	struct player *player = g_Vars.currentplayer;
+	u64 now;
+	s32 allies = 0, enemies = 0, corpses = 0;
+	struct coord centre;
+	u32 freemem;
+
+	if (g_BenchTotal <= 0 || player == NULL || player != g_Vars.bond) {
+		return;
+	}
+
+	if (g_Bn.phase == 0) {
+		if (g_Vars.lvframenum > 60) {
+			g_Bn.perside = g_BenchTotal / 2;
+
+			if (g_Bn.perside < 1) {
+				g_Bn.perside = 1;
+			}
+
+			if (g_Bn.perside > 50) {
+				g_Bn.perside = 50;
+			}
+
+			g_Bn.dt = malloc(sizeof(u32) * BENCH_MAXFRAMES);
+			g_Bn.origdecals = g_UnlimitedDecals;
+			g_Bn.origfps = videoGetFramerateLimit();
+			g_Bn.origmaxguards = g_ModOptions.randommaxguards;
+			g_Bn.origspawncount = g_ModOptions.randomspawncount;
+
+			if (g_BenchDecals >= 0) {
+				g_UnlimitedDecals = g_BenchDecals == 1 ? 1 : 0; // takes hold when the mission loads
+				g_BenchStockBlood = g_BenchDecals == 2 ? 1 : 0;
+			}
+
+			g_Bn.unlimited = g_BenchDecals == 2 ? 2 : (g_BenchDecals >= 0 ? g_BenchDecals : g_UnlimitedDecals);
+			sysLogPrintf(LOG_NOTE, "SELFTEST START bench %d fighters (%d a side), stage 0x%02x, %d seconds, decals mode %d",
+					g_Bn.perside * 2, g_Bn.perside, g_BenchStage, g_BenchSeconds, g_Bn.unlimited);
+			videoSetFramerateLimit(5000);
+			g_ModOptions.randommaxguards = 0; // as few reinforcements as allowed: the fight is the partners' and the enemies' own
+			g_ModOptions.randomspawncount = 1;
+			g_Bn.prevframe = g_Vars.lvframenum;
+			modRunStartArenaMission(g_BenchStage);
+			g_Bn.phase = 1;
+		}
+
+		return;
+	}
+
+	if (g_Bn.phase == 1) {
+		if (g_Vars.lvframenum < g_Bn.prevframe) {
+			g_Bn.reloaded = true;
+		}
+
+		g_Bn.prevframe = g_Vars.lvframenum;
+
+		if (g_Bn.reloaded && g_Vars.lvframenum > 120 && g_Vars.stagenum == g_BenchStage && modRandomIsOn()) {
+			cheatActivate(CHEAT_INVINCIBLE);
+			modRandomBenchStart(g_Bn.perside);
+			g_Bn.phase = 2;
+			g_Bn.minfree = 0xffffffffu;
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO bench up: %d chr slots, decal pool %d slots, stage memory free %u KB",
+					chrsGetNumSlots(), (s32)g_WallhitsMax, mempGetStageFreeTotal() / 1024);
+		} else if (++g_Bn.waited > STRESS_LOADMAX) {
+			modStressCheck(false, "the mission starts", "Perfect Random did not come up in time");
+			free(g_Bn.dt);
+			modBenchRestore();
+			sysLogPrintf(LOG_NOTE, "SELFTEST RESULT bench passed %d failed %d", g_St.passed, g_St.failed);
+			exit(1);
+		}
+
+		return;
+	}
+
+	if (lvIsPaused()) {
+		g_Bn.last = 0;
+		return;
+	}
+
+	player->invincible = 1;
+	now = sysGetMicroseconds();
+
+	if (g_Bn.start == 0) {
+		g_Bn.start = now;
+		g_Bn.samplestart = now;
+	}
+
+	if (g_Bn.last != 0 && g_Bn.frames < BENCH_MAXFRAMES) {
+		u64 dt = now - g_Bn.last;
+
+		g_Bn.dt[g_Bn.frames++] = (u32)dt;
+		g_Bn.sampleframes++;
+		g_Bn.samplesum += dt;
+
+		if (dt > g_Bn.samplemax) {
+			g_Bn.samplemax = dt;
+		}
+	}
+
+	g_Bn.last = now;
+
+	centre = player->prop->pos;
+	modRandomBenchCounts(&allies, &enemies, &corpses, &centre);
+
+	// keep the fight in view, as a player would
+	if (allies + enemies > 0) {
+		f32 dx = centre.x - player->prop->pos.x;
+		f32 dz = centre.z - player->prop->pos.z;
+
+		if (dx * dx + dz * dz > 100.0f) {
+			player->vv_theta = atan2f(-dx, dz) * 180.0f / 3.14159265f;
+		}
+	}
+
+	if (allies + enemies > g_Bn.peakfighters) {
+		g_Bn.peakfighters = allies + enemies;
+	}
+
+	if (corpses > g_Bn.peakcorpses) {
+		g_Bn.peakcorpses = corpses;
+	}
+
+	if (modBenchDecals() > g_Bn.peakdecals) {
+		g_Bn.peakdecals = modBenchDecals();
+	}
+
+	freemem = mempGetStageFreeTotal();
+
+	if (freemem < g_Bn.minfree) {
+		g_Bn.minfree = freemem;
+	}
+
+	if (now - g_Bn.samplestart >= STRESS_SAMPLE_US && g_Bn.sampleframes > 0) {
+		f32 avgms = (f32)g_Bn.samplesum / g_Bn.sampleframes / 1000.0f;
+
+		sysLogPrintf(LOG_NOTE, "SELFTEST INFO bench t=%ds: %d partners + %d enemies up, %d bodies, %u decals stored (%u blood), free chr slots %d, stage memory free %u KB, %.1f ms/frame avg (%.1f fps), worst %.1f ms",
+				(s32)((now - g_Bn.start) / 1000000u), allies, enemies, corpses, modBenchDecals(), g_WallhitsNumBloodSettled, chrsGetNumFree(), freemem / 1024,
+				avgms, 1000.0f / avgms, (f32)g_Bn.samplemax / 1000.0f);
+		g_Bn.samplestart = now;
+		g_Bn.sampleframes = 0;
+		g_Bn.samplesum = 0;
+		g_Bn.samplemax = 0;
+	}
+
+	if (now - g_Bn.start >= (u64)g_BenchSeconds * 1000000u) {
+		modBenchFinish();
 	}
 }

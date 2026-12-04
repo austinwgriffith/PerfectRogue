@@ -2420,6 +2420,49 @@ static MenuItemHandlerResult menuhandlerBind(s32 operation, struct menuitem *ite
 	return 0;
 }
 
+/**
+ * MOD: one key bind shown outside the options menu (Perfect Rogue's welcome
+ * page). item->param is the CK_ key; player 1's binds. Rebinding works as in
+ * the options: pick a slot, press a key.
+ */
+MenuItemHandlerResult menuhandlerBindQuick(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const u32 ck = item->param;
+	const u32 *binds;
+
+	static char keyname[128];
+
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->dropdown.value = INPUT_MAX_BINDS;
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		binds = inputKeyGetBinds(0, ck);
+		if (binds && binds[data->dropdown.value]) {
+			strncpy(keyname, inputGetKeyName(binds[data->dropdown.value]), sizeof(keyname) - 1);
+			keyname[sizeof(keyname) - 1] = '\0';
+			for (char *p = keyname; *p; ++p) {
+				if (*p == '_') *p = ' ';
+			}
+			return (intptr_t)keyname;
+		}
+		return (intptr_t)"NONE";
+	case MENUOP_SET:
+		g_ExtMenuPlayer = 0;
+		g_ExtendedBindKeyMenuItems[0].param2 = (uintptr_t)(ck == CK_QUICK_GRENADE ? "Quick Grenade\n" : "Quick Grenade Swap\n");
+		g_BindIndex = data->dropdown.value;
+		g_BindContKey = ck;
+		inputClearLastKey();
+		menuPushDialog(&g_ExtendedBindKeyMenuDialog);
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		data->dropdown.value = 0;
+		break;
+	}
+
+	return 0;
+}
+
 static MenuItemHandlerResult menuhandlerResetBindsPC(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_SET) {
