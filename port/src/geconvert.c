@@ -397,6 +397,80 @@ static const struct romlayout g_Layouts[] = {
 		// moves on past The End (`slti 0x0d`, 7F0168D4)
 		9, 13,
 	},
+	{
+		// Counter-Strike Map Pack 1.2 (Monkeyface, Wreck): GoldenEye (US) patched with
+		// SubDrag's Setup Editor. Its code, tables and files are GoldenEye's own where
+		// they were; the editor repacked the image table (four-byte rows, 23-bit
+		// sizes, 2803 images) and moved the bank to 0x81c2d8, and replaced ten arenas, with their
+		// own scales and fog visibilities. tools/cspack/makecspack.sh makes the ROM
+		"GoldenEye CS Map Pack", "gecs", "GOLDENEYE", "NGEE",
+		{ 0xcc, 0x6e, 0x35, 0x81, 0x04, 0x03, 0xb6, 0xca },
+		US_ROM_SIZE, 1,
+		0x80049300, 0x81c2d8, 2803, 4, 0x7fffff,
+		0x8003a228, 340,
+		0x8003de10, 80,
+		{ { 0 } },
+		{
+			{ 0x2e63f0, 0x24b0 }, { 0x2e88a0, 0x3540 },
+			{ 0x3b4450, 0x43a0 }, { 0x3b87f0, 0x60fa0 }, { 0x419790, 0x1eed0 },
+			{ 0x2ebde0, 0x5bc0 }, { 0x2f19a0, 0xc2ab0 },
+			{ 0x2a4d50, 107890 },
+		},
+		0x8003e464, 42, 28,
+		0x8003b224,
+		// BODY_Formal_Wear and Brosnan's default head, his tuxedo and its
+		// head, the jungle fatigues, the boiler suit, the parka; the other
+		// Bonds' cuffs and the folder's Brosnan wear his tuxedo
+		{ { 23, 75 }, { 5, 78 }, { 24, 76 }, { 22, 74 }, { 25, 77 }, { 5, 78 }, { 5, 78 }, { 5, 78 }, { 5, 78 } },
+		{
+			-1, -1, 186, 209, 191, 204, 205, 193, 184, 195, 189, 206, 194, 188, 197, 192,
+			207, 210, 190, 208, 191, 191, 187, -1, 185, 211, 196, 201, 200, 199, -1, -1,
+		},
+		// the golden gun, the magnum, the knife, the throwing knife and the
+		// silver and gold PP7s
+		{ 19, 18, 2, 3, 20, 21 },
+	},
+	// GE with Mario Characters v3.17 (StupidMarioBros1Fan; a 16 MB ROM hack; the user's zip):
+	// tools/mariopack/makemariopack.sh makes the ROM. Expanded: its images (3194, 4-byte
+	// rows) in a bank at 0xc0a734, its prop table moved into the expansion pak
+	{
+		// Counter-Strike Map Pack 1.2 (Monkeyface, Wreck): GoldenEye (US) patched with
+		// SubDrag's Setup Editor. Its code, tables and files are GoldenEye's own where
+		// they were; the editor repacked the image table (four-byte rows, 23-bit
+		// sizes, 2803 images) and moved the bank to 0x81c2d8, and replaced ten arenas, with their
+		// own scales and fog visibilities. tools/cspack/makecspack.sh makes the ROM
+		"GoldenEye with Mario Characters", "gemario", "GOLDENEYE", "NGEE",
+		{ 0x59, 0xbe, 0x5a, 0x72, 0xbc, 0x7e, 0x5c, 0x17 },
+		0x1000000, 1,
+		0x80049300, 0xc0a734, 3194, 4, 0x7fffff,
+		0x8070ca80, 340,
+		0x8003de10, 80,
+		{
+			// what its boot code copies from the end of the ROM into the
+			// expansion pak (RAM = ROM + 0x7f71a000): the prop table (at
+			// 0x8070ca80, its model headers from 0x8070a000) and their names
+			{ 0x8070a000, 0xff0000, 0x6100 }, { 0x80712800, 0xff8800, 0x7800 },
+		},
+		{
+			{ 0x2e63f0, 0x24b0 }, { 0x2e88a0, 0x3540 },
+			{ 0x3b4450, 0x43a0 }, { 0x3b87f0, 0x60fa0 }, { 0x419790, 0x1eed0 },
+			{ 0x2ebde0, 0x5bc0 }, { 0x2f19a0, 0xc2ab0 },
+			{ 0x2a4d50, 107890 },
+		},
+		0x8003e464, 42, 28,
+		0x8003b224,
+		// BODY_Formal_Wear and Brosnan's default head, his tuxedo and its
+		// head, the jungle fatigues, the boiler suit, the parka; the other
+		// Bonds' cuffs and the folder's Brosnan wear his tuxedo
+		{ { 23, 75 }, { 5, 78 }, { 24, 76 }, { 22, 74 }, { 25, 77 }, { 5, 78 }, { 5, 78 }, { 5, 78 }, { 5, 78 } },
+		{
+			-1, -1, 186, 209, 191, 204, 205, 193, 184, 195, 189, 206, 194, 188, 197, 192,
+			207, 210, 190, 208, 191, 191, 187, -1, 185, 211, 196, 201, 200, 199, -1, -1,
+		},
+		// the golden gun, the magnum, the knife, the throwing knife and the
+		// silver and gold PP7s
+		{ 19, 18, 2, 3, 20, 21 },
+	},
 };
 
 static const struct romlayout *g_Layout = &g_Layouts[0];
@@ -2417,6 +2491,370 @@ static void floorTri(const struct outvtx *a, const struct outvtx *b, const struc
 	VECPUSH(g_FloorTris, f);
 }
 
+static void note(const char *fmt, ...);
+
+/*
+ * Baked shading for the CS map pack (2026-12-07; the user: "shadows (similar
+ * to the ones used on generated maps)"). The hack's rooms come with every
+ * vertex white. With g_ShadeOn, writeBg()'s first walk over the rooms
+ * collects every opaque triangle in world space (g_ShadeTris); the second
+ * darkens each opaque vertex's colour by
+ *   - contact shadows: rays over the hemisphere about its normal, a near hit
+ *     darkening more (ambient occlusion, as the generated maps' corners and
+ *     wall feet), and
+ *   - the sun of the sky the game gives the map (gelevels.c's CS skies): in
+ *     its shadow, or facing away, the vertex keeps only the ambient part.
+ * A texture drawn only well above the walkable area or well outside it is
+ * the hack's own sky dome (2Forts, Deagle): it casts nothing.
+ */
+struct shadetri {
+	float p[3][3];
+	float bb[6];      // xmin ymin zmin xmax ymax zmax
+	uint16_t tex;
+	uint8_t sky;
+};
+
+struct csshade {
+	const char *name; // the arena's name in the ROM's table
+	float sun[3];     // towards the sun; 0 0 0 for none
+	float amb;        // what a vertex out of the sun keeps
+};
+
+static const struct csshade g_CsShades[] = {
+	// the suns' directions are the CS skies' in gelevels.c
+	{ "Aim",       { -1000000,  700000,   300000 }, 0.64f },
+	{ "Iceworld",  {   400000,  900000,  -600000 }, 0.70f },
+	{ "Matrix",    {        0,       0,        0 }, 1.00f },
+	{ "2Forts",    {        0,       0,        0 }, 1.00f },
+	{ "Deagle",    {        0,       0,        0 }, 1.00f },
+	{ "Scouts",    {        0,       0,        0 }, 1.00f },   // indoors: contact shadows only
+	{ "Poolday",   {  -800000,  900000,   500000 }, 0.66f },
+	{ "Dust2Long", {  1200000,  800000,  -800000 }, 0.64f },
+	{ "USP",       {  -800000,  900000,   500000 }, 0.66f },
+	{ "Glock",     {  1900000,  700000, -1400000 }, 0.62f },
+	// GE with Mario Characters (2026-12-07); the suns as gelevels' skies for them
+	{ "Bob-omb Battlefield",  { -800000, 900000, 500000 }, 0.66f },
+	{ "Big Boo's Haunt",      {       0,      0,      0 }, 1.00f },
+	{ "Peach's Castle",       { -800000, 900000, 500000 }, 0.66f },
+	{ "Dam (Frontzone)",      {  400000, 900000, -600000 }, 0.72f },
+	{ "Facility (Frontzone)", {       0,      0,      0 }, 1.00f },
+	{ "Archives (Frontzone)", {       0,      0,      0 }, 1.00f },
+};
+
+static VEC(struct shadetri) g_ShadeTris;
+static VEC(struct { float n[3]; }) g_VtxNrm;
+static int g_ShadeOn, g_ShadeCollect, g_ShadeReady;
+static float g_ShadeTop, g_ShadeBox[4];   // walkable top; xmin xmax zmin zmax
+static const struct csshade *g_ShadeMap;
+static float g_ShadeSun[3];
+
+#define SHADE_AO_RANGE 220.0f
+#define SHADE_AO_RAYS 32
+#define SHADE_AO_STRENGTH 0.72f
+
+static void shadeLevel(const char *name, float top, const float *box)
+{
+	g_ShadeOn = 0;
+	g_ShadeMap = NULL;
+	// the converter's allocations are freed level by level (gcAlloc())
+	memset(&g_ShadeTris, 0, sizeof(g_ShadeTris));
+	memset(&g_VtxNrm, 0, sizeof(g_VtxNrm));
+	if (strcmp(g_Layout->tag, "gecs") != 0 && strcmp(g_Layout->tag, "gemario") != 0) {
+		return;
+	}
+	for (size_t i = 0; i < sizeof(g_CsShades) / sizeof(g_CsShades[0]); ++i) {
+		if (name && strcmp(g_CsShades[i].name, name) == 0) {
+			g_ShadeMap = &g_CsShades[i];
+		}
+	}
+	if (!g_ShadeMap) {
+		return;
+	}
+	{
+		const float *s = g_ShadeMap->sun;
+		const float l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+		for (int c = 0; c < 3; ++c) {
+			g_ShadeSun[c] = l > 0 ? s[c] / l : 0;
+		}
+	}
+	g_ShadeOn = 1;
+	g_ShadeTop = top;
+	memcpy(g_ShadeBox, box, sizeof(g_ShadeBox));
+}
+
+// each new vertex convertList() loads: no normal yet
+static void shadeVertex(void)
+{
+	if (g_ShadeOn) {
+		__typeof__(*g_VtxNrm.v) z = { { 0, 0, 0 } };
+		VECPUSH(g_VtxNrm, z);
+	}
+}
+
+// a triangle of outv's vertices i j k: its normal to theirs, and to the
+// occluders on the first walk
+static void shadeTri(const outvtxs *outv, int32_t i, int32_t j, int32_t k, int64_t tex, int opaque)
+{
+	const struct outvtx *v[3];
+	float e1[3], e2[3], n[3];
+	const int32_t ix[3] = { i, j, k };
+
+	if (!g_ShadeOn || i < 0 || j < 0 || k < 0 || i == j || j == k || i == k) {
+		return;
+	}
+	v[0] = &outv->v[i]; v[1] = &outv->v[j]; v[2] = &outv->v[k];
+	e1[0] = v[1]->x - v[0]->x; e1[1] = v[1]->y - v[0]->y; e1[2] = v[1]->z - v[0]->z;
+	e2[0] = v[2]->x - v[0]->x; e2[1] = v[2]->y - v[0]->y; e2[2] = v[2]->z - v[0]->z;
+	n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+	n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+	n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+
+	for (int q = 0; q < 3; ++q) {
+		if ((size_t)ix[q] < g_VtxNrm.n) {
+			for (int c = 0; c < 3; ++c) {
+				g_VtxNrm.v[ix[q]].n[c] += n[c];
+			}
+		}
+	}
+
+	if (g_ShadeCollect && opaque && n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-6f) {
+		struct shadetri t;
+		for (int q = 0; q < 3; ++q) {
+			t.p[q][0] = (float)(v[q]->x + g_FloorCentre[0]);
+			t.p[q][1] = (float)(v[q]->y + g_FloorCentre[1]);
+			t.p[q][2] = (float)(v[q]->z + g_FloorCentre[2]);
+		}
+		for (int c = 0; c < 3; ++c) {
+			t.bb[c] = fminf(t.p[0][c], fminf(t.p[1][c], t.p[2][c]));
+			t.bb[3 + c] = fmaxf(t.p[0][c], fmaxf(t.p[1][c], t.p[2][c]));
+		}
+		t.tex = (uint16_t)(tex < 0 ? 0xffff : tex);
+		t.sky = 0;
+		VECPUSH(g_ShadeTris, t);
+	}
+}
+
+// after the first walk: the sky dome's textures cast nothing
+static void shadePrepare(void)
+{
+	static uint8_t notsky[4096], seen[4096];
+	int skies = 0;
+	size_t skytris = 0;
+
+	memset(notsky, 0, sizeof(notsky));
+	memset(seen, 0, sizeof(seen));
+	for (size_t i = 0; i < g_ShadeTris.n; ++i) {
+		const struct shadetri *t = &g_ShadeTris.v[i];
+		const int tex = t->tex & 0xfff;
+		const int high = t->bb[1] > g_ShadeTop + 250.0f;
+		const int out = t->bb[3] < g_ShadeBox[0] - 300.0f || t->bb[0] > g_ShadeBox[1] + 300.0f
+				|| t->bb[5] < g_ShadeBox[2] - 300.0f || t->bb[2] > g_ShadeBox[3] + 300.0f;
+		seen[tex] = 1;
+		if (!high && !out) {
+			notsky[tex] = 1;
+		}
+	}
+	for (size_t i = 0; i < g_ShadeTris.n; ++i) {
+		struct shadetri *t = &g_ShadeTris.v[i];
+		if (!notsky[t->tex & 0xfff]) {
+			t->sky = 1;
+			skytris++;
+		}
+	}
+	for (int k = 0; k < 4096; ++k) {
+		skies += seen[k] && !notsky[k];
+	}
+	g_ShadeReady = 1;
+	note("geconvert: %s shading: %zu triangles, %zu of them sky dome (%d textures), sun %s", g_ShadeMap->name,
+			g_ShadeTris.n, skytris, skies, g_ShadeMap->amb < 1.0f ? "on" : "off");
+}
+
+static int shadeHit(const struct shadetri *t, const float *o, const float *d, float tmax, float *tout)
+{
+	float e1[3], e2[3], p[3], q[3], s[3], det, inv, u, v, tt;
+
+	for (int c = 0; c < 3; ++c) {
+		e1[c] = t->p[1][c] - t->p[0][c];
+		e2[c] = t->p[2][c] - t->p[0][c];
+	}
+	p[0] = d[1] * e2[2] - d[2] * e2[1];
+	p[1] = d[2] * e2[0] - d[0] * e2[2];
+	p[2] = d[0] * e2[1] - d[1] * e2[0];
+	det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+	if (fabsf(det) < 1e-8f) {
+		return 0;
+	}
+	inv = 1.0f / det;
+	for (int c = 0; c < 3; ++c) {
+		s[c] = o[c] - t->p[0][c];
+	}
+	u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inv;
+	if (u < 0 || u > 1) {
+		return 0;
+	}
+	q[0] = s[1] * e1[2] - s[2] * e1[1];
+	q[1] = s[2] * e1[0] - s[0] * e1[2];
+	q[2] = s[0] * e1[1] - s[1] * e1[0];
+	v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
+	if (v < 0 || u + v > 1) {
+		return 0;
+	}
+	tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+	if (tt < 0.5f || tt > tmax) {
+		return 0;
+	}
+	*tout = tt;
+	return 1;
+}
+
+// does a ray from o along d (unit) leave the box?
+static int shadeSlab(const float *bb, const float *o, const float *d, float tmax)
+{
+	float t0 = 0, t1 = tmax;
+
+	for (int c = 0; c < 3; ++c) {
+		if (fabsf(d[c]) < 1e-9f) {
+			if (o[c] < bb[c] || o[c] > bb[3 + c]) {
+				return 0;
+			}
+		} else {
+			float a = (bb[c] - o[c]) / d[c], b = (bb[3 + c] - o[c]) / d[c];
+			if (a > b) {
+				float x = a; a = b; b = x;
+			}
+			if (a > t0) t0 = a;
+			if (b < t1) t1 = b;
+			if (t0 > t1) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+// darkens a room's opaque vertices outv[0..n) (relative to centre); lit ones keep their normals
+static void shadeRoom(const outvtxs *outv, u32s *outc, size_t n, const double *centre)
+{
+	static float dirs[SHADE_AO_RAYS][3];
+	static int ready;
+	VEC(uint32_t) near = {0};
+
+	if (!g_ShadeOn || !g_ShadeReady) {
+		return;
+	}
+	if (!ready) {
+		// cosine-weighted directions about +z (Hammersley)
+		for (int i = 0; i < SHADE_AO_RAYS; ++i) {
+			uint32_t b = (uint32_t)i;
+			float r, phi;
+			b = (b << 16) | (b >> 16);
+			b = ((b & 0x55555555u) << 1) | ((b & 0xaaaaaaaau) >> 1);
+			b = ((b & 0x33333333u) << 2) | ((b & 0xccccccccu) >> 2);
+			b = ((b & 0x0f0f0f0fu) << 4) | ((b & 0xf0f0f0f0u) >> 4);
+			b = ((b & 0x00ff00ffu) << 8) | ((b & 0xff00ff00u) >> 8);
+			r = sqrtf(((float)i + 0.5f) / SHADE_AO_RAYS);
+			phi = 6.2831853f * (float)b * 2.3283064e-10f;
+			dirs[i][0] = r * cosf(phi);
+			dirs[i][1] = r * sinf(phi);
+			dirs[i][2] = sqrtf(fmaxf(0.0f, 1.0f - r * r));
+		}
+		ready = 1;
+	}
+
+	for (size_t k = 0; k < n && k < g_VtxNrm.n && k < outc->n; ++k) {
+		const struct outvtx *v = &outv->v[k];
+		float nr[3], o[3], t1[3], t2[3], len, occ = 0, shade, ndl, sunlit = 1;
+		uint32_t col;
+
+		if (v->f & 1) {
+			continue;
+		}
+		memcpy(nr, g_VtxNrm.v[k].n, sizeof(nr));
+		len = sqrtf(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]);
+		if (len < 1e-6f) {
+			continue;
+		}
+		for (int c = 0; c < 3; ++c) {
+			nr[c] /= len;
+		}
+		o[0] = (float)(v->x + centre[0]) + nr[0] * 1.5f;
+		o[1] = (float)(v->y + centre[1]) + nr[1] * 1.5f;
+		o[2] = (float)(v->z + centre[2]) + nr[2] * 1.5f;
+
+		// a frame about the normal
+		if (fabsf(nr[1]) < 0.9f) {
+			t1[0] = nr[2]; t1[1] = 0; t1[2] = -nr[0];
+		} else {
+			t1[0] = 0; t1[1] = -nr[2]; t1[2] = nr[1];
+		}
+		len = sqrtf(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+		for (int c = 0; c < 3; ++c) {
+			t1[c] /= len;
+		}
+		t2[0] = nr[1] * t1[2] - nr[2] * t1[1];
+		t2[1] = nr[2] * t1[0] - nr[0] * t1[2];
+		t2[2] = nr[0] * t1[1] - nr[1] * t1[0];
+
+		near.n = 0;
+		for (size_t i = 0; i < g_ShadeTris.n; ++i) {
+			const struct shadetri *t = &g_ShadeTris.v[i];
+			if (!t->sky && t->bb[0] < o[0] + SHADE_AO_RANGE && t->bb[3] > o[0] - SHADE_AO_RANGE
+					&& t->bb[1] < o[1] + SHADE_AO_RANGE && t->bb[4] > o[1] - SHADE_AO_RANGE
+					&& t->bb[2] < o[2] + SHADE_AO_RANGE && t->bb[5] > o[2] - SHADE_AO_RANGE) {
+				VECPUSH(near, (uint32_t)i);
+			}
+		}
+		for (int r = 0; r < SHADE_AO_RAYS; ++r) {
+			float d[3], best = SHADE_AO_RANGE, tt;
+			for (int c = 0; c < 3; ++c) {
+				d[c] = dirs[r][0] * t1[c] + dirs[r][1] * t2[c] + dirs[r][2] * nr[c];
+			}
+			for (size_t i = 0; i < near.n; ++i) {
+				if (shadeHit(&g_ShadeTris.v[near.v[i]], o, d, best, &tt)) {
+					best = tt;
+				}
+			}
+			if (best < SHADE_AO_RANGE) {
+				const float f = 1.0f - best / SHADE_AO_RANGE;
+				occ += f * f * 0.6f + f * 0.4f;
+			}
+		}
+		occ /= SHADE_AO_RAYS;
+		shade = 1.0f - SHADE_AO_STRENGTH * occ;
+
+		if (g_ShadeMap->amb < 1.0f) {
+			ndl = nr[0] * g_ShadeSun[0] + nr[1] * g_ShadeSun[1] + nr[2] * g_ShadeSun[2];
+			if (ndl <= 0) {
+				sunlit = 0;
+			} else {
+				for (size_t i = 0; i < g_ShadeTris.n && sunlit; ++i) {
+					const struct shadetri *t = &g_ShadeTris.v[i];
+					float tt;
+					if (!t->sky && shadeSlab(t->bb, o, g_ShadeSun, 1e7f) && shadeHit(t, o, g_ShadeSun, 1e7f, &tt)) {
+						sunlit = 0;
+					}
+				}
+			}
+			// a little of the sun's angle shows even in shade (sky light from that side)
+			shade *= g_ShadeMap->amb + (1.0f - g_ShadeMap->amb) * (sunlit ? fmaxf(ndl, 0) * 0.85f + 0.15f : 0.0f);
+		}
+
+		if (shade < 0.25f) {
+			shade = 0.25f;
+		}
+		col = outc->v[k];
+		{
+			uint32_t rr = (uint32_t)((float)(col >> 24) * shade + 0.5f);
+			uint32_t gg = (uint32_t)((float)((col >> 16) & 0xff) * shade + 0.5f);
+			uint32_t bb = (uint32_t)((float)((col >> 8) & 0xff) * shade + 0.5f);
+			outc->v[k] = (rr << 24) | (gg << 16) | (bb << 8) | (col & 0xff);
+		}
+	}
+}
+
+/* 1 while an opaque leaf is converted (the G_SETCOMBINE fix in convertList() and splitList()) */
+static int g_ConvertOpaque = 0;
+
 static void convertList(const buf *dl, const buf *vtx, outvtxs *outv, u32s *outc, size_t basevtx,
 		uint8_t *textures, tris *lighttris, u32s *words)
 {
@@ -2466,6 +2904,7 @@ static void convertList(const buf *dl, const buf *vtx, outvtxs *outv, u32s *outc
 				slots[v0 + i] = (int32_t)outv->n;
 				VECPUSH(*outv, v);
 				VECPUSH(*outc, be32(vtx->v, at + 12));
+				shadeVertex();
 			}
 
 			VECPUSH(*words, (0x07u << 24) | ((((n - 1) << 2) & 0xff) << 16) | (n * 4));
@@ -2478,6 +2917,7 @@ static void convertList(const buf *dl, const buf *vtx, outvtxs *outv, u32s *outc
 
 			if (a < 32 && b < 32 && c < 32 && slots[a] >= 0 && slots[b] >= 0 && slots[c] >= 0) {
 				floorTri(&outv->v[slots[a]], &outv->v[slots[b]], &outv->v[slots[c]], curtex);
+				shadeTri(outv, slots[a], slots[b], slots[c], curtex, g_ConvertOpaque);
 			}
 
 			VECPUSH(*words, (0xb1u << 24) | c);
@@ -2499,6 +2939,14 @@ static void convertList(const buf *dl, const buf *vtx, outvtxs *outv, u32s *outc
 			VECPUSH(*words, w1);
 			break;
 		} else {
+			if (op == 0xb1 && g_ShadeOn) {
+				for (int q = 0; q < 4; ++q) {
+					const uint32_t k[3] = { (w1 >> (8 * q)) & 0xf, (w1 >> (8 * q + 4)) & 0xf, (w0 >> (4 * q)) & 0xf };
+					if (k[0] != k[1] && k[1] != k[2] && k[0] != k[2]) {
+						shadeTri(outv, slots[k[0]], slots[k[1]], slots[k[2]], curtex, g_ConvertOpaque);
+					}
+				}
+			}
 			if (op == 0xb1 && g_FloorOn) {
 				for (int q = 0; q < 4; ++q) {
 					const uint32_t k[3] = { (w1 >> (8 * q)) & 0xf, (w1 >> (8 * q + 4)) & 0xf, (w0 >> (4 * q)) & 0xf };
@@ -2533,6 +2981,16 @@ static void convertList(const buf *dl, const buf *vtx, outvtxs *outv, u32s *outc
 						t.p[j][2] = v->z;
 					}
 					VECPUSH(*lighttris, t);
+				}
+			}
+			// A ROM hack (the CS map pack) leaves an opaque list's alpha as texture
+			// alpha * shade alpha: the N64's opaque render mode ignores it, this port's
+			// does not, and the room draws clear. Make it shade alpha, as GoldenEye's own
+			// lists have it.
+			if (op == 0xfc && g_ConvertOpaque) {
+				const uint32_t Aa1 = (w1 >> 21) & 7, Ac1 = (w1 >> 18) & 7, Ab1 = (w1 >> 3) & 7, Ad1 = w1 & 7;
+				if (Aa1 == 0 && Ac1 == 4 && Ab1 == 7 && Ad1 == 7) {
+					w1 = (w1 & ~((7u << 21) | (7u << 18) | (7u << 3) | 7u)) | (7u << 21) | (7u << 18) | (7u << 3) | 4u;
 				}
 			}
 			if (op == 0xc0) {
@@ -2969,6 +3427,7 @@ static struct roomout writeRoom(const struct bgroom *room, double inv, const dou
 	for (int c = 0; c < 3; ++c) {
 		g_FloorCentre[c] = r.centre[c];
 	}
+	g_VtxNrm.n = 0;
 	g_FloorOn = 1;
 
 	for (int i = 0; i < 2; ++i) {
@@ -2976,9 +3435,12 @@ static struct roomout writeRoom(const struct bgroom *room, double inv, const dou
 			continue;
 		}
 		leafbase[i] = outv.n;
+		g_ConvertOpaque = (i == 0);
 		convertList(dls[i], &vtx, &outv, &outc, leafbase[i], textures, &lighttris, &leafwords[i]);
+		g_ConvertOpaque = 0;
 	}
 
+	shadeRoom(&outv, &outc, hasleaf[1] ? leafbase[1] : outv.n, r.centre);
 	g_FloorOn = 0;
 
 	r.lights = fixtureLights(&lighttris);
@@ -3414,6 +3876,16 @@ static void splitList(struct splitroom *sr, int leaf, const buf *dl, const struc
 			splitEmit(sr, leaf, w0, w1);
 			break;
 		} else {
+			// A ROM hack (the CS map pack) leaves an opaque list's alpha as texture
+			// alpha * shade alpha: the N64's opaque render mode ignores it, this port's
+			// does not, and the room draws clear. Make it shade alpha, as GoldenEye's own
+			// lists have it.
+			if (op == 0xfc && leaf == 0) {
+				const uint32_t Aa1 = (w1 >> 21) & 7, Ac1 = (w1 >> 18) & 7, Ab1 = (w1 >> 3) & 7, Ad1 = w1 & 7;
+				if (Aa1 == 0 && Ac1 == 4 && Ab1 == 7 && Ad1 == 7) {
+					w1 = (w1 & ~((7u << 21) | (7u << 18) | (7u << 3) | 7u)) | (7u << 21) | (7u << 18) | (7u << 3) | 4u;
+				}
+			}
 			if (op == 0xc0) {
 				curtex = w1 & 0xfff;
 				if (!sr->collect) {
@@ -3923,6 +4395,9 @@ static buf writeBg(const struct bg *bg, double ls, const double *offset, uint8_t
 	lightcounts = gcAlloc(total + 1);
 	bboxes = gcAlloc((total + 1) * sizeof(*bboxes));
 
+	g_ShadeTris.n = 0;
+	g_ShadeReady = 0;
+	g_ShadeCollect = g_ShadeOn;
 	// the rooms are converted first, since their lights go in the primary data
 	for (int r = 1; r <= n; ++r) {
 		struct roomout ro;
@@ -3938,6 +4413,11 @@ static buf writeBg(const struct bg *bg, double ls, const double *offset, uint8_t
 			__typeof__(*alllights.v) e = { r, ro.lights.v[k] };
 			VECPUSH(alllights, e);
 		}
+	}
+
+	g_ShadeCollect = 0;
+	if (g_ShadeOn) {
+		shadePrepare();
 	}
 
 	if (total > n) {
@@ -10796,6 +11276,31 @@ static struct level *variantLevel(struct level *levels, size_t *n, uint32_t leve
 	// "bg/bg_dish_all_p.seg" -> bg_dish, "Tbg_dish_all_p_stanZ" -> Tbg_dish
 	s = gcAlloc(strlen(bgpath) + 1);
 	strcpy(s, strrchr(bgpath, '/') ? strrchr(bgpath, '/') + 1 : bgpath);
+	// GE with Mario Characters' file table (2026-12-07) names them shorter,
+	// "bg/dish.seg" and "TbgdishZ": the files are renamed to GoldenEye's
+	// names (once: levels share them) and read as GoldenEye's
+	if (strlen(s) > 4 && !strcmp(s + strlen(s) - 4, ".seg")
+			&& (strlen(s) < 10 || strcmp(s + strlen(s) - 10, "_all_p.seg"))) {
+		char base[32], ge[48], short_[48];
+		struct romfile *f;
+
+		snprintf(base, sizeof(base), "%.*s", (int)(strlen(s) - 4), s);
+		snprintf(ge, sizeof(ge), "bg_%s_all_p", base);
+		if (!romHas(ge) && romHas(base) && (f = (struct romfile *)romFind(base)) != NULL) {
+			snprintf(f->stem, sizeof(f->stem), "%s", ge);
+		}
+		snprintf(short_, sizeof(short_), "Tbg%sZ", base);
+		snprintf(ge, sizeof(ge), "Tbg_%s_all_p_stanZ", base);
+		if (!strcmp(stanpath, short_)) {
+			if (!romHas(ge) && romHas(short_) && (f = (struct romfile *)romFind(short_)) != NULL) {
+				snprintf(f->stem, sizeof(f->stem), "%s", ge);
+			}
+			stanpath = gcAlloc(strlen(ge) + 1);
+			strcpy((char *)stanpath, ge);
+		}
+		s = gcAlloc(strlen(base) + 16);
+		sprintf(s, "bg_%s_all_p.seg", base);
+	}
 	if (strlen(s) < 10 || strcmp(s + strlen(s) - 10, "_all_p.seg")) {
 		fail("%s's level %u has a bg called %s", g_Layout->name, (unsigned)levelid, bgpath);
 	}
@@ -10870,7 +11375,11 @@ static void variantLevels(void)
 		lv = variantLevel(levels, &n, levelid);
 
 		if (lv->arena) {
-			fail("%s has two arenas on level %u", g_Layout->name, (unsigned)levelid);
+			// the CS Map Pack's last row (CRASH) is its unfinished slot on the
+			// level of its first: the first row is the playable arena
+			note("geconvert: %s: second arena on level %u (%s) skipped", g_Layout->name, (unsigned)levelid,
+				textString(text, "arena"));
+			continue;
 		}
 
 		s = gcAlloc(strlen(variantSetupName(levelid)) + 4);
@@ -10959,7 +11468,12 @@ static void variantLevels(void)
 		if (mission < 0 || mission >= MAX_FOLDER_ROWS || levelid < 0 || !brief
 				|| mission >= (int32_t)(sizeof(g_MenuText) / sizeof(g_MenuText[0])) - 1
 				|| strcmp(brief, g_MenuText[mission].brief) != 0) {
-			fail("%s's mission folder row %u is not a mission GoldenEye has", g_Layout->name, (unsigned)row);
+			// (GE with Mario Characters, 2026-12-07: its folder has rows
+			// GoldenEye's has not; its arenas are what is converted)
+			note("geconvert: %s's mission folder row %u is not a mission GoldenEye has: skipped", g_Layout->name, (unsigned)row);
+			f->mission = -1;
+			f->brief = NULL;
+			continue;
 		}
 
 		{
@@ -11289,6 +11803,10 @@ int geconvertRun(uint8_t *rom, size_t romlen, const char *outdir, char *err, siz
 			offset[c] = rnd((mn[c] + mx[c]) / 2);
 		}
 
+		{
+			const float box[4] = { (float)(mn[0] - offset[0]), (float)(mx[0] - offset[0]), (float)(mn[2] - offset[2]), (float)(mx[2] - offset[2]) };
+			shadeLevel(lv->name, (float)(mx[1] - offset[1]), box);
+		}
 		bgdata = writeBg(&bg, lv->levelscale, offset, leveltex, &numlights,
 				roomTileBounds(&stan, bg.numrooms, lv->levelscale, offset), &stan, lv->levelid);
 		g_TileFloorType = levelFloorType(lv->key);
@@ -12141,7 +12659,11 @@ int geconvertRun(uint8_t *rom, size_t romlen, const char *outdir, char *err, siz
 					memcpy(row, g_Rom + r + 4, 7);
 
 					if (image >= (uint32_t)NUM_IMAGES) {
-						fail("%s's ammunition picture %d is image %u, past its last", g_Layout->name, i, (unsigned)image);
+						// (a hack whose code moved the table: GE with Mario
+						// Characters, 2026-12-07) no picture for this type
+						note("geconvert: %s's ammunition picture %d is image %u, past its last: left out", g_Layout->name, i, (unsigned)image);
+						image = 0;
+						memset(row, 0, sizeof(row));
 					}
 				}
 
@@ -12293,7 +12815,9 @@ int geconvertRun(uint8_t *rom, size_t romlen, const char *outdir, char *err, siz
 		// name (geanimtable.h), each under GoldenEye's own id. The port appends
 		// them to Perfect Dark's table and gives the id its number there
 		// (gexplusanim.c), which is what the converted aiChrDoAnimation asks for
-		{
+		// (GECONVERT_MAPSONLY, the map packs' tools: their arenas, props and
+		// textures only; a hack's moved animations are not read)
+		if (!getenv("GECONVERT_MAPSONLY")) {
 			buf aindex = {0}, ablob = {0}, ahead = {0};
 			int numrows = 0;
 			size_t abase;
@@ -12375,6 +12899,12 @@ int geconvertRun(uint8_t *rom, size_t romlen, const char *outdir, char *err, siz
 			char fname[32], rel[64];
 
 			if (!setHas(allmodels, num)) {
+				continue;
+			}
+			// (GE with Mario Characters, 2026-12-07: props its file table has
+			// no file for)
+			if (num < NUM_PROPS && (!g_Props[num].file || !g_Props[num].file[0] || !romHas(g_Props[num].file))) {
+				note("geconvert: prop %u (%s) is not in the ROM: left out", num, g_Props[num].file ? g_Props[num].file : "");
 				continue;
 			}
 

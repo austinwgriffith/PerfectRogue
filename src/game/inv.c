@@ -372,6 +372,16 @@ bool invHasDoubleWeaponIncAllGuns(s32 weapon1, s32 weapon2)
 
 bool invGiveSingleWeapon(s32 weaponnum)
 {
+#ifndef PLATFORM_N64
+	// Perfect Random: the solo missions' own gadgets (Tracer Bug, Data Uplink) are
+	// never part of a spawn's kit - the intro, a run's carry-over and the starting
+	// kit all come through here in the first frames of a level.
+	if ((weaponnum == WEAPON_TRACERBUG || weaponnum == WEAPON_DATAUPLINK)
+			&& modRandomIsOn() && g_Vars.lvframenum < 5) {
+		return false;
+	}
+#endif
+
 	frSetWeaponFound(weaponnum);
 
 	if (invHasSingleWeaponExcAllGuns(weaponnum) == 0) {

@@ -667,6 +667,46 @@ static struct nofogenvironment g_LgSkies[] = {
 	{ 0, 15, 20000, 0, 0, 0, RGBC(0xb0c8e0), LGSKY_SUNS(g_LgSunWhite),  1, RGBC(0xffffff), 4000, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 },
 };
 
+/*
+ * The CS map pack's skies (2026-12-07; the user: "skyboxes that match the
+ * texturework"). One for each map, by its look: desert blue over the
+ * sandstone maps, an arctic sky over Iceworld, a summer one over the pool,
+ * amber over Glock's hazard stripes, a green-black over the Matrix, and for
+ * 2Forts and Deagle, which bring their own cloud domes, a sky the colour of
+ * the dome. Each sun stands where geconvert.c's g_CsShades puts the light
+ * the pack's shading was baked from: keep the two in step.
+ */
+static struct sun g_CsSunAim[]    = { { 1, RGBC(0xfff2d0), { -1000000,  700000,   300000 }, 22, 52 } };
+static struct sun g_CsSunIce[]    = { { 0, RGBC(0xf4f8ff), {   400000,  900000,  -600000 }, 16, 40 } };
+static struct sun g_CsSunFair[]   = { { 1, RGBC(0xfff8ec), {   400000,  900000,  -600000 }, 20, 48 } };
+static struct sun g_CsSunPool[]   = { { 1, RGBC(0xffffff), {  -800000,  900000,   500000 }, 20, 48 } };
+static struct sun g_CsSunDust[]   = { { 1, RGBC(0xffe0a8), {  1200000,  800000,  -800000 }, 24, 56 } };
+static struct sun g_CsSunGlock[]  = { { 1, RGBC(0xffb060), {  1900000,  700000, -1400000 }, 26, 60 } };
+
+static struct { const char *key; struct nofogenvironment env; } g_CsSkies[] = {
+	{ "csaim",       { 0, 15, 20000, 0, 0, 0, RGBC(0x5aa8e8), LGSKY_SUNS(g_CsSunAim),   1, RGBC(0xfff0dc), 4000, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csiceworld",  { 0, 15, 20000, 0, 0, 0, RGBC(0xb4cce4), LGSKY_SUNS(g_CsSunIce),   1, RGBC(0xffffff), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csmatrix",    { 0, 15, 20000, 0, 0, 0, RGBC(0x021008), LGSKY_NOSUN,              1, RGBC(0x1e6e2a), 3000, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "cs2forts",    { 0, 15, 20000, 0, 0, 0, RGBC(0x3a3e46), LGSKY_NOSUN,              1, RGBC(0x8a9098), 3000, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csdeagle",    { 0, 15, 20000, 0, 0, 0, RGBC(0x6a7c94), LGSKY_NOSUN,              1, RGBC(0xc8d0dc), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csscouts",    { 0, 15, 20000, 0, 0, 0, RGBC(0x70b4f0), LGSKY_SUNS(g_CsSunFair),  1, RGBC(0xf4f8ff), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "cspoolday",   { 0, 15, 20000, 0, 0, 0, RGBC(0x3c9cff), LGSKY_SUNS(g_CsSunPool),  1, RGBC(0xffffff), 6000, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csdust2long", { 0, 15, 20000, 0, 0, 0, RGBC(0x8cb8d8), LGSKY_SUNS(g_CsSunDust),  1, RGBC(0xffe8c8), 4500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csusp",       { 0, 15, 20000, 0, 0, 0, RGBC(0x65b2ff), LGSKY_SUNS(g_CsSunPool),  1, RGBC(0xf0f4ff), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	// Atomic Acres (tools/levelgen/atomic.c): a clear desert morning
+	{ "atomic",      { 0, 15, 20000, 0, 0, 0, RGBC(0x6cb4ec), LGSKY_SUNS(g_CsSunAim),   1, RGBC(0xfff4e4), 4500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	// GE with Mario Characters' maps (2026-12-07): a bright storybook day over
+	// the battlefield and the castle, a violet night over the haunted house, an
+	// overcast dawn over the dam; the Frontzone facility and archives are indoors
+	{ "mariobobomb",   { 0, 15, 20000, 0, 0, 0, RGBC(0x4ca8ff), LGSKY_SUNS(g_CsSunPool),  1, RGBC(0xffffff), 5000, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "marioboo",      { 0, 15, 20000, 0, 0, 0, RGBC(0x1a0c2a), LGSKY_NOSUN,              1, RGBC(0x5a3a78), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "mariocastle",   { 0, 15, 20000, 0, 0, 0, RGBC(0x5cb0ff), LGSKY_SUNS(g_CsSunPool),  1, RGBC(0xffffff), 5000, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "mariodam",      { 0, 15, 20000, 0, 0, 0, RGBC(0x8c98a8), LGSKY_SUNS(g_CsSunIce),   1, RGBC(0xdce2ea), 3500, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "mariofacility", { 0, 15, 20000, 0, 0, 0, RGBC(0x2a2e34), LGSKY_NOSUN,              1, RGBC(0x5a6068), 2500, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "marioarchives", { 0, 15, 20000, 0, 0, 0, RGBC(0x7c8894), LGSKY_NOSUN,              1, RGBC(0xc4c8cc), 3000, 1, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+	{ "csglock",     { 0, 15, 20000, 0, 0, 0, RGBC(0xd08848), LGSKY_SUNS(g_CsSunGlock), 1, RGBC(0xffc890), 4500, 0, 0, RGBC(0x000000), -5000, 0, 0, 1 } },
+};
+
 static s32 g_LgForceSky = -1;
 
 void levelgenForceSky(s32 sky)
@@ -750,6 +790,16 @@ const char *levelgenSkyName(s32 sky)
 bool levelgenGetEnv(s32 stagenum, struct nofogenvironment **nofog)
 {
 	s32 sky;
+	{
+		const char *key = customLevelsKey(stagenum);
+
+		for (s32 i = 0; key && i < (s32)ARRAYCOUNT(g_CsSkies); i++) {
+			if (strcmp(key, g_CsSkies[i].key) == 0) {
+				*nofog = &g_CsSkies[i].env;
+				return true;
+			}
+		}
+	}
 	if (customLevelsIsMeridian(stagenum)) {
 		*nofog = &g_LgSkies[7]; // Fixed moonlit night for the authored headquarters.
 		return true;

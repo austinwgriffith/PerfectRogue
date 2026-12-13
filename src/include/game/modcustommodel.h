@@ -13,7 +13,7 @@
  * matrix index N, in the body's rest pose (model units).
  *
  * Own body slots (Perfect Random's look selector lists them):
- *     model <slot 0-31> <template body> <obj> <name shown in the selector>
+ *     model <slot 0-311> <template body> <obj> <name shown in the selector>
  *     model 0 0x68 maid_torn.obj Maid (Torn)
  * Slot N is body CUSTOMMODEL_FIRST + N, a copy of the template body's row
  * (file, gender, flags) drawn with the OBJ; the template itself is unchanged.
@@ -26,8 +26,33 @@
  * --custommodel-force <body>   every chr spawned from a setup uses that body
  */
 
-#define CUSTOMMODEL_FIRST 200   // free rows; fits the u8 body numbers in setups
-#define CUSTOMMODEL_MAX   40
+#define CUSTOMMODEL_FIRST 200   // first unused custom row
+#define CUSTOMMODEL_MAX   312 // rows 200..511, immediately below the face bank
+
+// Keep the on-disk packedchr layout and stock 255 random-body sentinel.
+// Custom IDs use blocks of 55, with the block in the unused setup byte.
+// Offset the tag so neither zero nor -1 padding can select a higher block.
+static inline void customModelPackBody(struct packedchr *chr, s32 body)
+{
+    if (body >= CUSTOMMODEL_FIRST && body < CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX) {
+        s32 slot = body - CUSTOMMODEL_FIRST;
+        chr->bodynum = CUSTOMMODEL_FIRST + slot % 55;
+        chr->unk02 = slot < 55 ? 0 : -64 - slot / 55;
+    } else {
+        chr->bodynum = body;
+        chr->unk02 = 0;
+    }
+}
+
+static inline s32 customModelUnpackBody(const struct packedchr *chr)
+{
+    s32 block = -64 - chr->unk02;
+    s32 body = chr->bodynum + block * 55;
+    if (chr->bodynum >= CUSTOMMODEL_FIRST && chr->bodynum < 255 && block > 0
+            && body < CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX) return body;
+    return chr->bodynum;
+}
+
 #define CUSTOMMODEL_HEAD_MAX 32 // signed setup head IDs have 32 reserved slots
 
 // Custom models with their own slot ("model" lines), in slot order

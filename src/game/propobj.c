@@ -4509,7 +4509,26 @@ void objLand(struct prop *prop, struct coord *arg1, struct coord *arg2, bool *em
 	}
 }
 
+static bool propExplodeInner(struct prop *prop, s32 exptype);
+
 bool propExplode(struct prop *prop, s32 exptype)
+{
+	struct defaultobj *obj = prop->obj;
+
+	if (obj->type == OBJTYPE_WEAPON && ((struct weaponobj *)obj)->weaponnum == WEAPON_PROXIMITYMINE) {
+		// MOD: a proximity mine's blast; what it kills never counts against the player
+		bool minemade;
+
+		explosionSetMineCreating(true);
+		minemade = propExplodeInner(prop, exptype);
+		explosionSetMineCreating(false);
+		return minemade;
+	}
+
+	return propExplodeInner(prop, exptype);
+}
+
+static bool propExplodeInner(struct prop *prop, s32 exptype)
 {
 	struct defaultobj *obj = prop->obj;
 	s32 playernum = (obj->hidden & 0xf0000000) >> 28;

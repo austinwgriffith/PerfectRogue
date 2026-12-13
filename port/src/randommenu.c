@@ -917,7 +917,8 @@ static MenuItemHandlerResult menuhandlerGauntletPerm(s32 operation, struct menui
 static struct menuitem g_GauntletPermItems[] = {
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Kept for the rest of the run.\n", 0, NULL },
-	PERMSLOT(0), PERMSLOT(1), PERMSLOT(2), PERMSLOT(3), PERMSLOT(4), PERMSLOT(5),
+	PERMSLOT(0), PERMSLOT(1), PERMSLOT(2), PERMSLOT(3), PERMSLOT(4), PERMSLOT(5), PERMSLOT(6),
+	PERMSLOT(7), PERMSLOT(8), PERMSLOT(9),
 	{ MENUITEMTYPE_END },
 };
 
@@ -1279,7 +1280,7 @@ bool randomMenuBriefShow(void)
 		BRIEFADD("Reinforcements: %d per wave\n", modGetRandomSpawnCount());
 
 		if (modCareerShieldChance() > 0) {
-			BRIEFADD("Shielded enemies: %d%%\n", modCareerShieldChance());
+			BRIEFADD("Some enemies get shields\n");
 		}
 
 		if (modCareerGrenadierChance() > 0) {
@@ -1962,6 +1963,8 @@ GUARD_MODEL_DIALOG(g_KillTargetModels, MOD_MODEL_KILL_TARGET, "Kill Target Model
 GUARD_MODEL_DIALOG(g_KoTargetModels, MOD_MODEL_KO_TARGET, "KO Target Models");
 #undef GUARD_MODEL_DIALOG
 
+#include "appearance_presets.inc"
+
 static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_DROPDOWN, -1, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Preset", 0, menuhandlerRandomGuardModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Stage guards\n", 0, (void *)&g_StageGuardModels},
@@ -1972,6 +1975,8 @@ static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Co-op Partners\n", 0, (void *)&g_PartnerModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Kill target\n", 0, (void *)&g_KillTargetModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"KO target\n", 0, (void *)&g_KoTargetModels},
+	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
+    APPEARANCE_ACTIONS(AP_MODELS),
 	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL},
 	{MENUITEMTYPE_END},
@@ -1985,7 +1990,7 @@ static MenuItemHandlerResult menuhandlerRandomDebug(s32 operation, struct menuit
 	static s32 *const settings[] = {
 		&g_ModRandomDebug, &g_ModRandomDebugTint, &g_ModRandomDebugRadar,
 		&g_ModRandomDebugDefendersRadar, &g_ModRandomDebugStateCount,
-		&g_ModRandomDebugLodTint,
+		&g_ModRandomDebugLodTint, &g_ModRandomDebugSeeHunters,
 	};
 	s32 *setting = settings[item->param];
 
@@ -2052,6 +2057,26 @@ static MenuItemHandlerResult menuhandlerModdedFacesOnly(s32 operation, struct me
 	return 0;
 }
 
+static MenuItemHandlerResult menuhandlerRandomDebugStart9(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return g_ModCareerDebugStart9;
+	if (operation == MENUOP_SET) {
+		g_ModCareerDebugStart9 = data->checkbox.value;
+		if (data->checkbox.value) g_ModCareerDebugStart20 = 0;
+	}
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerRandomDebugStart20(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return g_ModCareerDebugStart20;
+	if (operation == MENUOP_SET) {
+		g_ModCareerDebugStart20 = data->checkbox.value;
+		if (data->checkbox.value) g_ModCareerDebugStart9 = 0;
+	}
+	return 0;
+}
+
 static MenuItemHandlerResult menuhandlerRandomDebugAlienWar(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	switch (operation) {
@@ -2107,6 +2132,8 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 		(uintptr_t)"Aggressive Enemies on Radar", 0, menuhandlerRandomDebug },
 	{ MENUITEMTYPE_CHECKBOX, 3, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Defenders on radar", 0, menuhandlerRandomDebug },
+	{ MENUITEMTYPE_CHECKBOX, 6, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"See Hunters through walls", 0, menuhandlerRandomDebug },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Invisible Player", 0, menuhandlerRandomDebugCloak },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
@@ -2119,6 +2146,10 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 		(uintptr_t)"Modded faces only", 0, menuhandlerModdedFacesOnly },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Add Alien War (performance)", 0, menuhandlerRandomDebugAlienWar },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Start at mission 9", 0, menuhandlerRandomDebugStart9 },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Skip to mission 20", 0, menuhandlerRandomDebugStart20 },
 	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG,
 		L_OPTIONS_213, 0, NULL },
@@ -2274,6 +2305,9 @@ static struct menuitem g_CustomHeadItems[] = {
 		(uintptr_t)"Male\n", 0, (void *)&g_MaleHeadDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Female\n", 0, (void *)&g_FemaleHeadDialog },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+    APPEARANCE_ACTIONS(AP_HEADS),
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL },
 	{ MENUITEMTYPE_END },
 };

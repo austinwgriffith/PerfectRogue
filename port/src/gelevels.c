@@ -690,10 +690,12 @@ bool gelevelsGetMusic(s32 stagenum, s32 tracks[3])
  */
 enum customlevelpack {
 	CUSTOM_AIO, CUSTOM_DARK_NOON, CUSTOM_GEX, CUSTOM_GOLDFINGER, CUSTOM_KAKARIKO, CUSTOM_RAVINE2,
+	CUSTOM_CSPACK, CUSTOM_MARIO,
 };
 
 static const char *const g_CustomLevelPacks[] = {
 	"mod_allinone", "mod_dark_noon", "mod_gex", "mod_goldfinger_64", "mod_kakariko", "mod_ravine2",
+	"mod_cspack", "mod_mario",
 };
 
 struct customlevel {
@@ -704,6 +706,11 @@ struct customlevel {
 	const char *background; // AIO can share background and collision with another arena
 };
 
+#ifdef STUDIO_REGISTRY
+static char studioNames[CUSTOMLEVELS_MAX_STAGES][25];
+static char studioKeys[CUSTOMLEVELS_MAX_STAGES][16];
+static struct customlevel g_CustomLevels[CUSTOMLEVELS_MAX_STAGES];
+#else
 static const struct customlevel g_CustomLevels[] = {
 	{ CUSTOM_KAKARIKO, "mp20", "Kakariko Village" },
 	{ CUSTOM_AIO, "stat", "Offices" },
@@ -781,13 +788,103 @@ static const struct customlevel g_CustomLevels[] = {
 	{ CUSTOM_RAVINE2, "grid6", "Grid 6" },   // (2026-12-02: the original Grid rebuilt by hand: tools/levelgen/ravine2.c buildGrid6)
 	{ CUSTOM_RAVINE2, "meridian", "Meridian Tower" },
 	{ CUSTOM_RAVINE2, "abyss", "The Abyss" },   // (2026-12-02: a cult's temple round a cavern of bridges over a death pit: tools/levelgen/abyss.c)
+	// 2026-12-07: the Counter-Strike Map Pack 1.2 (Monkeyface, Wreck), a GoldenEye ROM hack, converted by
+	// tools/cspack/makecspack.sh into mods/mod_cspack (a file set per key, in the ROM's own texture numbers)
+	{ CUSTOM_CSPACK, "csaim", "CS Aim" },
+	{ CUSTOM_CSPACK, "csiceworld", "CS Iceworld" },
+	{ CUSTOM_CSPACK, "csmatrix", "CS Matrix" },
+	{ CUSTOM_CSPACK, "cs2forts", "CS 2Forts" },
+	{ CUSTOM_CSPACK, "csdeagle", "CS Deagle" },
+	{ CUSTOM_CSPACK, "csscouts", "CS Scouts" },
+	{ CUSTOM_CSPACK, "cspoolday", "CS Poolday" },
+	{ CUSTOM_CSPACK, "csdust2long", "CS Dust2Long" },
+	{ CUSTOM_CSPACK, "csusp", "CS USP" },
+	{ CUSTOM_CSPACK, "csglock", "CS Glock" },
+	{ CUSTOM_RAVINE2, "atomic", "Atomic Acres" },
+	// GE with Mario Characters v3.17's new multiplayer maps (2026-12-07,
+	// tools/mariopack/makemariopack.sh, from the player's own ROM and patch)
+	{ CUSTOM_MARIO, "mariobobomb", "Mario Bob-omb Battlefield" },
+	{ CUSTOM_MARIO, "marioboo", "Mario Big Boo's Haunt" },
+	{ CUSTOM_MARIO, "mariocastle", "Mario Peach's Castle" },
+	{ CUSTOM_MARIO, "mariodam", "Mario Dam Frontzone" },
+	{ CUSTOM_MARIO, "mariofacility", "Mario Facility Frontzone" },
+	{ CUSTOM_MARIO, "marioarchives", "Mario Archives Frontzone" },   // (2026-12-07: a 1950s test-site neighbourhood arena: tools/levelgen/atomic.c)
 };
+#endif
 
 _Static_assert(ARRAYCOUNT(g_CustomLevels) <= CUSTOMLEVELS_MAX_STAGES, "Custom stage table overflow");
 static bool g_CustomLevelLoaded[CUSTOMLEVELS_MAX_STAGES];
 static s32 g_CustomLevelStages[CUSTOMLEVELS_MAX_STAGES];
 static s32 g_CustomLevelCount;
 static s32 g_CustomTextureStage;
+
+/*
+ * A pack's own prop models (2026-12-07, GE with Mario Characters: its maps
+ * stand props in slots GoldenEye's own levels never use, so the GoldenEye
+ * conversion registers no file for them and the setup's object had none:
+ * "romdataFileLoad: invalid file num 0", then a crash). files/models.txt, the
+ * converter's models block ("slot \"PgxNNNZ\" scale" a line), gives every
+ * slot the conversion has no file for the pack's own; its textures are the
+ * pack's (customLevelsModelIsPack(), setupLoadModeldef()).
+ */
+static u8 g_CustomPackModel[NUM_REMAKE_MODELS];
+
+bool customLevelsModelIsPack(s32 modelnum)
+{
+	const s32 slot = modelnum - MODEL_REMAKE_FIRST;
+	return slot >= 0 && slot < NUM_REMAKE_MODELS && g_CustomPackModel[slot];
+}
+
+static void customLevelsPackModels(enum customlevelpack pack)
+{
+	static u32 done;
+	char path[FS_MAXPATH + 1];
+	char *data, *p;
+	u32 len;
+	s32 added = 0;
+
+	if (done & (1u << pack)) {
+		return;
+	}
+	done |= 1u << pack;
+
+	snprintf(path, sizeof(path), "$E/mods/%s/files/models.txt", g_CustomLevelPacks[pack]);
+	if (fsFileSize(path) <= 0 || (data = (char *)fsFileLoad(path, &len)) == NULL) {
+		return;
+	}
+
+	for (p = data; *p; p = gelevelsNextLine(p)) {
+		char tok[64], file[64], full[FS_MAXPATH + 1];
+		char *q = gelevelsToken(p, tok, sizeof(tok));
+		s32 slot, fileid;
+		f32 scale;
+
+		if (!q || tok[0] < '0' || tok[0] > '9') {
+			continue;
+		}
+		slot = strtol(tok, NULL, 0);
+		q = gelevelsToken(q, file, sizeof(file));
+		if (!q || slot < 0 || slot >= NUM_REMAKE_MODELS || g_ModelStates[MODEL_REMAKE_FIRST + slot].fileid) {
+			continue;
+		}
+		q = gelevelsToken(q, tok, sizeof(tok));
+		scale = q ? strtof(tok, NULL) : 4096.0f;
+		snprintf(full, sizeof(full), "$E/mods/%s/files/%s", g_CustomLevelPacks[pack], file);
+		if (fsFileSize(full) <= 0 || (fileid = romdataFileAdd(full, full)) <= 0) {
+			continue;
+		}
+		g_ModelStates[MODEL_REMAKE_FIRST + slot].modeldef = NULL;
+		g_ModelStates[MODEL_REMAKE_FIRST + slot].fileid = fileid;
+		g_ModelStates[MODEL_REMAKE_FIRST + slot].scale = (u16)(scale + 0.5f);
+		g_CustomPackModel[slot] = 1;
+		added++;
+	}
+
+	sysMemFree(data);
+	if (added) {
+		sysLogPrintf(LOG_NOTE, "custom levels: %s: %d prop models of its own", g_CustomLevelPacks[pack], added);
+	}
+}
 
 void customLevelsInit(void)
 {
@@ -798,13 +895,33 @@ void customLevelsInit(void)
 	}
 
 	for (s32 i = 0; i < (s32)ARRAYCOUNT(g_CustomLevels); i++) {
-		const struct customlevel *map = &g_CustomLevels[i];
+		#ifdef STUDIO_REGISTRY
+  snprintf(studioKeys[i],sizeof(studioKeys[i]),"studio%d",i+1);
+  g_CustomLevels[i]=(struct customlevel){ CUSTOM_RAVINE2,studioKeys[i],studioNames[i] };
+#endif
+  const struct customlevel *map = &g_CustomLevels[i];
 		// Reserve the old All-in-One stage IDs for saved Gauntlet settings.
-		if (map->pack != CUSTOM_RAVINE2) {
+		if (map->pack != CUSTOM_RAVINE2 && map->pack != CUSTOM_CSPACK && map->pack != CUSTOM_MARIO) {
 			continue;
 		}
 		const char *pack = g_CustomLevelPacks[map->pack];
-		const char *geometry = map->background ? map->background : map->key;
+		#ifdef STUDIO_REGISTRY
+  {
+   char path[FS_MAXPATH + 1];
+   u32 len;
+   snprintf(path,sizeof(path),"$E/mods/%s/files/%s.txt",pack,map->key);
+   if(fsFileSize(path)<=0 || fsFileSize(path)>24)continue;
+   char *data=(char *)fsFileLoad(path,&len);
+   if(!data)continue;
+   char *title=studioNames[i];
+   int n=0;
+   while(n<24 && n<len && data[n]>=32 && data[n]<=126 && data[n]!='%'){title[n]=data[n];n++;}
+   title[n]=0;
+   sysMemFree(data);
+   if(!n)continue;
+  }
+#endif
+  const char *geometry = map->background ? map->background : map->key;
 		const s32 stage = CUSTOMLEVELS_FIRST_ID + i;
 		char paths[4][FS_MAXPATH + 1];
 		s32 files[4];
@@ -848,6 +965,7 @@ void customLevelsInit(void)
 		g_CustomLevelLoaded[i] = true;
 		g_CustomLevelStages[g_CustomLevelCount++] = stage;
 		sysLogPrintf(LOG_NOTE, "custom levels: 0x%02x %s", stage, map->name);
+		customLevelsPackModels(map->pack);
 	}
 }
 
@@ -859,6 +977,14 @@ s32 customLevelsCount(void)
 s32 customLevelsStageAt(s32 index)
 {
 	return index >= 0 && index < g_CustomLevelCount ? g_CustomLevelStages[index] : 0;
+}
+
+/** A loaded custom level's key ("csaim", "meridian"), else NULL. */
+const char *customLevelsKey(s32 stage)
+{
+	const s32 i = stage - CUSTOMLEVELS_FIRST_ID;
+	return i >= 0 && i < (s32)ARRAYCOUNT(g_CustomLevels) && g_CustomLevelLoaded[i]
+		? g_CustomLevels[i].key : NULL;
 }
 
 const char *customLevelsName(s32 stage)

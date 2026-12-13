@@ -275,7 +275,7 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 					bodymodeldef->rwdatalen += headmodeldef->rwdatalen;
 
 					if (g_HeadsAndBodies[bodynum].canvaryheight && varyheight) {
-						// Set height to between 95% and 115%
+						// Set height to between 95% and 105%
 						f32 frac = RANDOMFRAC() * 0.05f;
 						scale *= 2.0f * frac - 0.05f + 1.0f;
 					}
@@ -303,6 +303,22 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 			}
 
 			if (1);
+		}
+	}
+
+	if (!isplayer && bodynum >= CUSTOMMODEL_FIRST && bodynum < CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX
+			&& customModelBody(bodynum - CUSTOMMODEL_FIRST) == bodynum) {
+		const struct headorbody *body = &g_HeadsAndBodies[bodynum];
+		const struct headorbody *jo = &g_HeadsAndBodies[BODY_DARK_COMBAT];
+		const f32 cap = (body->height ? body->scale * jo->height / body->height : jo->scale) * 0.10000001f;
+
+		// Sample the available range so the tallest outfits do not pile up at the cap.
+		const f32 low = scale * (varyheight ? 0.95f : 1.0f);
+		const f32 high = scale * (varyheight ? 1.05f : 1.0f);
+		const f32 upper = high < cap ? high : cap;
+		scale = low < upper ? low : upper;
+		if (upper > scale) {
+			scale += (upper - scale) * RANDOMFRAC();
 		}
 	}
 
@@ -576,10 +592,10 @@ void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
 			&& (team & (TEAM_01 | TEAM_ALLY)) == 0) {
 		s32 headnum = packed->headnum;
 		s32 body = bodyFemaleGuardLook((stagenum * 257 + cmdindex * 17 + packed->chrnum) & 0x7fffffff,
-				packed->bodynum, &headnum);
+				customModelUnpackBody(packed), &headnum);
 
 		if (body >= 0) {
-			packed->bodynum = body;
+			customModelPackBody(packed, body);
 			packed->headnum = headnum;
 		}
 	}
@@ -638,7 +654,7 @@ void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
 	if (packed->bodynum == 255) {
 		bodynum = body0f02d3f8();
 	} else {
-		bodynum = packed->bodynum;
+		bodynum = customModelUnpackBody(packed);
 	}
 
 	bodynum = customModelSpawnBody(bodynum); // MOD: custom models (--custommodel-force)

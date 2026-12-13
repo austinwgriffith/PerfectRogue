@@ -13,6 +13,7 @@
 #include "fs.h"
 #ifdef PLATFORM_WIN32
 #include <direct.h>
+#include <windows.h>
 #endif
 
 #define DEFAULT_BASEDIR_NAME "data"
@@ -281,6 +282,18 @@ s32 fsFileSize(const char *name)
 	} else {
 		return st.st_size;
 	}
+}
+
+// Both paths must be on the same volume. Keep the old file on failure.
+s32 fsReplaceFile(const char *src, const char *dst)
+{
+    char from[FS_MAXPATH + 1];
+    snprintf(from, sizeof(from), "%s", fsFullPath(src));
+#ifdef PLATFORM_WIN32
+    return MoveFileExA(from, fsFullPath(dst), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return rename(from, fsFullPath(dst)) == 0;
+#endif
 }
 
 FILE *fsFileOpenWrite(const char *name)

@@ -1296,6 +1296,59 @@ typedef struct {
 } LgAesthetic;
 
 static const LgAesthetic g_LglAesthetics[LG_AESTH_ALL] = {
+	/* LG_AESTH_ATOMIC (2026-12-07, Atomic Acres: tools/levelgen/atomic.c): a
+	 * 1950s test-site neighbourhood in a desert wash, by day. The west house
+	 * rose stucco, the east saffron; oak floors and patterned wallpaper
+	 * inside (the east's a different paper), black-and-white chequered
+	 * kitchens; lawns, concrete sidewalks and carports, an asphalt street;
+	 * the wash's cliffs round it all (the open areas' edge). Blocks: sheds and
+	 * fences of weathered boards, the street's planter of limestone.
+	 * Themes: 0 east balcony, 1 west rooms, 2 kitchens, 3 back halls, 4 east
+	 * rooms, 5 west lawns, 6 east lawns, 7 the street, 8 lanes and sidewalks,
+	 * 9 west carport, 10 east carport, 11 west balcony */
+	[LG_AESTH_ATOMIC] = {
+		{
+			{ { LGTEX_TEAK_DECK, LGTEX_STUCCO_SAFFRON, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_STUCCO_SAFFRON }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_OAK_FLOOR, LGTEX_WALLPAPER, LGTEX_PLASTER_BEIGE }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 1024 } },
+			{ { LGTEX_CHECKER_BW, LGTEX_WALL_TILES, LGTEX_PLASTER_BEIGE }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 1024 } },
+			{ { LGTEX_DARK_PLANKS, LGTEX_PLASTER_BEIGE, LGTEX_PLASTER_BEIGE }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 1024 } },
+			{ { LGTEX_OAK_FLOOR, LGTEX_DEPT_WALLPAPER, LGTEX_PLASTER_BEIGE }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 1024 } },
+			{ { LGTEX_LAWN, LGTEX_STUCCO_ROSE, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 640, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_SHED_WALL }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_LAWN, LGTEX_STUCCO_SAFFRON, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 640, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_SHED_WALL }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_ASPHALT, LGTEX_LIMEWASH, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 640, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_ASHLAR_LIME }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_PAVING, LGTEX_LIMEWASH, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 640, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_SHED_WALL }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_FLOOR_CONCRETE, LGTEX_STUCCO_ROSE, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 533, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_SHED_WALL }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_FLOOR_CONCRETE, LGTEX_STUCCO_SAFFRON, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 533, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_SHED_WALL }, { 0x3ffffff, 0x3ffffff } },
+			{ { LGTEX_TEAK_DECK, LGTEX_STUCCO_ROSE, LGTEX_ROOF_STEEL }, { 0xc0080002u, 0xc0080002u, 0xc0080002u }, { 800, 800, 800 }, { 0, 0, 0 },
+				{ LGTEX_CLIFF_MID, LGTEX_STUCCO_ROSE }, { 0x3ffffff, 0x3ffffff } },
+		},
+		{
+			{ 250, { 255, 252, 240 } },   /* balconies: daylight */
+			{ 245, { 255, 244, 224 } },   /* the houses: warm lamps */
+			{ 250, { 255, 252, 244 } },   /* kitchens: bright */
+			{ 236, { 255, 246, 232 } },   /* back halls */
+			{ 245, { 255, 244, 224 } },
+			{ 250, { 255, 252, 240 } },   /* outdoors: desert sun */
+			{ 250, { 255, 252, 240 } },
+			{ 250, { 255, 252, 240 } },
+			{ 250, { 255, 252, 240 } },
+			{ 246, { 255, 250, 238 } },   /* carports */
+			{ 246, { 255, 250, 238 } },
+			{ 250, { 255, 252, 240 } },
+		},
+		0x0190, 0xc0180002u, 100,
+		0x019c, 0x005d,
+		LGTEX_SHED_WALL, 640,
+		255, 0, 640,
+		512,                          /* the wash's cliffs round every open area */
+	},
 	/* LG_AESTH_CULT (2026-12-02, the Abyss): a drowned sea cult's temple dug
 	 * into a cave. Black-green basalt blocks with a frieze of glowing glyphs,
 	 * wet rock above; the pit's walls slimed, its floor a glowing ichor;
@@ -3284,6 +3337,27 @@ static int lglStairSideOpen(const LgEdge *edges, int nedges, int alongx, int32_t
 	return 0;
 }
 
+/* The same quad seen from its back: the corners in the opposite order, the
+ * normal turned round (a flight's risers and the undersides of its treads
+ * would otherwise be invisible from behind and below, where a flight is seen
+ * past its open side or from the landing above) */
+static void lglQuadBack(LgBatchList *l, const int32_t c[4][3], const int32_t sa[4], const int32_t ta[4],
+		int uvscale, const int32_t nrm[3])
+{
+	static const int order[4] = { 0, 3, 2, 1 };
+	int32_t rc[4][3], rsa[4], rta[4];
+	const int32_t rn[3] = { -nrm[0], -nrm[1], -nrm[2] };
+	int k;
+
+	for (k = 0; k < 4; k++) {
+		rc[k][0] = c[order[k]][0]; rc[k][1] = c[order[k]][1]; rc[k][2] = c[order[k]][2];
+		rsa[k] = sa[order[k]];
+		rta[k] = ta[order[k]];
+	}
+
+	lglQuad(l, rc, rsa, rta, uvscale, rn);
+}
+
 static void lglStairs(const LgLayout *lg, int ai, LgBatchList *lists, const LgTexSet *T, const LgEdge *edges, int nedges)
 {
 	const LgArea *a = &lg->areas[ai];
@@ -3318,7 +3392,10 @@ static void lglStairs(const LgLayout *lg, int ai, LgBatchList *lists, const LgTe
 			c[2][0] = c[1][0];         c[2][1] = ytop;  c[2][2] = c[1][2];
 			c[3][0] = c[0][0];         c[3][1] = ytop;  c[3][2] = c[0][2];
 			for (k = 0; k < 4; k++) { sa[k] = alongx ? c[k][2] : c[k][0]; ta[k] = -c[k][1]; }
-			if (ytop > yprev) lglQuad(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], down);
+			if (ytop > yprev) {
+				lglQuad(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], down);
+				lglQuadBack(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], down);   /* the back of the riser */
+			}
 		}
 		if (i == n) {
 			break;
@@ -3333,6 +3410,7 @@ static void lglStairs(const LgLayout *lg, int ai, LgBatchList *lists, const LgTe
 			c[3][0] = alongx ? wa : u1; c[3][2] = alongx ? u1 : wa;
 			for (k = 0; k < 4; k++) { c[k][1] = y; sa[k] = c[k][0]; ta[k] = c[k][2]; }
 			lglQuad(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], upn);
+			lglQuadBack(&lists[LGSURF_FLOOR], c, sa, ta, T->uv[LGSURF_FLOOR], upn);   /* the underside of the tread */
 		}
 		/* the stringers down the open sides, from the flight's foot up to each
 		 * tread (a walled side has the wall; a stringer there would lie in the

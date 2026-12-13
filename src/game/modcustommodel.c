@@ -40,6 +40,7 @@ static s32 g_CmHitTestShot = -1;
 // stb_image, built into the port (port/src/hdtext.c)
 extern unsigned char *stbi_load_from_memory(const unsigned char *buffer, int len, int *x, int *y, int *comp, int req_comp);
 extern void stbi_image_free(void *retval_from_stbi_load);
+extern void gfx_texture_cache_delete(const u8 *orig_addr);
 
 #define CM_MAXBODIES   CUSTOMMODEL_MAX
 #define CM_MAXJOINTS   64
@@ -107,7 +108,7 @@ static struct cmmesh g_CmBankMeshes[MODHEADS_MAX];
 static s32 g_CmNumMeshes = 0;
 static bool g_CmConfigRead = false;
 static bool g_CmConfigFromMod = false;
-static bool g_CmDumped[256];
+static bool g_CmDumped[NUM_HEADSANDBODIES];
 
 // White 4x4 texture, so the game's character combiner modes (room light,
 // fog) treat the vertex colours as the surface colour
@@ -278,10 +279,13 @@ static void cmReadConfig(void)
 					// The template's row: its file, gender, scale and flags
 					*row = g_HeadsAndBodies[tpl];
 					row->modeldef = NULL;
+					if (kw[0] == 'm') {
+						// Custom outfits have their own capped variation.
+						row->canvaryheight = false;
+					}
 					if (scalepercent) {
 						row->scale *= scalepercent / 100.0f;
 						row->height = (row->height * scalepercent + 50) / 100;
-						row->canvaryheight = false;
 						sysLogPrintf(LOG_NOTE, "customModel: slot %d scale %d%%, height %d",
 								slot, scalepercent, row->height);
 					}
@@ -725,6 +729,8 @@ struct cmtex {
 	s32 w, h;
 	s32 masks, maskt;
 	bool wrap;     // repeats ("map_Kd -clamp off"), else clamped at its edges
+	u8 *skinmask;
+	struct cmtex *next;
 };
 
 struct cmobj {
@@ -793,11 +799,37 @@ static s32 cmLog2(s32 v)
 	return (1 << n) == v ? n : -1;
 }
 
-static struct cmtex *g_CmTexList[64];
+static struct cmtex *g_CmTexList;
 static bool g_CmLodPrepass = false; // MOD: perf - customModelPrepareLods() is reading OBJs
-static struct cmtex g_CmStubTexWrap = { NULL, 0, 0, 0, 0, true };
-static struct cmtex g_CmStubTexClamp = { NULL, 0, 0, 0, 0, false };
-static s32 g_CmTexListCount = 0;
+static struct cmtex g_CmStubTexWrap = { .wrap = true };
+static struct cmtex g_CmStubTexClamp;
+
+static struct cmtex *cmFindCustomTexture(const void *pixels)
+{
+	for (struct cmtex *tex = g_CmTexList; tex; tex = tex->next) {
+		if (tex->pixels == pixels) {
+			return tex;
+		}
+	}
+	return NULL;
+}
+
+static void cmLoadSkinMask(struct cmtex *tex, const char *path)
+{
+	u32 size;
+	s32 width, height, comp;
+	u8 *file = fsFileLoad(path, &size);
+	u8 *mask = file ? stbi_load_from_memory(file, size, &width, &height, &comp, 1) : NULL;
+	if (file) {
+		sysMemFree(file);
+	}
+	if (!mask || width != tex->w || height != tex->h) {
+		stbi_image_free(mask);
+		sysLogPrintf(LOG_WARNING, "customModel: invalid skin mask %s", path);
+		return;
+	}
+	tex->skinmask = mask;
+}
 
 static struct cmtex *cmLoadTexture(const char *path)
 {
@@ -845,9 +877,8 @@ static struct cmtex *cmLoadTexture(const char *path)
 	stbi_image_free(rgba);
 	sysLogPrintf(LOG_NOTE, "customModel: texture %s %dx%d", path, w, h);
 
-	if (g_CmTexListCount < (s32) ARRAYCOUNT(g_CmTexList)) {
-		g_CmTexList[g_CmTexListCount++] = tex;
-	}
+	tex->next = g_CmTexList;
+	g_CmTexList = tex;
 
 	return tex;
 }
@@ -892,19 +923,22 @@ static void cmLoadMtl(struct cmobj *obj, const char *objpath, const char *mtlnam
 			}
 		} else if (cur >= 0 && strncmp(line, "map_Kd", 6) == 0) {
 			char texname[CM_PATHLEN] = "";
+			char maskname[CM_PATHLEN] = "";
 			char texpath[CM_PATHLEN];
 			char opt[CM_PATHLEN];
 			const char *p = line + 6;
 			bool wrap = false;
 			s32 n;
 
-			// map_Kd [-clamp on|off] <file>: the file is the last word
+			// map_Kd [-clamp on|off] [-skinmask file] <texture>
 			while (sscanf(p, "%255s%n", opt, &n) == 1) {
 				p += n;
 
 				if (strcmp(opt, "-clamp") == 0 && sscanf(p, "%255s%n", opt, &n) == 1) {
 					p += n;
 					wrap = (strcmp(opt, "off") == 0);
+				} else if (strcmp(opt, "-skinmask") == 0 && sscanf(p, "%255s%n", maskname, &n) == 1) {
+					p += n;
 				} else {
 					snprintf(texname, sizeof(texname), "%s", opt);
 				}
@@ -925,6 +959,14 @@ static void cmLoadMtl(struct cmobj *obj, const char *objpath, const char *mtlnam
 
 				if (obj->mattex[cur]) {
 					obj->mattex[cur]->wrap = wrap;
+					if (*maskname) {
+						if (slash) {
+							snprintf(texpath, sizeof(texpath), "%.*s/%s", (int)(slash - objpath), objpath, maskname);
+						} else {
+							snprintf(texpath, sizeof(texpath), "%s", maskname);
+						}
+						cmLoadSkinMask(obj->mattex[cur], texpath);
+					}
 				}
 			}
 		} else if (cur >= 0 && sscanf(line, "Kd %f %f %f", &r, &g, &b) == 3) {
@@ -4127,7 +4169,9 @@ void customModelShotTick(void)
 			return;
 		}
 
-		sysLogPrintf(LOG_NOTE, "customModel: shot: chr %d body 0x%02x", g_CmShotChr->chrnum, g_CmShotChr->bodynum);
+		sysLogPrintf(LOG_NOTE, "customModel: shot: chr %d body 0x%02x scale %.5f (Jo %.5f)",
+				g_CmShotChr->chrnum, g_CmShotChr->bodynum, g_CmShotChr->model->scale,
+				g_HeadsAndBodies[BODY_DARK_COMBAT].scale * 0.10000001f);
 	}
 
 	shot = (frame - CMSHOT_START) / CMSHOT_GAP;
@@ -4427,6 +4471,7 @@ void customModelDumpHeadsTick(void)
 struct cmskinmodel {
 	struct modeldef *modeldef;
 	bool skinfound;
+	bool hasmaskedtextures;
 	f32 skin[3];                 // average skin colour, 0..1
 	s32 numnodes;
 	struct modelnode *nodes[CM_MAXJOINTS * 2];
@@ -4495,8 +4540,9 @@ static bool cmIsSkin(const f32 *c)
  */
 static bool cmTextureAverage(void *data, f32 *rgb)
 {
-	s32 i, k;
+	s32 i;
 	struct tex *tex;
+	struct cmtex *ct;
 
 	for (i = 0; i < g_CmTexAvgCount; i++) {
 		if (g_CmTexAvg[i].data == data) {
@@ -4514,29 +4560,25 @@ static bool cmTextureAverage(void *data, f32 *rgb)
 	}
 
 	// A custom model's texture: RGBA16, big-endian
-	for (k = 0; k < g_CmTexListCount; k++) {
-		struct cmtex *ct = g_CmTexList[k];
+	ct = cmFindCustomTexture(data);
+	if (ct) {
+		f32 acc[3] = { 0, 0, 0 }, sacc[3] = { 0, 0, 0 };
+		s32 n = 0, sn = 0, p;
 
-		if ((void *) ct->pixels == data) {
-			f32 acc[3] = { 0, 0, 0 }, sacc[3] = { 0, 0, 0 };
-			s32 n = 0, sn = 0, p;
+		for (p = 0; p < ct->w * ct->h; p++) {
+			u16 v = ((u8 *) ct->pixels)[p * 2] << 8 | ((u8 *) ct->pixels)[p * 2 + 1];
+			f32 c[3];
 
-			for (p = 0; p < ct->w * ct->h; p++) {
-				u16 v = ((u8 *) ct->pixels)[p * 2] << 8 | ((u8 *) ct->pixels)[p * 2 + 1];
-				f32 c[3];
-
-				if (!(v & 1)) {
-					continue;
-				}
-
-				cmC5551(v, c);
-				cmAcc(c, acc, &n, sacc, &sn);
+			if (!(v & 1)) {
+				continue;
 			}
 
-			cmAccResult(rgb, acc, n, sacc, sn);
-
-			goto store;
+			cmC5551(v, c);
+			cmAcc(c, acc, &n, sacc, &sn);
 		}
+
+		cmAccResult(rgb, acc, n, sacc, sn);
+		goto store;
 	}
 
 	tex = cmFindTexByData(data);
@@ -4662,6 +4704,21 @@ static const struct {
 	{ BODY_STEWARDESS, 0x0547, (1 << 3) | (1 << 8) | (1 << 9) }, // sleeve edges
 	{ BODY_STEWARDESS, 0x0353, (1 << 0) | (1 << 3) }, // collar
 	{ BODY_STEWARDESS, 0x054a, (1 << 5) | (1 << 7) | (1 << 9) | (1 << 11) | (1 << 13) | (1 << 15) }, // shoe openings
+	{ BODY_FEM_GUARD, 0x04a6, (1 << 9) | (1 << 12) | (1 << 14) },
+	{ BODY_FEM_GUARD, 0x04ab, (1 << 10) | (1 << 13) },
+	{ BODY_FEM_GUARD, 0x04ad, (1 << 9) | (1 << 13) },
+	{ BODY_DD_GUARD, 0x0346, 0x7fdc },
+	{ BODY_DD_GUARD, 0x0347, 0x7fec },
+	{ BODY_DD_GUARD, 0x0348, 0xfff2 },
+	{ BODY_DD_GUARD, 0x0349, 0xffd2 },
+	{ BODY_DD_GUARD, 0x034a, 0xd750 },
+	{ BODY_DD_GUARD, 0x034b, 0xd7a2 },
+	{ BODY_DD_SECGUARD, 0x0346, 0x7fdc },
+	{ BODY_DD_SECGUARD, 0x0347, 0x7fec },
+	{ BODY_DD_SECGUARD, 0x0348, 0xfff2 },
+	{ BODY_DD_SECGUARD, 0x0349, 0xffd2 },
+	{ BODY_DD_SECGUARD, 0x034a, 0xd750 },
+	{ BODY_DD_SECGUARD, 0x034b, 0xd7a2 },
 };
 
 static s32 cmSkinPaletteSlot(s32 bodynum, const struct tex *tex)
@@ -4687,12 +4744,13 @@ static s32 cmSkinPaletteSlot(s32 bodynum, const struct tex *tex)
  * triangles; adds their colour to acc.
  */
 static void cmSkinScanDl(s32 palettebody, Gfx *gdl, Vtx *vertices, s32 numvertices, Col *cols, s32 numcols,
-		u8 *isskin, f32 *acc, s32 *accn)
+		u8 *isskin, f32 *acc, s32 *accn, bool *hasmaskedtextures)
 {
 	s32 slots[16];
 	s32 colbase = 0;
 	f32 texrgb[3] = { 1, 1, 1 };
 	bool texknown = false;
+	bool palettehand = false;
 	s32 n, i;
 
 	for (i = 0; i < 16; i++) {
@@ -4708,11 +4766,22 @@ static void cmSkinScanDl(s32 palettebody, Gfx *gdl, Vtx *vertices, s32 numvertic
 
 		if (cmd == (u8) G_SETTIMG) {
 			void *data = (void *) (uintptr_t) gdl->words.w1;
+			struct cmtex *custom = cmFindCustomTexture(data);
+			if (custom && custom->skinmask) {
+				*hasmaskedtextures = true;
+				texknown = false;
+				palettehand = false;
+				continue;
+			}
+			struct tex *tex = cmFindTexByData(data);
+			s32 palette = palettebody < 0 ? -1 : cmSkinPaletteSlot(palettebody, tex);
+
+			palettehand = palette >= 0 && tex->texturenum >= 0x0346 && tex->texturenum <= 0x034b;
 
 			// These textures are tinted in their palettes. Exclude them from
-			// vertex tinting so the same skin isn't tinted twice.
-			texknown = (palettebody < 0 || cmSkinPaletteSlot(palettebody, cmFindTexByData(data)) < 0)
-				&& cmTextureAverage(data, texrgb);
+			// vertex tinting so the same skin isn't tinted twice. Hand
+			// textures still contribute to the body's reference skin tone.
+			texknown = (palette < 0 || palettehand) && cmTextureAverage(data, texrgb);
 		} else if (cmd == (u8) G_COL) {
 			colbase = (s32) ((UNSEGADDR(gdl->words.w1) & 0xffffff) / sizeof(Col));
 		} else if (cmd == (u8) G_VTX) {
@@ -4777,8 +4846,10 @@ static void cmSkinScanDl(s32 palettebody, Gfx *gdl, Vtx *vertices, s32 numvertic
 				// Textured: the texture decides; untextured (white texel):
 				// the vertex colour does
 				if (cmIsSkin(texrgb[0] > 0.99f && texrgb[1] > 0.99f && texrgb[2] > 0.99f ? c : texrgb)) {
-					for (k = 0; k < 3; k++) {
-						isskin[e[k]] = 1;
+					if (!palettehand) {
+						for (k = 0; k < 3; k++) {
+							isskin[e[k]] = 1;
+						}
 					}
 
 					acc[0] += c[0];
@@ -4844,7 +4915,8 @@ static void cmSkinScanWalk(struct cmskinmodel *sm, struct modelnode *node, s32 d
 							Gfx *gdl = ((uintptr_t) gdls[g] & 1)
 								? (Gfx *) ((uintptr_t) ro->colours + ((uintptr_t) UNSEGADDR(gdls[g]) & 0xffffff))
 								: gdls[g];
-							cmSkinScanDl(ro->xlugdl ? -1 : palettebody, gdl, ro->vertices, ro->numvertices, cols, numcols, isskin, acc, accn);
+							cmSkinScanDl(ro->xlugdl ? -1 : palettebody, gdl, ro->vertices, ro->numvertices,
+									cols, numcols, isskin, acc, accn, &sm->hasmaskedtextures);
 						}
 					}
 
@@ -4894,6 +4966,15 @@ static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef, s32 palettebody)
 	return sm;
 }
 
+struct cmtintedtexture {
+	const struct cmtex *source;
+	u32 tint;
+	struct cmtintedtexture *next;
+	u8 pixels[];
+};
+
+static struct cmtintedtexture *g_CmTintedTextures;
+
 void customModelStageReset(void)
 {
 	// Modeldefs and pooled textures are freed with the stage, and their
@@ -4901,6 +4982,60 @@ void customModelStageReset(void)
 	memset(g_CmSkinCache, 0, sizeof(g_CmSkinCache));
 	g_CmSkinCacheNext = 0;
 	g_CmTexAvgCount = 0;
+
+	while (g_CmTintedTextures) {
+		struct cmtintedtexture *texture = g_CmTintedTextures;
+		g_CmTintedTextures = texture->next;
+		gfx_texture_cache_delete(texture->pixels);
+		free(texture);
+	}
+}
+
+static u8 *cmTintMaskedTexture(const struct cmtex *tex, const f32 *ratio)
+{
+	u32 tint = 0;
+	f32 quantized[3];
+	s32 ch, i;
+	size_t bytes = (size_t) tex->w * tex->h * sizeof(u16);
+	struct cmtintedtexture *entry;
+
+	for (ch = 0; ch < 3; ch++) {
+		u32 value = (u32) (ratio[ch] * 64 + .5f);
+		tint = (tint << 8) | value;
+		quantized[ch] = value / 64.0f;
+	}
+	for (entry = g_CmTintedTextures; entry; entry = entry->next) {
+		if (entry->source == tex && entry->tint == tint) {
+			return entry->pixels;
+		}
+	}
+
+	// Share each atlas/tone pair across NPCs and keep its pointer stable until
+	// stage reset. The display lists and renderer both refer to this address.
+	entry = malloc(sizeof(*entry) + bytes + 16);
+	if (!entry) {
+		return NULL;
+	}
+	entry->source = tex;
+	entry->tint = tint;
+	memcpy(entry->pixels, tex->pixels, bytes + 16);
+	for (i = 0; i < tex->w * tex->h; i++) {
+		f32 skin = tex->skinmask[i] / 255.0f;
+		if (skin > 0) {
+			u16 original = entry->pixels[i * 2] << 8 | entry->pixels[i * 2 + 1];
+			u16 color = original & 1;
+			for (ch = 0; ch < 3; ch++) {
+				s32 shift = 11 - ch * 5;
+				f32 value = ((original >> shift) & 31) * (1 + skin * (quantized[ch] - 1));
+				color |= (value >= 31 ? 31 : (u16) (value + .5f)) << shift;
+			}
+			entry->pixels[i * 2] = color >> 8;
+			entry->pixels[i * 2 + 1] = color & 0xff;
+		}
+	}
+	entry->next = g_CmTintedTextures;
+	g_CmTintedTextures = entry;
+	return entry->pixels;
 }
 
 static u8 *cmTintSkinPalette(const struct tex *tex, u16 mask, const f32 *ratio)
@@ -4944,7 +5079,8 @@ static u8 *cmTintSkinPalette(const struct tex *tex, u16 mask, const f32 *ratio)
 	return copy;
 }
 
-static void cmTintSkinPalettes(struct model *model, s32 bodynum, const struct cmskinmodel *body, const f32 *ratio)
+static void cmTintSkinTextures(struct model *model, s32 bodynum, bool haspalettes,
+		const struct cmskinmodel *body, const f32 *ratio, const f32 *maskedratio)
 {
 	u8 *textures[ARRAYCOUNT(g_CmSkinPalettes)] = { 0 };
 	s32 i;
@@ -4976,27 +5112,38 @@ static void cmTintSkinPalettes(struct model *model, s32 bodynum, const struct cm
 		}
 
 		for (n = 0; n < count; n++) {
+			void *data;
+			u8 *pixels;
 			struct tex *tex;
+			struct cmtex *custom;
 			s32 slot;
 
 			if ((u8) (list[n].words.w0 >> 24) != G_SETTIMG) {
 				continue;
 			}
 
-			tex = cmFindTexByData((void *) (uintptr_t) list[n].words.w1);
-			slot = cmSkinPaletteSlot(bodynum, tex);
-			if (slot < 0) {
-				continue;
-			}
-
-			if (!textures[slot]) {
-				textures[slot] = cmTintSkinPalette(tex, g_CmSkinPalettes[slot].skinmask, ratio);
-				if (!textures[slot]) {
+			data = (void *) (uintptr_t) list[n].words.w1;
+			custom = body->hasmaskedtextures ? cmFindCustomTexture(data) : NULL;
+			if (custom && custom->skinmask) {
+				pixels = cmTintMaskedTexture(custom, maskedratio);
+			} else if (haspalettes) {
+				tex = cmFindTexByData(data);
+				slot = cmSkinPaletteSlot(bodynum, tex);
+				if (slot < 0) {
 					continue;
 				}
-				if (sysArgCheck("--custommodel-dump")) {
-					sysLogPrintf(LOG_NOTE, "customModel: skin palette body %d texture %04x", bodynum, tex->texturenum);
+				if (!textures[slot]) {
+					textures[slot] = cmTintSkinPalette(tex, g_CmSkinPalettes[slot].skinmask, ratio);
+					if (textures[slot] && sysArgCheck("--custommodel-dump")) {
+						sysLogPrintf(LOG_NOTE, "customModel: skin palette body %d texture %04x", bodynum, tex->texturenum);
+					}
 				}
+				pixels = textures[slot];
+			} else {
+				continue;
+			}
+			if (!pixels) {
+				continue;
 			}
 
 			if (!copy) {
@@ -5008,7 +5155,7 @@ static void cmTintSkinPalettes(struct model *model, s32 bodynum, const struct cm
 				memcpy(copy, list, bytes);
 			}
 
-			copy[n].words.w1 = osVirtualToPhysical(textures[slot]);
+			copy[n].words.w1 = osVirtualToPhysical(pixels);
 		}
 
 		// The individual display list also keeps the stock distance batcher
@@ -5022,9 +5169,11 @@ static void cmTintSkinPalettes(struct model *model, s32 bodynum, const struct cm
 void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct modeldef *bodydef, struct modeldef *headdef)
 {
 	struct cmskinmodel *body, *head;
-	f32 ratio[3], target[3];
+	f32 ratio[3], maskedratio[3], target[3];
+	static const f32 bakedskin[3] = { .80f * .74f, .60f * .74f, .47f * .74f };
 	s32 i, k;
-	bool hasPalettes = bodynum == BODY_DARK_LEATHER || bodynum == BODY_STEWARDESS;
+	bool hasPalettes = bodynum == BODY_DARK_LEATHER || bodynum == BODY_STEWARDESS
+		|| bodynum == BODY_FEM_GUARD || bodynum == BODY_DD_GUARD || bodynum == BODY_DD_SECGUARD;
 
 	if (!model || !bodydef || !headdef || sysArgCheck("--no-skintint")) {
 		return;
@@ -5032,7 +5181,7 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 
 	body = cmSkinOf(bodydef, hasPalettes ? bodynum : -1);
 
-	if (!body->skinfound) {
+	if (!body->skinfound && !body->hasmaskedtextures) {
 		return;
 	}
 	if (!modHeadsSkinTone(headnum, target)) {
@@ -5046,14 +5195,19 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 	for (k = 0; k < 3; k++) {
 		ratio[k] = target[k] / (body->skin[k] > 0.02f ? body->skin[k] : 0.02f);
 		ratio[k] = ratio[k] < 0.45f ? 0.45f : ratio[k] > 2.2f ? 2.2f : ratio[k];
+		maskedratio[k] = target[k] / bakedskin[k];
+		// Masked textures have a known bake reference. Use the full target
+		// range instead of applying the stock palette's safety limits.
+		maskedratio[k] = maskedratio[k] < 0.0f ? 0.0f : maskedratio[k] > 3.0f ? 3.0f : maskedratio[k];
 	}
 
-	if (fabsf(ratio[0] - 1) < 0.04f && fabsf(ratio[1] - 1) < 0.04f && fabsf(ratio[2] - 1) < 0.04f) {
+	if (!body->hasmaskedtextures && fabsf(ratio[0] - 1) < 0.04f
+			&& fabsf(ratio[1] - 1) < 0.04f && fabsf(ratio[2] - 1) < 0.04f) {
 		return;
 	}
 
-	if (hasPalettes) {
-		cmTintSkinPalettes(model, bodynum, body, ratio);
+	if (hasPalettes || body->hasmaskedtextures) {
+		cmTintSkinTextures(model, bodynum, hasPalettes, body, ratio, maskedratio);
 	}
 
 	for (i = 0; i < body->numnodes; i++) {
@@ -5100,8 +5254,10 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 		static s32 logged = 0;
 
 		if (logged++ < 12) {
-			sysLogPrintf(LOG_NOTE, "customModel: skin tint body %d (%.2f %.2f %.2f) to head %d (%.2f %.2f %.2f)",
-					bodynum, body->skin[0], body->skin[1], body->skin[2], headnum, target[0], target[1], target[2]);
+			const f32 *reference = body->hasmaskedtextures ? bakedskin : body->skin;
+			sysLogPrintf(LOG_NOTE, "customModel: %sskin tint body %d (%.2f %.2f %.2f) to head %d (%.2f %.2f %.2f)",
+					body->hasmaskedtextures ? "masked " : "", bodynum,
+					reference[0], reference[1], reference[2], headnum, target[0], target[1], target[2]);
 		}
 	}
 }

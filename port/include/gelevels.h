@@ -34,6 +34,8 @@ void customLevelsInit(void);
 s32 customLevelsCount(void);
 s32 customLevelsStageAt(s32 index);
 const char *customLevelsName(s32 stage);
+const char *customLevelsKey(s32 stage);
+bool customLevelsModelIsPack(s32 modelnum);
 bool customLevelsIsGridFamily(s32 stage);
 bool customLevelsIsMeridian(s32 stage);
 s32 customLevelsTextureScope(s32 stage);

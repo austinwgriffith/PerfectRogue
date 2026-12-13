@@ -161,7 +161,7 @@ bool setupLoadModeldef(s32 modelnum)
 		s32 file = g_ModelStates[modelnum].fileid;
 #ifndef PLATFORM_N64
 		file = customLevelsPropFile(g_Vars.stagenum, file);
-		const s32 previous = customLevelsTextureScope(file != g_ModelStates[modelnum].fileid ? g_Vars.stagenum : 0);
+		const s32 previous = customLevelsTextureScope(file != g_ModelStates[modelnum].fileid || customLevelsModelIsPack(modelnum) ? g_Vars.stagenum : 0);
 #endif
 		g_ModelStates[modelnum].modeldef = modeldefLoadToNew(file);
 #ifndef PLATFORM_N64

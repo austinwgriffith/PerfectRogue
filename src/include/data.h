@@ -446,7 +446,7 @@ extern f32 var8007fcb4;
 #ifdef PLATFORM_N64
 #define STAGE_TABLE_ROWS (61 + 32)
 #else
-#define STAGE_TABLE_ROWS (61 + 32 + 80)   // (2026-12-02: 80 custom levels, ids 0xa0-0xef; was 72)
+#define STAGE_TABLE_ROWS (61 + 32 + 96)   // (2026-12-07: 96 custom levels, ids 0xa0-0xff; was 80, 2026-12-02; 72 before)
 #endif
 extern struct stagetableentry g_Stages[STAGE_TABLE_ROWS];
 extern s32 g_RoomMtxNumSlots;

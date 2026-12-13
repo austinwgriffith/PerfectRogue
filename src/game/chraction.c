@@ -2473,6 +2473,36 @@ void chrAttackKneel(struct chrdata *chr, u32 attackflags, s32 entityid)
 	chrAttack(chr, animgroup, flip, firing, attackflags, entityid, false);
 }
 
+#ifndef PLATFORM_N64
+/**
+ * Invisible assassins decloak first and only then begin the firing animation:
+ * an attack is held back (returns true) while the chr is still cloaked or
+ * fading in. A cloaked chr starts to decloak the moment it wants to attack;
+ * the pause that keeps it from cloaking again is kept up while it fades in.
+ */
+bool chrAssassinMustDecloakFirst(struct chrdata *chr)
+{
+	if (chr->aibot || !(chr->hidden2 & CHRH2FLAG_ASSASSINCLOAK) || !modRandomAssassinCloakActive()) {
+		return false;
+	}
+
+	if (chr->hidden & CHRHFLAG_CLOAKED) {
+		chrUncloakTemporarily(chr);
+		return true;
+	}
+
+	if (chr->cloakfadefinished || chr->cloakfadefrac > 0) {
+		if (chr->cloakpause < TICKS(120)) {
+			chr->cloakpause = TICKS(120);
+		}
+
+		return true;
+	}
+
+	return false;
+}
+#endif
+
 static void chrDecloakForAttack(struct chrdata *chr, bool firing)
 {
 	if (firing && (chr->hidden2 & CHRH2FLAG_ASSASSINCLOAK)
@@ -4659,6 +4689,7 @@ void playerUpdateDamageStats(struct prop *attacker, struct prop *victim, f32 dam
  */
 // MOD: true while chrDamage is applying damage from an explosion (see the Gauntlet's "Explosion kills")
 bool g_ChrDamageExplosion = false;
+bool g_ChrDamageMine = false;
 // MOD: the weapon of the hit being applied, for the Gauntlet's weapon kill counts
 s32 g_ChrDamageWeapon = 0;
 
@@ -4942,6 +4973,15 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 			&& !chrIsNearOrVisibleToPlayer(aprop) && !chrIsNearOrVisibleToPlayer(vprop)) {
 		damage *= 0.1f;
 	}
+
+#ifndef PLATFORM_N64
+	// A Pacify objective has double the hit points against lethal damage, so
+	// that knocking her out stays the easier way to deal with her. Anything
+	// that dizzies (punches, the tranquilizer) is unchanged.
+	if (!makedizzy && vprop && vprop->type == PROPTYPE_CHR && modRandomIsPacifyObjectiveChr(chr->chrnum)) {
+		damage *= 0.5f;
+	}
+#endif
 
 	// Apply damage scaling based on difficulty settings
 	if (g_Vars.mplayerisrunning == false) {
@@ -5402,7 +5442,7 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 				if (gset->weaponnum == WEAPON_FARSIGHT) {
 					mercyNoDamage = attacker->mercyBurstHitCount > 1;
 				} else {
-					mercyNoDamage = attacker->mercyBurstHitCount > 3;
+					mercyNoDamage = attacker->mercyBurstHitCount > 2; // was 3 hits a burst
 				}
 			}
 		#endif
@@ -5707,6 +5747,14 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 						if (race == RACE_DRCAROLL || race == RACE_EYESPY || race == RACE_ROBOT) {
 							chrBeginDeath(chr, vector, angle, hitpart, gset, false, aplayernum);
 						} else {
+#ifndef PLATFORM_N64
+							// MOD: the yeet is a death that skips chrBeginDeath(), so the kill was never
+							// credited. Record it here, once (a blast keeps hurting a body it has thrown).
+							if (chr->actiontype != ACT_DIE && chr->actiontype != ACT_DEAD) {
+								modRandomOnChrDeath(chr, aplayernum);
+								modCareerRecordDeath(chr, aplayernum);
+							}
+#endif
 							chrYeetFromPos(chr, explosionpos, explosionforce);
 						}
 
@@ -7747,6 +7795,9 @@ bool chrTryAttackWalk(struct chrdata *chr)
 			f32 z = target->pos.z - prop->pos.z;
 
 			if (race == RACE_HUMAN && x * x + y * y + z * z >= 1000 * 1000) {
+#ifndef PLATFORM_N64
+				if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 				chrAttackWalk(chr, false);
 				return true;
 			}
@@ -7776,6 +7827,9 @@ bool chrTryAttackRun(struct chrdata *chr)
 			f32 z = target->pos.z - prop->pos.z;
 
 			if (race == RACE_HUMAN && x * x + y * y + z * z >= 1000 * 1000) {
+#ifndef PLATFORM_N64
+				if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 				chrAttackWalk(chr, true);
 				return true;
 			}
@@ -7800,6 +7854,10 @@ bool chrTryAttackRoll(struct chrdata *chr)
 
 			if (sqdistance >= 200 * 200) {
 				bool toleft = (rngRandom() % 2) == 0;
+
+#ifndef PLATFORM_N64
+				if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 
 				if (chrCanRollInDirection(chr, toleft, 200)) {
 					chrAttackRoll(chr, toleft);
@@ -7857,6 +7915,9 @@ bool chrTryAttackAmount(struct chrdata *chr, u32 arg1, u32 arg2, u8 lower, u8 up
 		chr->aimendsideback = 0;
 		chr->aimendcount = 10;
 
+#ifndef PLATFORM_N64
+		if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 		chrAttackAmount(chr, arg1, arg2, quantity);
 
 		return true;
@@ -7882,6 +7943,9 @@ bool chrTryAttackStand(struct chrdata *chr, u32 attackflags, s32 entityid)
 		if (race == RACE_HUMAN || race == RACE_SKEDAR) {
 			if (chrGetHeldUsableProp(chr, 0) ||
 					(chrGetHeldUsableProp(chr, 1))) {
+#ifndef PLATFORM_N64
+				if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 				chrAttackStand(chr, attackflags, entityid);
 				return true;
 			}
@@ -7897,6 +7961,9 @@ bool chrTryAttackKneel(struct chrdata *chr, u32 attackflags, s32 entityid)
 
 	if (race == RACE_HUMAN || race == RACE_SKEDAR) {
 		if (chrIsReadyForOrders(chr) && (chrGetHeldUsableProp(chr, 0) || chrGetHeldUsableProp(chr, 1))) {
+#ifndef PLATFORM_N64
+			if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 			chrAttackKneel(chr, attackflags, entityid);
 			return true;
 		}
@@ -7918,6 +7985,9 @@ bool chrTryAttackLie(struct chrdata *chr, u32 attackflags, s32 entityid)
 
 	if (race == RACE_HUMAN || race == RACE_SKEDAR) {
 		if (chrIsReadyForOrders(chr) && (chrGetHeldUsableProp(chr, 0) || chrGetHeldUsableProp(chr, 1))) {
+#ifndef PLATFORM_N64
+			if (chrAssassinMustDecloakFirst(chr)) return false;
+#endif
 			chrAttackLie(chr, attackflags, entityid);
 			return true;
 		}
@@ -10601,6 +10671,12 @@ void chrCalculateHit(struct chrdata *chr, bool *angleokptr, bool *hit, struct gs
 		if (chr->shotbondsum >= 1) {
 			*hit = true;
 			chr->shotbondsum = 0;
+
+#ifndef PLATFORM_N64
+			if (modRandomCivilianMisses(chr)) {
+				*hit = false; // a civilian's shot at the player goes wide
+			}
+#endif
 		}
 	}
 }
@@ -10896,6 +10972,9 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 			&& chrCompareTeams(chr, target->chr, COMPARE_ENEMIES)) {
 		return;
 	}
+	if (chrAssassinMustDecloakFirst(chr)) {
+		return; // an invisible assassin decloaks before its first shot
+	}
 #endif
 	struct prop *chrprop = chr->prop;
 	struct prop *gunprop;
@@ -11055,6 +11134,33 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 								chr->aibot->burstsdone[handnum], botGuessCrouchPos(chr),
 								chr->weapons_held[0] && chr->weapons_held[1]);
 					}
+
+#ifndef PLATFORM_N64
+					// Perfect Random: 40% of a civilian's shots go wide of whatever it
+					// aims at (a shot at the player is decided in chrCalculateHit)
+					if (!isaibot && targetprop->type != PROPTYPE_PLAYER && modRandomCivilianMisses(chr)) {
+						f32 hlen = sqrtf(vector.x * vector.x + vector.z * vector.z);
+						struct coord side;
+						struct coord up;
+						f32 ang = (f32)(rngRandom() % 628) / 100.0f;
+						f32 mag = 0.25f + (f32)(rngRandom() % 25) / 100.0f;
+
+						if (hlen < 0.01f) {
+							side.x = 1.0f; side.y = 0.0f; side.z = 0.0f;
+						} else {
+							side.x = vector.z / hlen; side.y = 0.0f; side.z = -vector.x / hlen;
+						}
+
+						up.x = vector.y * side.z - vector.z * side.y;
+						up.y = vector.z * side.x - vector.x * side.z;
+						up.z = vector.x * side.y - vector.y * side.x;
+
+						vector.x += (side.x * cosf(ang) + up.x * sinf(ang)) * mag;
+						vector.y += (side.y * cosf(ang) + up.y * sinf(ang)) * mag;
+						vector.z += (side.z * cosf(ang) + up.z * sinf(ang)) * mag;
+						guNormalize(&vector.x, &vector.y, &vector.z);
+					}
+#endif
 				}
 
 				// Handle Farsight shots by aibots specially
@@ -14705,6 +14811,57 @@ void chrTickSkJump(struct chrdata *chr)
 	}
 }
 
+#ifndef PLATFORM_N64
+/**
+ * Perfect Random: "spawning in". For two seconds after an NPC appears (not
+ * the opening population of a level), its AI is held: all it can do is run
+ * away from the player or play a surprised animation. Then it returns to its
+ * usual routines.
+ */
+#define CHR_SPAWNIN_TICKS TICKS(120)
+
+bool chrIsSpawningIn(struct chrdata *chr)
+{
+	return modRandomIsOn() && chr->prop && chr->prop->type == PROPTYPE_CHR && !chr->aibot
+		&& chr->spawnreactionstart60 >= CHR_SPAWNIN_TICKS
+		&& g_Vars.lvframe60 - chr->spawnreactionstart60 < CHR_SPAWNIN_TICKS
+		&& !chrIsDead(chr);
+}
+
+/** Returns true while the chr's AI must not run this tick. */
+bool chrSpawningInTick(struct chrdata *chr, bool firsttick)
+{
+	struct prop *bondprop = g_Vars.bond ? g_Vars.bond->prop : NULL;
+
+	if (firsttick || !chrIsSpawningIn(chr) || CHRRACE(chr) != RACE_HUMAN
+			|| !bondprop || !bondprop->chr || g_Vars.bond->isdead
+			|| !(chrCompareTeams(chr, bondprop->chr, COMPARE_ENEMIES) || chr->team == TEAM_NONCOMBAT)) {
+		return false;
+	}
+
+	if (!chr->spawnreactionplayed && chr->model && chrIsReadyForOrders(chr)) {
+		const bool flee = (rngRandom() & 1) == 0;
+		bool done = false;
+
+		if (flee) {
+			done = chrRunFromPos(chr, GOPOSFLAG_RUN, 600.0f, &bondprop->pos);
+		}
+
+		if (!done) {
+			done = chrTrySurprisedLookAround(chr);
+		}
+
+		if (!done && !flee) {
+			done = chrRunFromPos(chr, GOPOSFLAG_RUN, 600.0f, &bondprop->pos);
+		}
+
+		chr->spawnreactionplayed = done;
+	}
+
+	return true;
+}
+#endif
+
 void chraTick(struct chrdata *chr)
 {
 	u32 race = CHRRACE(chr);
@@ -14780,7 +14937,7 @@ void chraTick(struct chrdata *chr)
 		chr->sleep = 0;
 
 #ifndef PLATFORM_N64
-		if (aitick)
+		if (aitick && !chrSpawningInTick(chr, firsttick))
 #endif
 		chraiExecute(chr, PROPTYPE_CHR);
 

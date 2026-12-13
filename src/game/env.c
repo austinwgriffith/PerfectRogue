@@ -10,6 +10,10 @@
 #include "data.h"
 #include "types.h"
 #include "gelevels.h"
+#ifdef STUDIO_REGISTRY
+#include "fs.h"
+#include <stdio.h>
+#endif
 #ifndef PLATFORM_N64
 #include "levelgenstage.h"
 #endif
@@ -306,6 +310,22 @@ void envSetStageNum(s32 stagenum)
 
 void envChooseAndApply(s32 stagenum, bool allowoverride)
 {
+#ifdef STUDIO_REGISTRY
+ const char *studioKey=customLevelsKey(stagenum);
+ if(studioKey){
+  const int presets[]={0,STAGE_CITRAINING,STAGE_CHICAGO,STAGE_AIRBASE,STAGE_VILLA,STAGE_CRASHSITE,STAGE_PELAGIC};
+  char path[128];
+  snprintf(path,sizeof path,"$E/mods/mod_ravine2/files/%s.sky",studioKey);
+  if(fsFileSize(path)>0){
+   FILE *sky=fsFileOpenRead(path);
+   if(sky){
+    int preset=fgetc(sky)-'0';
+    fclose(sky);
+    if(preset>0 && preset<7)stagenum=presets[preset];
+   }
+  }
+ }
+#endif
 	struct nofogenvironment *finalenv = NULL;
 	struct nofogenvironment *env2;
 	struct fogenvironment *env1;

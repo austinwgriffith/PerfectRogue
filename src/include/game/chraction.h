@@ -55,6 +55,7 @@ void func0f0341dc(struct chrdata *chr, f32 damage, struct coord *vector, struct 
 void chrDamageByImpact(struct chrdata *chr, f32 damage, struct coord *vector, struct gset *gset, struct prop *prop, s32 arg5);
 void chrDamageByExplosion(struct chrdata *chr, f32 damage, struct coord *vector, struct prop *prop, struct coord *explosionpos);
 void playerUpdateDamageStats(struct prop *attacker, struct prop *victim, f32 damage);
+extern bool g_ChrDamageMine;      // MOD: set while a proximity mine's explosion damages a chr
 extern bool g_ChrDamageExplosion; // MOD: set while chrDamage applies explosion damage
 extern s32 g_ChrDamageWeapon;     // MOD: the weapon of the hit chrDamage is applying (0 outside it)
 void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gset *gset, struct prop *aprop, s32 hitpart, bool damageshield, struct prop *prop2, struct modelnode *node, struct model *model, s32 side, s16 *arg11, bool explosion, struct coord *explosionpos);
@@ -272,6 +273,11 @@ bool chrTryStop(struct chrdata *chr);
 bool chrTrySurprisedOneHand(struct chrdata *chr);
 bool chrTrySurprisedSurrender(struct chrdata *chr);
 bool chrTrySurprisedLookAround(struct chrdata *chr);
+#ifndef PLATFORM_N64
+bool chrAssassinMustDecloakFirst(struct chrdata *chr);
+bool chrIsSpawningIn(struct chrdata *chr);
+bool chrSpawningInTick(struct chrdata *chr, bool firsttick);
+#endif
 bool chrTryKneel(struct chrdata *chr);
 bool chrTryStartAnim(struct chrdata *chr, s32 animnum, f32 startframe, f32 endframe, u8 chranimflags, s32 merge, f32 speed);
 bool chrTryStartAlarm(struct chrdata *chr, s32 pad_id);

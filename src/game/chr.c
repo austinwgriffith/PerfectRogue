@@ -2600,6 +2600,7 @@ void chrUpdateCloak(struct chrdata *chr)
 			}
 		}
 		modRandomDebugGivePlayerShotgun(); // debug: All Shotguns
+		modRandomStripMissionItems();
 #endif
 
 		if ((g_Vars.currentplayer->devicesactive & DEVICE_CLOAKDEVICE)
@@ -2854,6 +2855,7 @@ s32 chrTick(struct prop *prop)
 				&& chr->model && !chr->spawnreactionplayed && !chrIsDead(chr)
 				&& !(chr->chrflags & CHRCFLAG_HIDDEN)
 				&& g_Vars.lvframe60 - chr->spawnreactionstart60 < TICKS(120)
+				&& !chrIsSpawningIn(chr) // a later arrival is held by the "spawning in" state instead
 				&& chrCompareTeams(chr, bondprop->chr, COMPARE_ENEMIES)
 				&& chrHasLosToProp(chr, bondprop) && chrTrySurprisedLookAround(chr)) {
 			chr->spawnreactionplayed = true;

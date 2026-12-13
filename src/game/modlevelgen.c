@@ -11268,7 +11268,7 @@ static const char *g_LgAestheticNames[LG_AESTH_ALL] = {
 	"Pipeworks",
 	"Bunker",
 	"Grid 2",
-"Pipes", "Meridian Tower", "Cult",
+"Pipes", "Meridian Tower", "Cult", "Atomic",
 };
 
 const char *modLevelGenLayoutName(int layout)

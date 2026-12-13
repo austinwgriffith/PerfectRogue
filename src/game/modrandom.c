@@ -22,6 +22,8 @@
 #include "game/lv.h"
 #include "game/modoptions.h"
 #include "game/modheads.h"
+#include "game/modcustommodel.h"
+_Static_assert(CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX <= MODHEADS_FIRST, "Body and face slots overlap");
 #include "game/modalarm.h"
 #include "game/modrules.h"
 #include "game/explosions.h"
@@ -273,6 +275,11 @@ bool modRandomAlienWarActive(void)
  *
  * Version 14 gives a regular Cassandra mission three distinct targets and
  * keeps the mission open until all three have been killed.
+ *
+ * Version 22 plans where the objectives appear when the mission starts: an
+ * ordered route over the waypoint graph that sweeps through the level without
+ * doubling back on itself, no spot used twice (modRandomPlanObjectives()).
+ * Older runs keep choosing each objective's spot as it is due.
  */
 #define MODRANDOM_VERSION MODRANDOM_VERSION_DEFAULT
 
@@ -325,6 +332,11 @@ struct modrandomtarget {
 	s32 rescueCheckAt60;
 	s32 nextFacingAt60;
 	f32 facingAngle;
+	s32 plannedpad; // v22: the spot the route planner gave this objective, or -1
+	s32 planblocked; // how many times that spot was found blocked
+	s32 planfirst60; // when that spot first failed, 0 while it has not
+	s32 sanityfails; // times the path check rejected this objective's spot
+	s32 nextcheck60; // when the path check runs next, while the objective is out
 };
 
 struct modrandomprofile {
@@ -474,6 +486,34 @@ static s32 g_ModRandomNumObjectives;
 static u32 g_ModRandomShieldPaid; // objectives already paid their quarter shield
 static s32 g_ModRandomAnnouncedObjective;
 static struct modrandomtarget *g_ModRandomTargets;
+#ifndef PLATFORM_N64
+static s32 g_ModRandomPlanPad[64]; // v22 route: the pad of each objective, in order (MODRANDOM_PLAN_MAXOBJ)
+static s32 g_ModRandomPlanCount;
+static bool g_ModRandomPlanned; // the route has been planned (or tried) this level
+static s32 g_ModRandomPlanPool[40]; // the spots the planner chose from (MODRANDOM_PLAN_MAXCANDS): where a refused objective can move to
+static s32 g_ModRandomPlanPoolCount;
+static s32 g_ModRandomBadPads[64]; // spots an objective was taken off for having no path to the player (or being underground)
+static s32 g_ModRandomNumBadPads;
+
+static bool modRandomPadIsBad(s32 padnum)
+{
+	s32 i;
+
+	for (i = 0; i < g_ModRandomNumBadPads; i++) {
+		if (g_ModRandomBadPads[i] == padnum) return true;
+	}
+
+	return false;
+}
+
+static void modRandomPadMarkBad(s32 padnum)
+{
+	if (!modRandomPadIsBad(padnum) && g_ModRandomNumBadPads < 64) {
+		g_ModRandomBadPads[g_ModRandomNumBadPads++] = padnum;
+	}
+}
+
+#endif
 static s32 g_ModRandomNumTargets;
 static s32 g_ModRandomAllyProfiles[MODRANDOM_MAX_ALLIES];
 static s32 *g_ModRandomGuardIds;
@@ -481,6 +521,21 @@ static u8 *g_ModRandomGuardPending;
 static bool g_ModRandomGuardsCaptured;
 static s32 g_ModRandomGuardRespawn60;
 static s32 g_ModRandomPacifyFailAt60; // when a killed pacify target ends the mission
+
+// MOD: what happens when the player kills a pacify target.
+//   1 = "Everyone Hates You": the objective fails, the mission goes on, a wave of
+//       50 hostile co-op partners arrives over 2 minutes and every NPC (civilians,
+//       co-op partners) turns against the player. Friend Phone partners and
+//       psychosis'd chrs stay friendly; Riot Button civilians fight on their own side.
+//   0 = the old rule: "Mission failed!" and the mission ends 3 seconds later.
+// To go back to the old behaviour, change this to 0 and rebuild.
+#define MODRANDOM_PACIFY_KILL_EVERYONE_HATES 1
+#define MODRANDOM_HATE_WAVE_COUNT 50
+#define MODRANDOM_HATE_WAVE_TICKS (120 * 60) // two minutes, in 60ths
+static bool g_ModRandomHated; // the player killed a pacify target
+static u8 g_ModRandomPhonePartner[1024]; // chrnum & 1023: a Friend Phone partner (stays friendly)
+static u8 g_ModRandomHatedCiv[1024]; // chrnum & 1023: a civilian turned hostile (driven by modRandomTickHated)
+static bool g_ModRandomMarkPhone; // set while the Friend Phone spawns its partners
 static struct weaponobj *g_ModRandomCassandraGuns[8];
 static s32 g_ModRandomNumCassandraGuns;
 static s32 g_ModRandomTargetRetry60;
@@ -1324,6 +1379,18 @@ static bool modRandomChrCanFire(s32 weaponnum)
 // touch those, or a Maian's Callisto came out as something else.
 static bool g_ModRandomEventGrant;
 static s32 g_ModRandomSkedarSlayer = -1; // which arrival of the swarm carries the Slayer
+
+/** True for a Pacify objective that is in play (spawned, not yet completed). */
+bool modRandomIsPacifyObjectiveChr(s32 chrnum)
+{
+	if (!modRandomHasReinforcements() || !g_ModRandomTargets || chrnum < 0) return false;
+	for (s32 i = 0; i < g_ModRandomNumTargets; i++) {
+		if (g_ModRandomTargets[i].chrnum == chrnum) {
+			return g_ModRandomTargets[i].pacify && g_ModRandomTargets[i].spawned && !g_ModRandomTargets[i].complete;
+		}
+	}
+	return false;
+}
 
 bool modRandomIsObjectiveChr(s32 chrnum)
 {
@@ -2426,7 +2493,7 @@ void modRandomPrepareArenaSetup(void)
 		s32 body, head;
 		modRandomOpen(&lookrng, MODRANDOM_STREAM_GUARDLOOK, count);
 		modRandomGuardLookFromRoll(0, modRandomNext(&lookrng), &body, &head);
-		guards[count].bodynum = body;
+		customModelPackBody(&guards[count], body);
 		guards[count].headnum = modHeadsPack(head);
 		guards[count].ailistnum = GAILIST_UNALERTED;
 		guards[count].hearscale = 1000;
@@ -2459,6 +2526,7 @@ s32 g_ModRandomDebugLodTint = 0; // MOD: debug - shade chrs by detail level
 s32 g_ModRandomDebugRadar = 0;
 s32 g_ModRandomDebugDefendersRadar = 0;
 s32 g_ModRandomDebugStateCount = 0;
+s32 g_ModRandomDebugSeeHunters = 0; // debug: every hunter marked on screen through walls, with its distance
 s32 g_ModRandomDebugCloak = 0; // debug: the player is under a constant cloaking device effect
 s32 g_ModRandomDebugShotguns = 0; // debug: every gun a chr carries is a shotgun, and the player has one
 s32 g_ModRandomDebugMaxGrenades = 0;
@@ -2514,6 +2582,34 @@ void modRandomDebugGivePlayerShotgun(void)
 		bgunSetAmmoQuantity(AMMOTYPE_SHOTGUN, 20);
 		given = true;
 	}
+}
+
+/**
+ * Perfect Random: the solo missions' own gadgets (Tracer Bug, Data Uplink, ECM
+ * Mine, Comms Rider, Explosives) are not part of a spawn. Whatever hands them out - the stage's intro,
+ * a run's carry-over, a pickup lying on the spawn - they are taken back for the
+ * first moments of a mission, and the log says which one turned up and when so
+ * the source can be found. Pickups later in the level are left alone.
+ */
+void modRandomStripMissionItems(void)
+{
+	static const s32 banned[] = { WEAPON_TRACERBUG, WEAPON_DATAUPLINK, WEAPON_ECMMINE, WEAPON_COMMSRIDER, WEAPON_EXPLOSIVES };
+	s32 i;
+
+	if (!g_Vars.currentplayer || g_Vars.lvframenum > 300 || !modRandomIsOn()) {
+		return;
+	}
+
+	for (i = 0; i < (s32)ARRAYCOUNT(banned); i++) {
+		if (invHasSingleWeaponOrProp(banned[i])) {
+			invRemoveItemByNum(banned[i]);
+			sysLogPrintf(LOG_NOTE, "randomizer: took mission item %d off the player at frame %d (stage 0x%02x)",
+					banned[i], g_Vars.lvframenum, g_Vars.stagenum);
+		}
+	}
+
+	g_Vars.currentplayer->ammoheldarr[AMMOTYPE_ECM_MINE] = 0;
+	g_Vars.currentplayer->ammoheldarr[AMMOTYPE_PLASTIQUE] = 0;
 }
 
 void modRandomDebugGiveGrenades(void)
@@ -2624,6 +2720,104 @@ static Gfx *modRandomDebugLine(Gfx *gdl, s32 x, s32 y, char *text, u32 colour)
 
 static bool modRandomTacticsOn(void);
 static Gfx *modRandomDebugStateCounts(Gfx *gdl, s32 left, s32 *y);
+static u32 modRandomDebugRoleColour(struct chrdata *chr);
+
+/** A label with no backing box, in the smallest HUD font. */
+static Gfx *modRandomDebugTag(Gfx *gdl, s32 x, s32 y, char *text, u32 colour)
+{
+	return textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs, colour, 0x00000000,
+			viGetWidth(), viGetHeight(), 0, 0);
+}
+
+/**
+ * Debug: See Hunters Through Walls. Each living hunter (reinforcement,
+ * punishment or event guard) is marked on the screen where it is in the
+ * world, whatever is in the way (the marker is drawn over the picture, no
+ * depth test), with its distance in metres (100 units) and ^ or v when it is
+ * on another floor. One out of view, or behind the player, is held at the
+ * edge of the screen on the side it is on.
+ */
+static Gfx *modRandomDebugSeeHunters(Gfx *gdl)
+{
+	struct player *player = g_Vars.bond;
+	Mtxf *mtx = camGetWorldToScreenMtxf();
+	const f32 vl = (f32)viGetViewLeft();
+	const f32 vt = (f32)viGetViewTop();
+	const f32 hw = (f32)viGetViewWidth() * 0.5f;
+	const f32 hh = (f32)viGetViewHeight() * 0.5f;
+	const f32 cx = vl + hw;
+	const f32 cy = vt + hh;
+	const f32 mx = 70.0f, my = 18.0f;
+	s32 i;
+
+	if (!g_ModRandomDebugSeeHunters || !player || !player->prop || player->isdead || !mtx || hw <= mx || hh <= my) {
+		return gdl;
+	}
+
+	for (i = 0; i < g_NumChrSlots; i++) {
+		struct chrdata *chr = &g_ChrSlots[i];
+		const s32 cat = chr->chrnum >= 0 ? g_ModDbgCat[chr->chrnum & 1023] : 0;
+		struct coord pos, cam;
+		f32 xy[2], ox, oy, dx, dy, dz, dist, s, sx, sy;
+		bool behind;
+		char text[40];
+		s32 textheight, textwidth;
+		u32 colour;
+
+		if (chr->chrnum < 0 || !chr->prop || !chr->model || g_ModDbgModel[chr->chrnum & 1023] != chr->model
+				|| (cat != MODDBG_REINF && cat != MODDBG_PUNISH && cat != MODDBG_EVENT)
+				|| chrIsDead(chr)) {
+			continue;
+		}
+
+		{
+			f32 radius = 0.0f, ymax = 180.0f, ymin = 0.0f;
+
+			chrGetBbox(chr->prop, &radius, &ymax, &ymin);
+			pos = chr->prop->pos;
+			pos.y += (ymax + ymin) * 0.5f; // the centre of the model
+		}
+		dx = pos.x - player->prop->pos.x;
+		dy = pos.y - (player->prop->pos.y + 90.0f);
+		dz = pos.z - player->prop->pos.z;
+		dist = sqrtf(dx * dx + dy * dy + dz * dz) / 100.0f;
+
+		mtx4TransformVec(mtx, &pos, &cam);
+		behind = cam.z >= -1.0f;
+
+		if (behind) {
+			cam.z = -1.0f - (cam.z > 0.0f ? cam.z : -cam.z);
+		}
+
+		cam0f0b4d04(&cam, xy);
+		ox = xy[0] - cx;
+		oy = xy[1] - cy;
+
+		if (behind) {
+			ox *= 1000.0f;
+			oy *= 1000.0f;
+
+			if (ox == 0.0f && oy == 0.0f) oy = 1.0f;
+		}
+
+		sx = ox != 0.0f ? (hw - mx) / (ox < 0.0f ? -ox : ox) : 1e9f;
+		sy = oy != 0.0f ? (hh - my) / (oy < 0.0f ? -oy : oy) : 1e9f;
+		s = sx < sy ? sx : sy;
+
+		if (s < 1.0f) {
+			ox *= s;
+			oy *= s;
+		}
+
+		snprintf(text, sizeof(text), "%dm%s", (s32)(dist + 0.5f), dy > 250.0f ? "^" : dy < -250.0f ? "v" : "");
+		colour = modRandomDebugRoleColour(chr);
+		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicXs, g_FontHandelGothicXs, 0);
+		// centred over the middle of the model (the point projected is its centre), just above it
+		gdl = modRandomDebugTag(gdl, (s32)((cx + ox) / g_ScaleX) - textwidth / 2, (s32)(cy + oy) - textheight - 4, text, colour);
+	}
+
+	return gdl;
+}
 
 Gfx *modRandomDebugRender(Gfx *gdl)
 {
@@ -2634,7 +2828,7 @@ Gfx *modRandomDebugRender(Gfx *gdl)
 	s32 i, first;
 	bool showstates = g_ModRandomDebugStateCount && modRandomTacticsOn();
 
-	if ((!g_ModRandomDebug && !showstates) || !modRandomIsOn() || lvIsPaused()) {
+	if ((!g_ModRandomDebug && !showstates && !g_ModRandomDebugSeeHunters) || !modRandomIsOn() || lvIsPaused()) {
 		return gdl;
 	}
 
@@ -2694,6 +2888,8 @@ Gfx *modRandomDebugRender(Gfx *gdl)
 			y += 7;
 		}
 	}
+
+	gdl = modRandomDebugSeeHunters(gdl);
 
 	gdl = text0f153780(gdl);
 	gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
@@ -3025,7 +3221,7 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 				modRandomOpen(&joannrng, MODRANDOM_STREAM_FEMALE, i);
 				profile = modRandomBelow(&joannrng, ARRAYCOUNT(g_ModRandomJoannaProfiles));
 			}
-			chr->bodynum = g_ModRandomJoannaProfiles[profile].bodynum;
+			customModelPackBody(chr, g_ModRandomJoannaProfiles[profile].bodynum);
 			chr->headnum = g_ModRandomJoannaProfiles[profile].headnum;
 			if (!modRandomHasReinforcements() && modHeadsCount() > 0) {
 				// the bank's faces on the level's own female guards too
@@ -3038,7 +3234,7 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 				s32 body, head;
 				modRandomOpen(&lookrng, MODRANDOM_STREAM_GUARDLOOK, i);
 				modRandomGuardLookFromRoll(0, modRandomNext(&lookrng), &body, &head);
-				chr->bodynum = body;
+				customModelPackBody(chr, body);
 				chr->headnum = modHeadsPack(head);
 			}
 		} else if (modRandomGetVersion() >= 10 && hostile) {
@@ -3047,7 +3243,7 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 
 			modRandomOpen(&femalerng, MODRANDOM_STREAM_FEMALE, i);
 			profile = modRandomBelow(&femalerng, ARRAYCOUNT(g_ModRandomFemaleProfiles));
-			chr->bodynum = g_ModRandomFemaleProfiles[profile].bodynum;
+			customModelPackBody(chr, g_ModRandomFemaleProfiles[profile].bodynum);
 			chr->headnum = g_ModRandomFemaleProfiles[profile].headnum;
 			if (modHeadsCount() > 0) {
 				// the bank's faces on the level's own female guards too
@@ -3271,6 +3467,11 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 		g_ModRandomTargets[i].relocateAt60 = 0;
 		g_ModRandomTargets[i].blockedSince60 = 0;
 		g_ModRandomTargets[i].rescueCheckAt60 = 0;
+		g_ModRandomTargets[i].plannedpad = -1;
+		g_ModRandomTargets[i].planblocked = 0;
+		g_ModRandomTargets[i].planfirst60 = 0;
+		g_ModRandomTargets[i].sanityfails = 0;
+		g_ModRandomTargets[i].nextcheck60 = 0;
 		if (modRandomHasReinforcements() && !modRandomIsEndless() && !modRunIsOn()
 				&& modRandomGetVersion() >= 14) {
 			// Each eligible target has a 20% chance to be Pacify.
@@ -3305,25 +3506,26 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 		}
 		if (modRandomGetVersion() >= 11) {
 			// The Pacify target defaults to the Carrington lab assistant.
-			chr->bodynum = g_ModRandomTargets[i].pacify ? BODY_CIFEMTECH : g_ModRandomCassandraProfile.bodynum;
+			customModelPackBody(chr, g_ModRandomTargets[i].pacify ? BODY_CIFEMTECH : g_ModRandomCassandraProfile.bodynum);
 			chr->headnum = g_ModRandomTargets[i].pacify ? HEAD_SECRETARY : g_ModRandomCassandraProfile.headnum;
 			g_ModRandomTargets[i].name = g_ModRandomTargets[i].pacify ? "the Lab Woman" : g_ModRandomCassandraProfile.name;
 		} else if (modRandomGetVersion() >= 10) {
-			chr->bodynum = g_ModRandomFemaleProfiles[profile].bodynum;
+			customModelPackBody(chr, g_ModRandomFemaleProfiles[profile].bodynum);
 			chr->headnum = g_ModRandomFemaleProfiles[profile].headnum;
 			g_ModRandomTargets[i].name = g_ModRandomFemaleProfiles[profile].name;
 		} else {
-			chr->bodynum = g_ModRandomTargetProfiles[profile].bodynum;
+			customModelPackBody(chr, g_ModRandomTargetProfiles[profile].bodynum);
 			chr->headnum = g_ModRandomTargetProfiles[profile].headnum;
 			g_ModRandomTargets[i].name = g_ModRandomTargetProfiles[profile].name;
 		}
 		const s32 role = g_ModRandomTargets[i].pacify ? MOD_MODEL_KO_TARGET : MOD_MODEL_KILL_TARGET;
 		struct modrandomstream lookrng;
-		s32 body = chr->bodynum;
+		s32 body = customModelUnpackBody(chr);
 		s32 head = modHeadsUnpack(chr->headnum);
 		modRandomOpen(&lookrng, MODRANDOM_STREAM_TARGETLOOK, i);
 		const char *name = modRandomNpcLookFromRoll(role, modRandomNext(&lookrng), &body, &head);
-		g_ModRandomTargets[i].bodynum = chr->bodynum = body;
+		g_ModRandomTargets[i].bodynum = body;
+		customModelPackBody(chr, body);
 		g_ModRandomTargets[i].headnum = head;
 		chr->headnum = modHeadsPack(head);
 		if (name) g_ModRandomTargets[i].name = name;
@@ -3662,6 +3864,10 @@ void modRandomRoll(s32 stagenum)
 	g_ModRandomGuardsCaptured = false;
 	g_ModRandomGuardRespawn60 = 0;
 	g_ModRandomPacifyFailAt60 = 0;
+	g_ModRandomHated = false;
+	memset(g_ModRandomPhonePartner, 0, sizeof(g_ModRandomPhonePartner));
+	memset(g_ModRandomHatedCiv, 0, sizeof(g_ModRandomHatedCiv));
+	g_ModRandomMarkPhone = false;
 	g_ModRandomNumCassandraGuns = 0;
 	g_ModRandomTargetRetry60 = 0;
 	g_ModRandomTargetActive60 = 0;
@@ -3688,6 +3894,10 @@ void modRandomRoll(s32 stagenum)
 	g_ModRandomArmCivsUntil60 = 0;
 	g_ModRandomCivilianWaypoints = -1;
 #ifndef PLATFORM_N64
+	g_ModRandomPlanned = false;
+	g_ModRandomPlanCount = 0;
+	g_ModRandomPlanPoolCount = 0;
+	g_ModRandomNumBadPads = 0;
 	memset(g_ModRandomGuaranteedPlaced, 0, sizeof(g_ModRandomGuaranteedPlaced));
 	g_ModRandomGuaranteedTicks = 0;
 #endif
@@ -3997,9 +4207,12 @@ static s32 modRandomSpawnAlliesAt(s32 count, bool atplayer, struct coord *where,
 		const struct modrandomprofile *profile = modRandomGetVersion() >= 11
 			? &g_ModRandomVelvetProfile
 			: &g_ModRandomFemaleProfiles[g_ModRandomAllyProfiles[i]];
-		s32 ailistnum = modRandomGetVersion() >= 12
+		// Everyone Hates You: the climax's buddies (not the Friend Phone's) come as
+		// the player's enemies, never as buddies
+		const bool hostile = g_ModRandomHated && !g_ModRandomMarkPhone;
+		s32 ailistnum = hostile ? GAILIST_IDLE : (modRandomGetVersion() >= 12
 			? GAILIST_INIT_DEFAULT_BUDDY
-			: GAILIST_BUDDY_MAIN;
+			: GAILIST_BUDDY_MAIN);
 		s32 allybody = profile->bodynum;
 		s32 allyhead = profile->headnum;
 		if (modRandomGetVersion() >= 17) {
@@ -4014,13 +4227,18 @@ static s32 modRandomSpawnAlliesAt(s32 count, bool atplayer, struct coord *where,
 			continue;
 		}
 
-		prop->chr->team = TEAM_ALLY;
+		prop->chr->team = hostile ? TEAM_ENEMY : TEAM_ALLY;
+		g_ModRandomPhonePartner[prop->chr->chrnum & 1023] = g_ModRandomMarkPhone;
 		prop->chr->voicebox = modRandomVoiceIsFemale(allybody, allyhead)
 			? VOICEBOX_FEMALE : prop->chr->chrnum % 3;
-		if (modRandomGetVersion() >= 12) {
+		if (modRandomGetVersion() >= 12 && !hostile) {
 			prop->chr->maxdamage *= MODRANDOM_ALLY_HEALTH_MULTIPLIER;
 		}
 		modRandomGiveAllyGun(prop->chr);
+		if (hostile) {
+			prop->chr->alertness = 255;
+			modRandomTacticsQueuePunishment(prop->chr); // hunts the player like a punishment guard
+		}
 		modRandomSpawnFadeIn(prop->chr);
 		spawned++;
 	}
@@ -4039,8 +4257,7 @@ static s32 modRandomSpawnAllies(s32 count)
 
 // Round NPCs need a walkable floor. Keep the player's start clear.
 // How near the player a round NPC may materialise, and why the last spawn was refused.
-// A kill/pacify target on a spot the user marked in the Spawn Customizer may stand
-// close to the start the user paired it with, so the target's spawn lowers the first.
+// An objective is kept MODRANDOM_TARGET_MINDIST (marked spots: _MARKED) away from the player.
 static f32 g_ModRandomNpcPlayerClear = 200.0f;
 static const char *g_ModRandomNpcWhy = "";
 
@@ -4478,6 +4695,8 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 		struct modrandomcivilian *civilian = &g_ModRandomCivilians[i];
 		if (civilian->chrnum < 0 || civilian->chrnum != chr->chrnum || civilian->dead) continue;
 		civilian->dead = true; // latch before any further damage/death callbacks
+		if (g_ChrDamageMine) return; // a proximity mine's kill: no punishment, no reward
+		if (g_ModRandomHated) return; // everyone hates the player: no civilian penalty or reward any more
 
 		if (!g_ModRandomPurgeOn && playernum >= 0 && playernum < PLAYERCOUNT()
 				&& !chrGetHeldProp(chr, HAND_RIGHT) && !chrGetHeldProp(chr, HAND_LEFT)) {
@@ -4632,6 +4851,7 @@ static void modRandomTickCivilians(void)
 		struct chrdata *chr;
 		f32 dx, dy, dz;
 		if (civilian->dead) continue;
+		if (g_ModRandomHated) continue; // hostile now (modRandomTickHated); no new civilians arrive
 		if (g_ModRandomClimaxStarted || civilian->armed) continue; // armed, and theirs to fight with
 		if (civilian->chrnum < 0) {
 			s32 attempt;
@@ -4916,35 +5136,55 @@ static void modRandomRespawnRoundGuards(void)
 }
 
 /**
- * What Cassandra can carry: seven guns a guard never has. One is dealt to her
+ * What an objective target can carry: guns a guard never has (RCP45 1%, RCP120 10%). One is dealt to her
  * from the target's own stream. The gun she drops is marked, and picking it
  * up gives 100 rounds (modRandomIsCassandraGun(), propobj.c).
  */
+static struct prop *modRandomGiveCassandraGunOf(struct chrdata *chr, s32 weaponnum)
+{
+	for (s32 i = 1; i < MODRANDOM_MPWEAPONS; i++) {
+		if (g_MpWeapons[i].weaponnum == weaponnum && g_MpWeapons[i].model >= 0
+				&& g_MpWeapons[i].unlockfeature != MPFEATURE_NEVER) {
+			return chrGiveWeapon(chr, g_MpWeapons[i].model, weaponnum, 0);
+		}
+	}
+
+	return NULL;
+}
+
 static void modRandomGiveCassandraGun(struct chrdata *chr)
 {
+	// 1% RCP45, 10% RCP120, the rest shared evenly by these six. The first
+	// and second objective never get the RCP-120 or the Farsight (too strong
+	// that early): their share goes to the other guns.
 	static const s32 guns[] = {
-		WEAPON_REAPER, WEAPON_SUPERDRAGON, WEAPON_RCP45,
-		WEAPON_RCP120, WEAPON_CROSSBOW, WEAPON_FARSIGHT,
+		WEAPON_REAPER, WEAPON_SUPERDRAGON, WEAPON_CROSSBOW, WEAPON_FARSIGHT, WEAPON_K7AVENGER, WEAPON_LAPTOPGUN,
 	};
+	const bool early = g_ModRandomCleared < 2;
+	s32 pool[ARRAYCOUNT(guns)];
+	s32 numpool = 0;
 	struct modrandomstream rng;
 	struct prop *prop = NULL;
 	s32 start;
+	s32 roll;
 	s32 k;
-	s32 i;
+
+	for (k = 0; k < (s32)ARRAYCOUNT(guns); k++) {
+		if (!(early && guns[k] == WEAPON_FARSIGHT)) pool[numpool++] = guns[k];
+	}
 
 	modRandomOpen(&rng, 0x43415347, g_ModRandomCleared);
-	start = modRandomBelow(&rng, ARRAYCOUNT(guns));
+	roll = modRandomBelow(&rng, 100);
+	start = modRandomBelow(&rng, numpool);
 
-	for (k = 0; k < ARRAYCOUNT(guns) && !prop; k++) {
-		const s32 weaponnum = guns[(start + k) % ARRAYCOUNT(guns)];
+	if (roll == 0) {
+		prop = modRandomGiveCassandraGunOf(chr, WEAPON_RCP45);
+	} else if (roll <= 10 && !early) {
+		prop = modRandomGiveCassandraGunOf(chr, WEAPON_RCP120);
+	}
 
-		for (i = 1; i < MODRANDOM_MPWEAPONS; i++) {
-			if (g_MpWeapons[i].weaponnum == weaponnum && g_MpWeapons[i].model >= 0
-					&& g_MpWeapons[i].unlockfeature != MPFEATURE_NEVER) {
-				prop = chrGiveWeapon(chr, g_MpWeapons[i].model, weaponnum, 0);
-				break;
-			}
-		}
+	for (k = 0; k < numpool && !prop; k++) {
+		prop = modRandomGiveCassandraGunOf(chr, pool[(start + k) % numpool]);
 	}
 
 	if (!prop) {
@@ -4974,12 +5214,27 @@ s32 modRandomGiveAllies(s32 count)
 	return modRandomSpawnAllies(count);
 }
 
+#if !MODRANDOM_PACIFY_KILL_EVERYONE_HATES
 static void modRandomShowPacifyFailure(const struct modrandomtarget *target)
 {
 	char text[112];
 	snprintf(text, sizeof(text), "You killed %s. Mission failed!\n", target->name);
 	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 }
+#endif
+
+#if MODRANDOM_PACIFY_KILL_EVERYONE_HATES
+/** The player killed a pacify target: the objective stays failed, the mission carries on. */
+static void modRandomStartEveryoneHatesYou(void)
+{
+	if (g_ModRandomHated) return;
+	g_ModRandomHated = true;
+	hudmsgCreateWithFlags("Objective Failed, Everyone Hates You\n", HUDMSGTYPE_EVENT,
+			HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
+	modAlarmQueueHateWave(MODRANDOM_HATE_WAVE_COUNT, TICKS(MODRANDOM_HATE_WAVE_TICKS));
+	sysLogPrintf(0, "randomizer: pacify target killed - everyone hates the player");
+}
+#endif
 
 void modRandomObjectiveReactToPlayer(struct chrdata *chr, struct prop *player)
 {
@@ -5015,6 +5270,10 @@ static f32 modRandomPreviousTargetDistanceSquared(const struct coord *pos)
 }
 
 static const f32 g_ModRandomTargetSpacing[] = { 1800.0f, 1200.0f, 800.0f, 400.0f, 0.0f };
+// v22: the gaps the old search asks for when a planned spot has failed: farther apart
+static const f32 g_ModRandomTargetSpacingV22[] = { 4500.0f, 3500.0f, 2500.0f, 1800.0f, 1200.0f, 800.0f, 0.0f };
+#define MODRANDOM_TARGET_MINDIST 800.0f        // closest an objective may appear to the player
+#define MODRANDOM_TARGET_MINDIST_MARKED 600.0f // the same for a spot marked in the Spawn Customizer
 
 static void modRandomFacePlayerWhileWaiting(struct modrandomtarget *target, struct chrdata *chr)
 {
@@ -5065,6 +5324,34 @@ static void modRandomLogAuthoredReject(s32 padnum, const char *why)
 }
 #endif
 
+#ifndef PLATFORM_N64
+/**
+ * True when an earlier objective of this mission stood on this spot (the same
+ * pad, or within 6 m of where it appeared). An objective only goes back to
+ * such a spot as a last resort: g_ModRandomAllowReuse is set for that.
+ */
+static bool g_ModRandomAllowReuse;
+
+static bool modRandomPadUsedByEarlier(const struct modrandomtarget *target, s32 padnum, const struct coord *pos)
+{
+	s32 k;
+
+	for (k = 0; k < g_ModRandomNumTargets; k++) {
+		const struct modrandomtarget *other = &g_ModRandomTargets[k];
+		f32 dx, dz;
+
+		if (other == target || !other->spawned) continue;
+
+		dx = pos->x - other->spawnpos.x;
+		dz = pos->z - other->spawnpos.z;
+
+		if (other->padnum == padnum || dx * dx + dz * dz < 600.0f * 600.0f) return true;
+	}
+
+	return false;
+}
+#endif
+
 static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f32 minGapSquared, f32 maxGapSquared, bool authored)
 {
 	const struct coord *playerpos = &g_Vars.bond->prop->pos;
@@ -5105,6 +5392,7 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 		}
 		if (padnum < 0 || padnum >= g_PadsFile->numpads) continue;
 #ifndef PLATFORM_N64
+		if (modRandomPadIsBad(padnum)) continue; // an objective was taken off it: no path to the player
 		if (!authored && modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, padnum)) continue;
 #endif
 		struct pad candidate;
@@ -5115,19 +5403,20 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 #endif
 			continue;
 		}
+#ifndef PLATFORM_N64
+		if (!g_ModRandomAllowReuse && modRandomPadUsedByEarlier(target, padnum, &candidate.pos)) continue;
+#endif
 		const f32 dx = candidate.pos.x - playerpos->x;
 		const f32 dz = candidate.pos.z - playerpos->z;
 		const f32 gapSquared = modRandomPreviousTargetDistanceSquared(&candidate.pos);
-		// A spot the user marked may be right beside the start they paired it with
-		// (the spawn itself keeps it off the player's body); the stock sites keep their 800
-		const f32 mindist = authored ? 0.0f : 800.0f;
+		// An objective never materialises next to the player, the mission's start
+		// included. A spot the user marked may be nearer than the stock sites'
+		// 800, but not right beside the start they paired it with.
+		const f32 mindist = authored ? MODRANDOM_TARGET_MINDIST_MARKED : MODRANDOM_TARGET_MINDIST;
 		if (dx * dx + dz * dz < mindist * mindist
 				|| gapSquared < minGapSquared || gapSquared >= maxGapSquared) continue;
 
 		struct prop *prop;
-#ifndef PLATFORM_N64
-		if (authored) g_ModRandomNpcPlayerClear = 55.0f;
-#endif
 		prop = modRandomSpawnRoundNpc(padnum, target->bodynum, target->headnum, target->team);
 		g_ModRandomNpcPlayerClear = 200.0f;
 		if (!prop) {
@@ -5153,6 +5442,1021 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 
 	return NULL;
 }
+
+#ifndef PLATFORM_N64
+/**
+ * The objective route (generator v22).
+ *
+ * Planned once, when the mission starts: which spot each objective will appear
+ * on, in order, so the player sweeps through the level rather than crossing it
+ * again and again.
+ *
+ * The map is the waypoint graph the guards walk, so a distance is a distance a
+ * player really has to cover. Every candidate spot (the Spawn Customizer's
+ * marked objective spots, then the guard sites) is joined to its nearest
+ * waypoint, and Dijkstra gives the walking distance from the start and between
+ * every pair of candidates. A beam search then builds the route one objective
+ * at a time. A step costs
+ *
+ *  - the distance walked to reach the next spot,
+ *  - MODRANDOM_PLAN_BACKTRACK times the length of that walk that goes over
+ *    waypoints an earlier leg (or the start) already used - that is a route
+ *    doubling back on itself, and what keeps it from looping,
+ *  - how far that spot is from where an even sweep outward from the start
+ *    would have put it, so the route spreads over the level and does not
+ *    gather around the start,
+ *  - a penalty for a leg shorter than a fraction of the level,
+ *  - minus a reward for every area of the level (a 25 m cell) that leg walks
+ *    through for the first time, so the route uses as much of the level as
+ *    it can instead of staying near the start,
+ *
+ * with a little seeded jitter so one seed always gives one route and different
+ * seeds give different ones. A spot is never used twice, and a spot within
+ * minSep (a share of the level's reach, 1500 to 5000) of an earlier one is only taken when nothing else is
+ * left. A runback is allowed, it is just expensive: the beam takes one only
+ * when every other way on costs more.
+ */
+#define MODRANDOM_PLAN_MAXOBJ         64
+#define MODRANDOM_PLAN_MAXCANDS       40
+#define MODRANDOM_PLAN_MAXPOOL        160
+#define MODRANDOM_PLAN_MAXWAYPOINTS   20000
+#define MODRANDOM_PLAN_BEAM           8
+#define MODRANDOM_PLAN_STREAM         0x504c414e // "PLAN"
+#define MODRANDOM_PLAN_BACKTRACK      2.5f   // extra cost per unit walked over again
+#define MODRANDOM_PLAN_ARENA_LINEAR   0.25f  // on a Combat Simulator map, the backtrack and sweep weights are this share
+#define MODRANDOM_PLAN_CELL           2500.0f // an "area" of the level: a cell this wide and 5 m high
+#define MODRANDOM_PLAN_COVER          1.25f  // reward per unit of cell width, for each area walked into for the first time
+#define MODRANDOM_PLAN_PACE           0.75f  // cost per unit off the even sweep
+#define MODRANDOM_PLAN_SHORTLEG       3.0f   // cost per unit under the minimum leg
+#define MODRANDOM_PLAN_JITTER         0.25f  // up to this fraction added to a leg
+#define MODRANDOM_PLAN_AUTHORED_BONUS 3000.0f // a marked spot is worth this much
+#define MODRANDOM_PLAN_ARENA_COVER    4.0f   // Combat Simulator: a new area is worth this many times more...
+#define MODRANDOM_PLAN_ARENA_LEG      0.5f   // ...and a long walk costs this share, so the route is made to cross the whole map
+#define MODRANDOM_PLAN_FLOOR_BONUS    12000.0f // dataDyne Central: a spot on a floor no earlier objective is on
+#define MODRANDOM_PLAN_FLOOR_GAP      220.0f // spots this far apart in height are on different floors
+#define MODRANDOM_PLAN_MAXFLOORS      30
+
+struct modplancand {
+	s32 padnum;
+	s32 wp;
+	bool authored;
+	s32 floor; // dataDyne Central: which floor, -1 for none
+	struct coord pos;
+};
+
+struct modplanheap {
+	s32 *node;
+	f32 *key;
+	s32 count;
+};
+
+struct modplanstate {
+	s32 seq[MODRANDOM_PLAN_MAXOBJ];
+	f32 leg[MODRANDOM_PLAN_MAXOBJ];
+	f32 over[MODRANDOM_PLAN_MAXOBJ];
+	s32 covers[MODRANDOM_PLAN_MAXOBJ]; // new areas each leg walks into
+	s32 count;
+	f32 cost;
+	u64 used;
+	u32 floors; // dataDyne Central: the floors the objectives so far are on
+	u8 *visited;
+	u8 *cells; // the areas the route has walked through
+};
+
+static void modRandomPlanHeapPush(struct modplanheap *heap, s32 node, f32 key)
+{
+	s32 i = heap->count++;
+
+	while (i > 0) {
+		s32 parent = (i - 1) / 2;
+
+		if (heap->key[parent] <= key) break;
+		heap->node[i] = heap->node[parent];
+		heap->key[i] = heap->key[parent];
+		i = parent;
+	}
+
+	heap->node[i] = node;
+	heap->key[i] = key;
+}
+
+static void modRandomPlanHeapPop(struct modplanheap *heap, s32 *node, f32 *key)
+{
+	s32 lastnode;
+	f32 lastkey;
+	s32 n = --heap->count;
+	s32 i = 0;
+
+	*node = heap->node[0];
+	*key = heap->key[0];
+
+	if (n <= 0) return;
+
+	lastnode = heap->node[n];
+	lastkey = heap->key[n];
+
+	for (;;) {
+		s32 child = 2 * i + 1;
+
+		if (child >= n) break;
+		if (child + 1 < n && heap->key[child + 1] < heap->key[child]) child++;
+		if (heap->key[child] >= lastkey) break;
+		heap->node[i] = heap->node[child];
+		heap->key[i] = heap->key[child];
+		i = child;
+	}
+
+	heap->node[i] = lastnode;
+	heap->key[i] = lastkey;
+}
+
+/**
+ * Walking distance from one waypoint to all the others, and the way back: the
+ * waypoint each one is reached from. Ledge flags are ignored on purpose, a
+ * link is a link here: this only has to rank routes, and a one-way ledge that
+ * is read as two-way costs nothing worse than a slightly kind estimate.
+ */
+static void modRandomPlanDijkstra(s32 source, s32 num, const struct coord *pos, f32 *dist, s32 *pred, struct modplanheap *heap)
+{
+	const struct waypoint *wps = g_StageSetup.waypoints;
+	s32 i;
+
+	for (i = 0; i < num; i++) {
+		dist[i] = 1e30f;
+		pred[i] = -1;
+	}
+
+	dist[source] = 0.0f;
+	heap->count = 0;
+	modRandomPlanHeapPush(heap, source, 0.0f);
+
+	while (heap->count > 0) {
+		const s32 *link;
+		s32 u;
+		f32 key;
+
+		modRandomPlanHeapPop(heap, &u, &key);
+
+		if (key > dist[u] || !(link = wps[u].neighbours)) continue;
+
+		for (; *link >= 0; link++) {
+			const s32 v = *link & 0x3fff; // the top bits flag one-way ledges
+			f32 dx, dy, dz, d;
+
+			if (v >= num) continue;
+
+			dx = pos[u].x - pos[v].x;
+			dy = pos[u].y - pos[v].y;
+			dz = pos[u].z - pos[v].z;
+			d = key + sqrtf(dx * dx + dy * dy + dz * dz);
+
+			if (d < dist[v]) {
+				dist[v] = d;
+				pred[v] = u;
+				modRandomPlanHeapPush(heap, v, d);
+			}
+		}
+	}
+}
+
+static void modRandomPlanAddCandidate(struct modplancand *cands, s32 *count, s32 num, s32 padnum, bool authored, const struct coord *start)
+{
+	struct pad pad;
+	RoomNum rooms[2];
+	struct waypoint *wp;
+	s32 index;
+	s32 i;
+	f32 mindist = authored ? MODRANDOM_TARGET_MINDIST_MARKED : MODRANDOM_TARGET_MINDIST;
+
+	if (*count >= MODRANDOM_PLAN_MAXPOOL || padnum < 0 || padnum >= g_PadsFile->numpads
+			|| padnum == g_ModRandomSpawnPad) return;
+
+	for (i = 0; i < *count; i++) {
+		if (cands[i].padnum == padnum) return;
+	}
+
+	padUnpack(padnum, PADFIELD_POS | PADFIELD_ROOM, &pad);
+
+	if (pad.room <= 0 || pad.room >= g_Vars.roomcount || !g_ModRandomReached[pad.room]) return;
+
+	// In bounds, on a floor: the checks the objective guards' own sites pass
+	// (modRandomPrepareKillTargets). A marked spot was placed by the user in
+	// the editor, which has checked it already, so it only needs the floor.
+	{
+		struct pad groundpad;
+		f32 ground;
+		u16 floorflags;
+
+		if ((!authored && !modRandomPadCanSpawn(padnum))
+				|| !modRandomPadGround(padnum, &groundpad, &ground, &floorflags)
+				|| (floorflags & GEOFLAG_DIE)
+				|| groundpad.pos.y < ground - 5.0f || groundpad.pos.y > ground + 120.0f) return;
+	}
+
+	if ((pad.pos.x - start->x) * (pad.pos.x - start->x) + (pad.pos.z - start->z) * (pad.pos.z - start->z)
+			< mindist * mindist) return;
+
+	// two guard posts on the same spot are one spot
+	for (i = 0; i < *count; i++) {
+		f32 dx = pad.pos.x - cands[i].pos.x;
+		f32 dz = pad.pos.z - cands[i].pos.z;
+
+		if (dx * dx + dz * dz < 300.0f * 300.0f) return;
+	}
+
+	rooms[0] = pad.room;
+	rooms[1] = -1;
+	wp = waypointFindClosestToPos(&pad.pos, rooms);
+
+	if (!wp) return;
+
+	index = wp - g_StageSetup.waypoints;
+
+	if (index < 0 || index >= num) return;
+
+	cands[*count].padnum = padnum;
+	cands[*count].wp = index;
+	cands[*count].authored = authored;
+	cands[*count].floor = -1;
+	cands[*count].pos = pad.pos;
+	(*count)++;
+}
+
+/**
+ * A Combat Simulator map (any stage the game treats as an arena, which is how
+ * modRunStartArenaMission() tells): nonlinear by design, with loops and open
+ * ground, so a route that never doubles back does not suit it and the planner
+ * relaxes its linear weights there.
+ */
+static bool modRandomPlanIsArena(void)
+{
+	const s32 stagenum = mainGetStageNum();
+	s32 i;
+
+	if (modRunIsArenaMission()) return true;
+	if (stagenum == STAGE_MP_RANDOM) return false;
+
+	for (i = 0; i < mpGetNumStages(); i++) {
+		if (g_MpArenas[i].stagenum == stagenum) return true;
+	}
+
+	return gelevelsIsStage(stagenum) || customLevelsName(stagenum) || levelgenIsStage(stagenum);
+}
+
+static s32 modRandomPlanFloor(f32 value)
+{
+	const s32 whole = (s32)value;
+
+	return (f32)whole > value ? whole - 1 : whole;
+}
+
+struct modplancellkey {
+	u64 key;
+	s32 wp;
+};
+
+static int modRandomPlanCellCompare(const void *a, const void *b)
+{
+	const u64 ka = ((const struct modplancellkey *)a)->key;
+	const u64 kb = ((const struct modplancellkey *)b)->key;
+
+	return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+static void modRandomPlanObjectives(void)
+{
+	struct waypoint *wps = g_StageSetup.waypoints;
+	struct modplancand *cands = NULL;
+	struct coord *pos = NULL;
+	f32 *dist = NULL;
+	s32 *pred = NULL;
+	s32 *heapnode = NULL;
+	f32 *heapkey = NULL;
+	u8 *visitbuf = NULL;
+	struct modplanstate *cur = NULL;
+	struct modplanstate *next = NULL;
+	struct modplanheap heap;
+	struct modrandomstream rng;
+	struct coord start;
+	struct waypoint *startwp;
+	s32 num = 0;
+	s32 edges = 0;
+	s32 pool = 0;
+	s32 k = 0;
+	s32 wanted;
+	s32 i, j, step;
+	f32 maxD = 0.0f;
+	f32 minLeg;
+	f32 minSep;
+	const bool arena = modRandomPlanIsArena();
+	const f32 linear = arena ? MODRANDOM_PLAN_ARENA_LINEAR : 1.0f;
+	const f32 coverscale = arena ? MODRANDOM_PLAN_ARENA_COVER : 1.0f;
+	const f32 legscale = arena ? MODRANDOM_PLAN_ARENA_LEG : 1.0f;
+	s32 nfloors = 0;
+	s32 curn = 0;
+	s32 startnode;
+	s32 *cellof = NULL;
+	u8 *cellbuf = NULL;
+	u32 *stamp = NULL;
+	s32 ncells = 0;
+	u32 stampid = 0;
+	s32 reachablecells = 0;
+
+	g_ModRandomPlanned = true;
+	g_ModRandomPlanCount = 0;
+	g_ModRandomPlanPoolCount = 0;
+
+	if (!wps || !g_ModRandomReached || !g_PadsFile || !g_Vars.bond || !g_Vars.bond->prop
+			|| g_ModRandomNumTargets <= 0 || customLevelsIsMeridian(mainGetStageNum())) {
+		return;
+	}
+
+	while (wps[num].padnum >= 0 && num <= MODRANDOM_PLAN_MAXWAYPOINTS) {
+		const s32 *link = wps[num].neighbours;
+
+		for (; link && *link >= 0; link++) edges++;
+		num++;
+	}
+
+	if (num < 2 || num > MODRANDOM_PLAN_MAXWAYPOINTS) {
+		sysLogPrintf(0, "randomizer: objective plan: no usable waypoint graph (%d waypoints), objectives spawn the old way", num);
+		return;
+	}
+
+	start = g_Vars.bond->prop->pos;
+	cands = malloc(MODRANDOM_PLAN_MAXPOOL * sizeof(*cands));
+	pos = malloc(num * sizeof(*pos));
+	dist = malloc((MODRANDOM_PLAN_MAXCANDS + 1) * (size_t)num * sizeof(*dist));
+	pred = malloc((MODRANDOM_PLAN_MAXCANDS + 1) * (size_t)num * sizeof(*pred));
+	heapnode = malloc((edges + num + 2) * sizeof(*heapnode));
+	heapkey = malloc((edges + num + 2) * sizeof(*heapkey));
+	visitbuf = malloc(2 * MODRANDOM_PLAN_BEAM * (size_t)num);
+	cur = malloc(MODRANDOM_PLAN_BEAM * sizeof(*cur));
+	next = malloc(MODRANDOM_PLAN_BEAM * sizeof(*next));
+
+	if (!cands || !pos || !dist || !pred || !heapnode || !heapkey || !visitbuf || !cur || !next) {
+		goto done;
+	}
+
+	heap.node = heapnode;
+	heap.key = heapkey;
+	heap.count = 0;
+
+	for (i = 0; i < num; i++) {
+		struct pad pad;
+
+		padUnpack(wps[i].padnum, PADFIELD_POS, &pad);
+		pos[i] = pad.pos;
+	}
+
+	// The level in areas: a waypoint's cell is its place on a 25 m grid, one
+	// storey (5 m) high. Dense numbers, so a route's coverage is a byte array.
+	{
+		struct modplancellkey *keys = malloc(num * sizeof(*keys));
+
+		cellof = malloc(num * sizeof(*cellof));
+
+		if (!keys || !cellof) {
+			free(keys);
+			goto done;
+		}
+
+		for (i = 0; i < num; i++) {
+			const s32 cx = modRandomPlanFloor(pos[i].x / MODRANDOM_PLAN_CELL) + 4096;
+			const s32 cz = modRandomPlanFloor(pos[i].z / MODRANDOM_PLAN_CELL) + 4096;
+			const s32 cy = modRandomPlanFloor(pos[i].y / 500.0f) + 512;
+
+			keys[i].key = ((u64)(u32)cx << 40) | ((u64)(u32)cz << 20) | (u64)(u32)cy;
+			keys[i].wp = i;
+		}
+
+		qsort(keys, num, sizeof(*keys), modRandomPlanCellCompare);
+
+		for (i = 0; i < num; i++) {
+			if (i > 0 && keys[i].key != keys[i - 1].key) ncells++;
+			cellof[keys[i].wp] = ncells;
+		}
+
+		ncells++;
+		free(keys);
+	}
+
+	cellbuf = malloc(2 * MODRANDOM_PLAN_BEAM * (size_t)ncells);
+	stamp = calloc(ncells, sizeof(*stamp));
+
+	if (!cellbuf || !stamp) {
+		goto done;
+	}
+
+	// The pool: marked objective spots first, then the objective guards' own
+	// sites, then every other hostile guard post, as the spawn does.
+	{
+		const s32 numauthored = modSpawnConfigCount(MODSPAWN_OBJECTIVE);
+		RoomNum startrooms[2];
+
+		for (i = 0; i < numauthored; i++) {
+			modRandomPlanAddCandidate(cands, &pool, num, modSpawnConfigPad(MODSPAWN_OBJECTIVE, i), true, &start);
+		}
+
+		for (i = 0; i < g_ModRandomNumTargets; i++) {
+			if (!modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, g_ModRandomTargets[i].padnum)) {
+				modRandomPlanAddCandidate(cands, &pool, num, g_ModRandomTargets[i].padnum, false, &start);
+			}
+		}
+
+		for (i = 0; i < g_ModRandomLists.numchrs; i++) {
+			const struct packedchr *row = g_ModRandomLists.chrs[i];
+			const s32 padnum = g_ModRandomLists.vanillachrpads[i];
+
+			if (row->chrnum < 0 || row->team == TEAM_00 || row->team == TEAM_NONCOMBAT
+					|| (row->team & (TEAM_01 | TEAM_ALLY))
+					|| (row->spawnflags & (SPAWNFLAG_INVINCIBLE | SPAWNFLAG_HIDDEN))
+					|| modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, padnum)) continue;
+			modRandomPlanAddCandidate(cands, &pool, num, padnum, false, &start);
+		}
+
+		startrooms[0] = g_Vars.bond->prop->rooms[0];
+		startrooms[1] = -1;
+		startwp = waypointFindClosestToPos(&start, startrooms);
+
+		if (!startwp) {
+			sysLogPrintf(0, "randomizer: objective plan: no waypoint near the start, objectives spawn the old way");
+			goto done;
+		}
+
+		startnode = startwp - wps;
+
+		if (startnode < 0 || startnode >= num) goto done;
+	}
+
+	// From the start, and keep what can be walked to.
+	modRandomPlanDijkstra(startnode, num, pos, dist, pred, &heap);
+
+	for (i = 0, k = 0; i < pool; i++) {
+		if (dist[cands[i].wp] < 1e29f) {
+			cands[k++] = cands[i];
+		}
+	}
+
+	pool = k;
+
+	if (pool < 1) {
+		sysLogPrintf(0, "randomizer: objective plan: nothing to walk to from the start, objectives spawn the old way");
+		goto done;
+	}
+
+	// dataDyne Central: Defection is a tall building. Its floors are the
+	// clusters of heights the spots stand at (a gap of a storey between one
+	// cluster and the next), and the route tries to put an objective on each.
+	if (mainGetStageNum() == STAGE_DEFECTION && pool > 1) {
+		f32 ys[MODRANDOM_PLAN_MAXPOOL];
+		f32 hi[MODRANDOM_PLAN_MAXFLOORS];
+
+		for (i = 0; i < pool; i++) ys[i] = cands[i].pos.y;
+
+		for (i = 1; i < pool; i++) {
+			const f32 v = ys[i];
+
+			for (j = i - 1; j >= 0 && ys[j] > v; j--) ys[j + 1] = ys[j];
+			ys[j + 1] = v;
+		}
+
+		hi[0] = ys[0];
+		nfloors = 1;
+
+		for (i = 1; i < pool; i++) {
+			if (ys[i] - ys[i - 1] > MODRANDOM_PLAN_FLOOR_GAP && nfloors < MODRANDOM_PLAN_MAXFLOORS) {
+				hi[nfloors++] = ys[i];
+			} else {
+				hi[nfloors - 1] = ys[i];
+			}
+		}
+
+		for (i = 0; i < pool; i++) {
+			for (j = 0; j < nfloors - 1 && cands[i].pos.y > hi[j] + 1.0f; j++) {}
+
+			cands[i].floor = j;
+		}
+
+		sysLogPrintf(0, "randomizer: objective plan: dataDyne Central has %d floors among its %d spots", nfloors, pool);
+	}
+
+	// More spots than the search takes: a seeded draw, marked spots kept
+	// (and, with floors, a few from every floor).
+	modRandomOpen(&rng, MODRANDOM_PLAN_STREAM, 0);
+
+	if (pool > MODRANDOM_PLAN_MAXCANDS) {
+		s32 firstfree = 0;
+
+		while (firstfree < pool && cands[firstfree].authored) firstfree++;
+
+		if (nfloors >= 2) {
+			s32 f;
+
+			for (f = 0; f < nfloors; f++) {
+				s32 kept = 0;
+
+				for (i = firstfree; i < pool && kept < 3; i++) {
+					if (cands[i].floor == f) {
+						struct modplancand tmp = cands[firstfree];
+						cands[firstfree] = cands[i];
+						cands[i] = tmp;
+						firstfree++;
+						kept++;
+					}
+				}
+			}
+		}
+
+		for (i = firstfree; i < pool - 1; i++) {
+			j = i + modRandomBelow(&rng, pool - i);
+			struct modplancand tmp = cands[i];
+			cands[i] = cands[j];
+			cands[j] = tmp;
+		}
+
+		pool = MODRANDOM_PLAN_MAXCANDS;
+	}
+
+	k = pool;
+
+	for (i = 0; i < k && i < (s32)ARRAYCOUNT(g_ModRandomPlanPool); i++) {
+		g_ModRandomPlanPool[i] = cands[i].padnum;
+	}
+
+	g_ModRandomPlanPoolCount = i;
+
+	// Row 0 of the tables is the start (done above); row i + 1 is candidate i.
+	for (i = 0; i < k; i++) {
+		modRandomPlanDijkstra(cands[i].wp, num, pos, dist + (size_t)(i + 1) * num, pred + (size_t)(i + 1) * num, &heap);
+
+		if (dist[cands[i].wp] > maxD) maxD = dist[cands[i].wp];
+	}
+
+	{
+		// how many areas can be walked to from the start at all
+		memset(cellbuf, 0, ncells);
+
+		for (i = 0; i < num; i++) {
+			if (dist[i] < 1e29f && !cellbuf[cellof[i]]) {
+				cellbuf[cellof[i]] = 1;
+				reachablecells++;
+			}
+		}
+	}
+
+	wanted = g_ModRandomNumTargets < k ? g_ModRandomNumTargets : k;
+
+	if (wanted > MODRANDOM_PLAN_MAXOBJ) wanted = MODRANDOM_PLAN_MAXOBJ;
+
+	// How far apart the objectives are to be: a leg (the walk from one to the
+	// next) at least this long, as the crow flies at least minSep. Both are a
+	// share of the level's reach, so a big level spreads them wider.
+	minLeg = maxD / (wanted + 1) * 0.9f;
+	if (minLeg < 1500.0f) minLeg = 1500.0f;
+	if (minLeg > 5000.0f) minLeg = 5000.0f;
+	minSep = maxD / (wanted + 1) * 0.7f;
+	if (minSep < 1500.0f) minSep = 1500.0f;
+	if (minSep > 4000.0f) minSep = 4000.0f;
+
+	for (i = 0; i < MODRANDOM_PLAN_BEAM; i++) {
+		cur[i].visited = visitbuf + (size_t)i * num;
+		next[i].visited = visitbuf + (size_t)(MODRANDOM_PLAN_BEAM + i) * num;
+		cur[i].cells = cellbuf + (size_t)i * ncells;
+		next[i].cells = cellbuf + (size_t)(MODRANDOM_PLAN_BEAM + i) * ncells;
+	}
+
+	memset(cur[0].visited, 0, num);
+	memset(cur[0].cells, 0, ncells);
+	cur[0].visited[startnode] = 1;
+	cur[0].cells[cellof[startnode]] = 1;
+	cur[0].count = 0;
+	cur[0].cost = 0.0f;
+	cur[0].used = 0;
+	cur[0].floors = 0;
+	curn = 1;
+
+	for (step = 0; step < wanted; step++) {
+		struct { s32 parent; s32 cand; f32 cost; f32 leg; f32 over; s32 cells; } kids[MODRANDOM_PLAN_BEAM];
+		s32 numkids = 0;
+		s32 relax;
+		const f32 pace = maxD * (step + 1) / wanted;
+
+		for (relax = 0; relax < 2 && numkids == 0; relax++) {
+			s32 p;
+
+			for (p = 0; p < curn; p++) {
+				const struct modplanstate *st = &cur[p];
+				const s32 srcrow = st->count ? st->seq[st->count - 1] + 1 : 0;
+				const s32 srcnode = st->count ? cands[st->seq[st->count - 1]].wp : startnode;
+				s32 c;
+
+				for (c = 0; c < k; c++) {
+					f32 leg, over = 0.0f, cost, jitter;
+					s32 newcells = 0;
+					s32 n, q;
+					bool tooclose = false;
+
+					if (st->used & ((u64)1 << c)) continue;
+
+					leg = dist[(size_t)srcrow * num + cands[c].wp];
+
+					if (leg >= 1e29f) continue;
+
+					if (!relax) {
+						for (q = 0; q < st->count && !tooclose; q++) {
+							f32 dx = cands[c].pos.x - cands[st->seq[q]].pos.x;
+							f32 dz = cands[c].pos.z - cands[st->seq[q]].pos.z;
+
+							// stacked floors of a tall building are apart, however near in plan
+							tooclose = (nfloors < 2 || cands[c].floor == cands[st->seq[q]].floor)
+								&& dx * dx + dz * dz < minSep * minSep;
+						}
+
+						if (tooclose) continue;
+					}
+
+					// the part of the walk over waypoints already walked
+					stampid++;
+
+					for (n = cands[c].wp; n != srcnode; ) {
+						s32 from = pred[(size_t)srcrow * num + n];
+						const s32 cc = cellof[n];
+
+						if (from < 0) break;
+						if (!st->cells[cc] && stamp[cc] != stampid) {
+							stamp[cc] = stampid;
+							newcells++;
+						}
+						if (st->visited[n]) {
+							over += dist[(size_t)srcrow * num + n] - dist[(size_t)srcrow * num + from];
+						}
+						n = from;
+					}
+
+					jitter = (f32)(modRandomNext(&rng) & 0xffff) / 65535.0f * MODRANDOM_PLAN_JITTER;
+					cost = st->cost + legscale * leg * (1.0f + jitter) + MODRANDOM_PLAN_BACKTRACK * linear * over
+							+ MODRANDOM_PLAN_PACE * linear * fabsf(dist[cands[c].wp] - pace)
+							+ (leg < minLeg ? MODRANDOM_PLAN_SHORTLEG * (minLeg - leg) : 0.0f)
+							- MODRANDOM_PLAN_COVER * coverscale * MODRANDOM_PLAN_CELL * newcells
+							- (cands[c].authored ? MODRANDOM_PLAN_AUTHORED_BONUS : 0.0f)
+							- (nfloors >= 2 && cands[c].floor >= 0 && !(st->floors & (1u << cands[c].floor))
+								? MODRANDOM_PLAN_FLOOR_BONUS : 0.0f);
+
+					if (numkids < MODRANDOM_PLAN_BEAM) {
+						kids[numkids].parent = p;
+						kids[numkids].cand = c;
+						kids[numkids].cost = cost;
+						kids[numkids].leg = leg;
+						kids[numkids].over = over;
+						kids[numkids].cells = newcells;
+						numkids++;
+					} else {
+						s32 worst = 0;
+
+						for (q = 1; q < numkids; q++) {
+							if (kids[q].cost > kids[worst].cost) worst = q;
+						}
+
+						if (cost < kids[worst].cost) {
+							kids[worst].parent = p;
+							kids[worst].cand = c;
+							kids[worst].cost = cost;
+							kids[worst].leg = leg;
+							kids[worst].over = over;
+							kids[worst].cells = newcells;
+						}
+					}
+				}
+			}
+		}
+
+		if (numkids == 0) break;
+
+		for (i = 0; i < numkids; i++) {
+			const struct modplanstate *parent = &cur[kids[i].parent];
+			u8 *visited = next[i].visited;
+			u8 *cells = next[i].cells;
+			const s32 srcrow = parent->count ? parent->seq[parent->count - 1] + 1 : 0;
+			const s32 srcnode = parent->count ? cands[parent->seq[parent->count - 1]].wp : startnode;
+			s32 n;
+
+			next[i] = *parent;
+			next[i].visited = visited;
+			next[i].cells = cells;
+			memcpy(visited, parent->visited, num);
+			memcpy(cells, parent->cells, ncells);
+			next[i].seq[next[i].count] = kids[i].cand;
+			next[i].leg[next[i].count] = kids[i].leg;
+			next[i].over[next[i].count] = kids[i].over;
+			next[i].covers[next[i].count] = kids[i].cells;
+			next[i].count++;
+			next[i].cost = kids[i].cost;
+			next[i].used |= (u64)1 << kids[i].cand;
+
+			if (cands[kids[i].cand].floor >= 0) {
+				next[i].floors |= 1u << cands[kids[i].cand].floor;
+			}
+
+			for (n = cands[kids[i].cand].wp; n >= 0; n = pred[(size_t)srcrow * num + n]) {
+				visited[n] = 1;
+				cells[cellof[n]] = 1;
+				if (n == srcnode) break;
+			}
+		}
+
+		{
+			struct modplanstate *swap = cur;
+			cur = next;
+			next = swap;
+			curn = numkids;
+		}
+	}
+
+	{
+		s32 best = 0;
+		f32 totlen = 0.0f, totover = 0.0f;
+		s32 totcells = 1; // the start's own
+
+		for (i = 1; i < curn; i++) {
+			if (cur[i].cost < cur[best].cost) best = i;
+		}
+
+		g_ModRandomPlanCount = cur[best].count;
+
+		for (i = 0; i < cur[best].count; i++) {
+			const struct modplancand *cand = &cands[cur[best].seq[i]];
+
+			g_ModRandomPlanPad[i] = cand->padnum;
+			totlen += cur[best].leg[i];
+			totover += cur[best].over[i];
+			totcells += cur[best].covers[i];
+
+			if (i < g_ModRandomNumTargets) {
+				g_ModRandomTargets[i].plannedpad = cand->padnum;
+			}
+
+			sysLogPrintf(0, "randomizer: objective plan: %d: pad %d (%s) room %d, leg %.0f, backtrack %.0f, %d new areas, %.0f from the start",
+					i + 1, cand->padnum, cand->authored ? "marked" : "guard post",
+					modRandomPadRoom(cand->padnum), cur[best].leg[i], cur[best].over[i], cur[best].covers[i], dist[cand->wp]);
+		}
+
+		{
+			s32 floorsused = 0;
+			u32 mask = cur[best].floors;
+
+			for (; mask; mask >>= 1) floorsused += mask & 1;
+
+			sysLogPrintf(0, "randomizer: objective plan: %d of %d objectives from %d spots, route %.0f, walked twice %.0f, reach %.0f, minimum leg %.0f, minimum separation %.0f, linear weight %.2f, covers %d of %d areas, floors used %d of %d",
+					g_ModRandomPlanCount, g_ModRandomNumTargets, k, totlen, totover, maxD, minLeg, minSep, linear, totcells, reachablecells, floorsused, nfloors);
+		}
+	}
+
+done:
+	free(cands);
+	free(pos);
+	free(dist);
+	free(pred);
+	free(heapnode);
+	free(heapkey);
+	free(visitbuf);
+	free(cur);
+	free(next);
+	free(cellof);
+	free(cellbuf);
+	free(stamp);
+}
+
+/**
+ * The sanity check for an objective that is out (or about to be): can the
+ * player get to it? The route is asked for the way a hunter would ask, from
+ * the waypoint nearest the player to the one nearest the objective. Nothing
+ * walks it, it is only checked that there is one. An objective is also refused
+ * when the waypoint nearest it is far above or below it (it is under the
+ * floor, or in the void), or - once it has been out - when it has dropped well
+ * below the spot it appeared on.
+ */
+#define MODRANDOM_SANITY_ROUTE    512
+#define MODRANDOM_SANITY_MAXDY    300.0f   // how far above or below its nearest waypoint an objective may be
+#define MODRANDOM_SANITY_MAXXZ    2500.0f  // and how far from it on the floor
+#define MODRANDOM_SANITY_FALL     150.0f   // how far an objective may drop below where it appeared
+#define MODRANDOM_SANITY_MAXFAILS 12       // after this many refusals an objective is taken as it is, never fail a mission
+
+static bool modRandomObjectiveSanity(const struct modrandomtarget *target, struct prop *prop, bool live, const char **why)
+{
+	struct waypoint *route[MODRANDOM_SANITY_ROUTE];
+	struct waypoint *from;
+	struct waypoint *to;
+	struct pad wppad;
+	f32 dx, dz;
+	s32 count;
+
+	if (!prop || !g_Vars.bond || !g_Vars.bond->prop || !g_StageSetup.waypoints || !g_StageSetup.waygroups
+			|| customLevelsIsMeridian(mainGetStageNum())) {
+		return true; // nothing to check against
+	}
+
+	if (live && prop->pos.y < target->spawnpos.y - MODRANDOM_SANITY_FALL) {
+		*why = "it has dropped through the floor";
+		return false;
+	}
+
+	to = waypointFindClosestToPos(&prop->pos, prop->rooms);
+
+	if (!to) {
+		*why = "there is no waypoint anywhere near it";
+		return false;
+	}
+
+	padUnpack(to->padnum, PADFIELD_POS, &wppad);
+	dx = prop->pos.x - wppad.pos.x;
+	dz = prop->pos.z - wppad.pos.z;
+
+	if (fabsf(prop->pos.y - wppad.pos.y) > MODRANDOM_SANITY_MAXDY) {
+		*why = "it is far above or below the nearest waypoint (underground)";
+		return false;
+	}
+
+	if (dx * dx + dz * dz > MODRANDOM_SANITY_MAXXZ * MODRANDOM_SANITY_MAXXZ) {
+		*why = "the nearest waypoint is too far away";
+		return false;
+	}
+
+	from = waypointFindClosestToPos(&g_Vars.bond->prop->pos, g_Vars.bond->prop->rooms);
+
+	if (!from || from == to) {
+		return true;
+	}
+
+	// a fixed seed: the same answer every time, and the game's own random numbers left alone
+	navSetSeed(1, 1);
+	count = navFindRoute(from, to, route, MODRANDOM_SANITY_ROUTE) - 1;
+	navSetSeed(0, 0);
+
+	if (count < 1 || (route[count - 1] != to && count < MODRANDOM_SANITY_ROUTE - 2)) {
+		*why = "there is no path from the player to it";
+		return false;
+	}
+
+	return true;
+}
+
+static void modRandomDiscardProp(struct prop *prop)
+{
+	// chrRemove releases the model/chr but leaves the prop on the active list.
+	chrRemove(prop, true);
+	propDelist(prop);
+	propDisable(prop);
+	propFree(prop);
+}
+
+/**
+ * Another spot for an objective whose own was refused: the nearest (in 3D, so
+ * the same floor of a tall building) of the spots the plan chose from that is
+ * not taken, not refused, and not on top of the player or another objective.
+ */
+static s32 modRandomPickReplacementPad(const struct modrandomtarget *target, s32 failedpad)
+{
+	const struct coord *playerpos = &g_Vars.bond->prop->pos;
+	struct pad failed;
+	s32 best = -1;
+	f32 bestd = 1e30f;
+	s32 i, k;
+
+	if (failedpad < 0 || !g_PadsFile || failedpad >= g_PadsFile->numpads || !g_ModRandomPlanned) return -1;
+
+	padUnpack(failedpad, PADFIELD_POS, &failed);
+
+	for (i = 0; i < g_ModRandomPlanPoolCount; i++) {
+		const s32 padnum = g_ModRandomPlanPool[i];
+		const f32 mindist = modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, padnum)
+			? MODRANDOM_TARGET_MINDIST_MARKED : MODRANDOM_TARGET_MINDIST;
+		struct pad pad;
+		f32 dx, dy, dz, d;
+		bool taken = false;
+
+		if (padnum == failedpad || modRandomPadIsBad(padnum) || padnum < 0 || padnum >= g_PadsFile->numpads) continue;
+
+		padUnpack(padnum, PADFIELD_POS, &pad);
+		dx = pad.pos.x - playerpos->x;
+		dz = pad.pos.z - playerpos->z;
+
+		if (dx * dx + dz * dz < mindist * mindist) continue;
+
+		for (k = 0; k < g_ModRandomNumTargets && !taken; k++) {
+			const struct modrandomtarget *other = &g_ModRandomTargets[k];
+
+			if (other == target) continue;
+
+			if (other->plannedpad == padnum || (other->spawned && other->padnum == padnum)) {
+				taken = true;
+			} else if (other->spawned) {
+				dx = pad.pos.x - other->spawnpos.x;
+				dz = pad.pos.z - other->spawnpos.z;
+				taken = dx * dx + dz * dz < 1500.0f * 1500.0f;
+			}
+		}
+
+		if (taken) continue;
+
+		dx = pad.pos.x - failed.pos.x;
+		dy = pad.pos.y - failed.pos.y;
+		dz = pad.pos.z - failed.pos.z;
+		d = dx * dx + dy * dy + dz * dz;
+
+		if (d < bestd) {
+			bestd = d;
+			best = padnum;
+		}
+	}
+
+	return best;
+}
+
+/** An objective's spot was refused: never use it again this mission, and move the objective to another. */
+static void modRandomRejectObjectivePad(struct modrandomtarget *target, s32 padnum, const char *why)
+{
+	s32 replacement = -1;
+
+	modRandomPadMarkBad(padnum);
+	target->sanityfails++;
+	target->planblocked = 0;
+	target->planfirst60 = 0;
+
+	if (modRandomGetVersion() >= 22 && !modRunIsOn()) {
+		replacement = modRandomPickReplacementPad(target, padnum);
+	}
+
+	target->plannedpad = replacement;
+	g_ModRandomTargetRetry60 = 0;
+	sysLogPrintf(0, "randomizer: objective %d: pad %d refused (%s) - moved to %s %d (refusal %d)",
+			g_ModRandomCleared + 1, padnum, why, replacement >= 0 ? "pad" : "another spot, search starting from", replacement,
+			target->sanityfails);
+}
+
+/**
+ * Bring the planned spot's objective in. Fails (and is tried again a second
+ * later) while the player is too near it, or the spot is blocked.
+ */
+static struct prop *modRandomSpawnPlannedTarget(struct modrandomtarget *target, bool *blocked)
+{
+	const s32 padnum = target->plannedpad;
+	const struct coord *playerpos = &g_Vars.bond->prop->pos;
+	struct pad candidate;
+	struct prop *prop;
+	bool authored;
+	f32 mindist, dx, dz;
+
+	if (padnum < 0 || !g_PadsFile || padnum >= g_PadsFile->numpads) return NULL;
+
+	if (modRandomPadIsBad(padnum)) {
+		// another objective was taken off this spot: choose again
+		target->plannedpad = modRandomPickReplacementPad(target, padnum);
+		return NULL;
+	}
+
+	padUnpack(padnum, PADFIELD_POS | PADFIELD_ROOM, &candidate);
+
+	if (modRandomPadUsedByEarlier(target, padnum, &candidate.pos)) {
+		// an earlier objective stood here (it was found by the search, not planned): choose again
+		target->plannedpad = modRandomPickReplacementPad(target, padnum);
+		return NULL;
+	}
+
+	if (candidate.room <= 0 || candidate.room >= g_Vars.roomcount || !g_ModRandomReached[candidate.room]) return NULL;
+
+	authored = modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, padnum);
+	mindist = authored ? MODRANDOM_TARGET_MINDIST_MARKED : MODRANDOM_TARGET_MINDIST;
+	dx = candidate.pos.x - playerpos->x;
+	dz = candidate.pos.z - playerpos->z;
+
+	if (dx * dx + dz * dz < mindist * mindist) return NULL;
+
+	prop = modRandomSpawnRoundNpc(padnum, target->bodynum, target->headnum, target->team);
+	g_ModRandomNpcPlayerClear = 200.0f;
+
+	if (!prop) {
+		if (authored) modRandomLogAuthoredReject(padnum, g_ModRandomNpcWhy);
+		*blocked = true;
+		return NULL;
+	}
+
+	if (modRandomTargetSpawnIsSafe(prop, padnum)) {
+		target->padnum = padnum;
+		return prop;
+	}
+
+	*blocked = true;
+
+	if (authored) modRandomLogAuthoredReject(padnum, "it is not safe: the spot is blocked, moved more than 25 units, or the floor is wrong");
+
+	chrRemove(prop, true);
+	propDelist(prop);
+	propDisable(prop);
+	propFree(prop);
+	return NULL;
+}
+#endif
 
 #ifndef PLATFORM_N64
 bool g_ModRandomObjectiveTest;
@@ -5325,6 +6629,10 @@ static void modRandomTickRounds(void)
 		// killing a pacify target after she was disarmed still fails the mission
 		for (k = 0; k < g_ModRandomNumTargets; k++) {
 			if (g_ModRandomTargets[k].pacify && g_ModRandomTargets[k].complete && g_ModRandomTargets[k].killedbyplayer) {
+#if MODRANDOM_PACIFY_KILL_EVERYONE_HATES
+				modRandomStartEveryoneHatesYou();
+				continue; // the failed objective is done with; the others carry on
+#else
 				if (g_ModRandomPacifyFailAt60 == 0) {
 					g_ModRandomPacifyFailAt60 = g_Vars.lvframe60 + TICKS(180);
 					modRandomShowPacifyFailure(&g_ModRandomTargets[k]);
@@ -5332,6 +6640,7 @@ static void modRandomTickRounds(void)
 					g_ModRandomRunOver = true;
 					mainEndStage();
 				}
+#endif
 
 				return;
 			}
@@ -5345,16 +6654,62 @@ static void modRandomTickRounds(void)
 			struct prop *prop = NULL;
 			if (!g_ModRandomReached || !g_PadsFile || g_Vars.lvframe60 < g_ModRandomTargetRetry60) return;
 			g_ModRandomTargetRetry60 = g_Vars.lvframe60 + TICKS(60);
-			// At each distance, try the marked objective sites before guard sites.
-			f32 maxGapSquared = 1e31f;
-			for (s32 i = 0; !prop && i < ARRAYCOUNT(g_ModRandomTargetSpacing); i++) {
-				const f32 gap = g_ModRandomTargetSpacing[i];
-				prop = modRandomSpawnRoundTarget(target, gap * gap, maxGapSquared, true);
-				if (!prop) prop = modRandomSpawnRoundTarget(target, gap * gap, maxGapSquared, false);
-				if (g_ModRandomCleared == 0) break;
-				maxGapSquared = gap * gap;
+#ifndef PLATFORM_N64
+			// v22: the route was planned when the mission started; this
+			// objective goes to its place on it. If that place stays
+			// refused for ten seconds (the player is standing on it, or it
+			// is blocked) the old search below picks a spot instead.
+			if (modRandomGetVersion() >= 22 && !modRunIsOn()) {
+				if (!g_ModRandomPlanned) modRandomPlanObjectives();
+				if (target->plannedpad >= 0) {
+					bool blocked = false;
+					prop = modRandomSpawnPlannedTarget(target, &blocked);
+					if (!prop) {
+						if (blocked) target->planblocked++;
+						if (target->planfirst60 == 0) target->planfirst60 = g_Vars.lvframe60;
+						if (target->planblocked < 3 && g_Vars.lvframe60 - target->planfirst60 < TICKS(10 * 60)) return;
+						sysLogPrintf(0, "randomizer: objective %d: planned pad %d refused (blocked %d times), choosing another spot",
+								g_ModRandomCleared + 1, target->plannedpad, target->planblocked);
+					}
+				}
 			}
+#endif
+			// At each distance, try the marked objective sites before guard sites.
+			f32 maxGapSquared;
+			const f32 *spacing = modRandomGetVersion() >= 22 ? g_ModRandomTargetSpacingV22 : g_ModRandomTargetSpacing;
+			const s32 numspacing = modRandomGetVersion() >= 22 ? ARRAYCOUNT(g_ModRandomTargetSpacingV22) : ARRAYCOUNT(g_ModRandomTargetSpacing);
+			// A spot an earlier objective stood on is the last resort: the second
+			// pass (reuse allowed) only runs when the first found nothing.
+			for (s32 pass = 0; !prop && pass < 2; pass++) {
+				g_ModRandomAllowReuse = pass == 1 || modRandomGetVersion() < 22;
+				maxGapSquared = 1e31f;
+				for (s32 i = 0; !prop && i < numspacing; i++) {
+					const f32 gap = spacing[i];
+					prop = modRandomSpawnRoundTarget(target, gap * gap, maxGapSquared, true);
+					if (!prop) prop = modRandomSpawnRoundTarget(target, gap * gap, maxGapSquared, false);
+					if (g_ModRandomCleared == 0) break;
+					maxGapSquared = gap * gap;
+				}
+				if (prop && pass == 1 && g_ModRandomCleared > 0) {
+					sysLogPrintf(0, "randomizer: objective %d: no unused spot was left, using one an earlier objective used", g_ModRandomCleared + 1);
+				}
+				if (g_ModRandomCleared == 0 || modRandomGetVersion() < 22) break;
+			}
+			g_ModRandomAllowReuse = false;
 			if (!prop || !prop->chr) return; // retry blocked locations, never fail a future objective
+#ifndef PLATFORM_N64
+			{
+				const char *why = NULL;
+
+				if (target->sanityfails < MODRANDOM_SANITY_MAXFAILS && !modRandomObjectiveSanity(target, prop, false, &why)) {
+					const s32 badpad = target->padnum;
+
+					modRandomDiscardProp(prop);
+					modRandomRejectObjectivePad(target, badpad, why);
+					return;
+				}
+			}
+#endif
 			chr = prop->chr;
 			chrSetChrnum(chr, target->chrnum);
 			modRandomGiveCassandraGun(chr);
@@ -5374,6 +6729,7 @@ static void modRandomTickRounds(void)
 			chrSetShield(chr, 8.0f);
 		}
 		g_ModRandomTargetActive60 = g_Vars.lvframe60;
+		target->nextcheck60 = g_Vars.lvframe60 + TICKS(300); // the path check runs again in 5 seconds
 #ifndef PLATFORM_N64
 		if (g_ModRandomCleared > 0) {
 			sysLogPrintf(0, "randomizer: target %d distance from previous objective: %.0f", g_ModRandomCleared + 1,
@@ -5415,6 +6771,26 @@ static void modRandomTickRounds(void)
 #ifndef PLATFORM_N64
 	if (chr && target->spawned) modRandomWatchActiveTarget(target, chr);
 	chr = chrFindByLiteralId(target->chrnum);
+
+	// Every 5 seconds an objective that is out is checked again: there must be
+	// a path to it from the player (it is checked, not walked), and it must not
+	// be underground. If not, it goes to another spot.
+	if (chr && chr->prop && target->spawned && !chrIsDead(chr) && !modRandomChrKnockedOut(chr)
+			&& chr->actiontype != ACT_SURRENDER && g_Vars.lvframe60 >= target->nextcheck60) {
+		const char *why = NULL;
+
+		target->nextcheck60 = g_Vars.lvframe60 + TICKS(300);
+
+		if (target->sanityfails < MODRANDOM_SANITY_MAXFAILS && !modRandomObjectiveSanity(target, chr->prop, true, &why)) {
+			const s32 badpad = target->padnum;
+
+			target->spawned = false;
+			target->armed = false;
+			modRandomDiscardProp(chr->prop);
+			modRandomRejectObjectivePad(target, badpad, why);
+			return;
+		}
+	}
 #endif
 	if (chr && target->spawned && !chrIsDead(chr) && !modRandomChrKnockedOut(chr)) {
 		// Any objective target can lose their weapon; only a KO target gives up.
@@ -5431,6 +6807,21 @@ static void modRandomTickRounds(void)
 	}
 	if (target->pacify && target->killedbyplayer) {
 		// The player killed a Cassandra who was to be pacified: the mission is lost
+#if MODRANDOM_PACIFY_KILL_EVERYONE_HATES
+		modRandomStartEveryoneHatesYou();
+		// the objective stays failed, but the mission goes on to the next one
+		target->finishpos = chr && chr->prop ? chr->prop->pos : target->spawnpos;
+		target->complete = true;
+#ifndef PLATFORM_N64
+		modAlarmNoteObjectiveDone(&target->finishpos);
+#endif
+		g_ModRandomCleared++;
+		if (g_ModRandomCleared < g_ModRandomNumTargets) {
+			modRandomQueueGuardRespawns();
+			g_ModRandomTargetRetry60 = 0;
+		}
+		return;
+#else
 		if (g_ModRandomPacifyFailAt60 == 0) {
 			g_ModRandomPacifyFailAt60 = g_Vars.lvframe60 + TICKS(180);
 			modRandomShowPacifyFailure(target);
@@ -5438,6 +6829,7 @@ static void modRandomTickRounds(void)
 			g_ModRandomRunOver = true;
 			mainEndStage();
 		}
+#endif
 		return;
 	}
 	if (modRandomTargetGone(target, chr) || (chr && (chrIsDead(chr) || (target->pacify && modRandomChrKnockedOut(chr))))) {
@@ -5446,6 +6838,9 @@ static void modRandomTickRounds(void)
 		}
 		target->finishpos = chr && chr->prop ? chr->prop->pos : target->spawnpos;
 		target->complete = true;
+#ifndef PLATFORM_N64
+		modAlarmNoteObjectiveDone(&target->finishpos);
+#endif
 		g_ModRandomCleared++;
 		modRandomDebugMsg("OBJECTIVE %d/%d complete", g_ModRandomCleared, g_ModRandomNumTargets);
 #ifndef PLATFORM_N64
@@ -5465,7 +6860,12 @@ static bool modRandomAllObjectivesComplete(void)
 	s32 i;
 
 	for (i = 0; i < g_ModRandomNumObjectives; i++) {
-		if (objectiveCheck(i) != OBJECTIVE_COMPLETE) {
+		const s32 status = objectiveCheck(i);
+
+#if MODRANDOM_PACIFY_KILL_EVERYONE_HATES
+		if (g_ModRandomHated && status == OBJECTIVE_FAILED) continue; // failed, but no longer holds the mission up
+#endif
+		if (status != OBJECTIVE_COMPLETE) {
 			return false;
 		}
 	}
@@ -5713,10 +7113,23 @@ static void modRandomClimaxWave(s32 wave)
  * costs nothing - only the player's kill sends reinforcements
  * (modRandomOnChrDeath()).
  */
+/** A weapon for a civilian: a Falcon 2, with a 10% chance of a DY357-LX instead. */
+static void modRandomGiveCivilianGun(struct chrdata *chr)
+{
+	g_ModRandomEventGrant = true;
+	if (rngRandom() % 10 == 0) {
+		chrGiveWeaponWithAutoModel(chr, WEAPON_DY357LX, 0);
+	} else {
+		chrGiveWeapon(chr, MODEL_CHRFALCON2, WEAPON_FALCON2, 0);
+	}
+	g_ModRandomEventGrant = false;
+}
+
 static void modRandomArmCivilian(struct modrandomcivilian *civilian, struct chrdata *chr)
 {
 	civilian->armed = true;
-	chr->team = TEAM_ALLY;
+	chr->team = g_ModRandomHated ? TEAM_04 : TEAM_ALLY; // hated: its own side, against the player and the guards
+	g_ModRandomHatedCiv[chr->chrnum & 1023] = 0;
 	chr->flags |= CHRFLAG0_AIVSAI;
 	chr->chrflags &= ~CHRCFLAG_NEVERSLEEP;
 	chr->alertness = 90;
@@ -5730,9 +7143,7 @@ static void modRandomArmCivilian(struct modrandomcivilian *civilian, struct chrd
 	chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE;
 	chrStand(chr);
 	if (!chrGetHeldProp(chr, HAND_RIGHT)) {
-		g_ModRandomEventGrant = true;
-		chrGiveWeapon(chr, MODEL_CHRFALCON2, WEAPON_FALCON2, 0);
-		g_ModRandomEventGrant = false;
+		modRandomGiveCivilianGun(chr);
 	}
 }
 
@@ -5836,7 +7247,9 @@ static void modRandomTickFriendPhone(void)
 		return;
 	}
 
+	g_ModRandomMarkPhone = true;
 	g_ModRandomPhoneGot += modRandomSpawnAllies(1);
+	g_ModRandomMarkPhone = false;
 	g_ModRandomPhoneTries++;
 
 	if (g_ModRandomPhoneGot >= g_ModRandomPhoneWanted || g_ModRandomPhoneTries > 60 * 8) {
@@ -6169,6 +7582,8 @@ void modRandomOnSurrender(struct chrdata *chr)
 		}
 	}
 
+	modCareerNoteSurrender(chr); // an objective returned above: only ordinary guards count
+
 	if (!modCareerIsOn() && !modRandomIsCivilianChr(chr)) {
 		g_ModRandomSurrendered[chr->chrnum & 1023] = 1;
 	}
@@ -6353,6 +7768,26 @@ bool modRandomExplosiveTint(struct chrdata *chr, s32 *colour)
 	}
 
 	return false;
+}
+
+/** Text colour for the See Hunters overlay: the AI role the tactics gave the chr, as the shading uses. */
+static u32 modRandomDebugRoleColour(struct chrdata *chr)
+{
+	if (!modRandomTacticsOn()) {
+		return 0xffffffff;
+	}
+
+	switch (g_ModRandomRole[chr->chrnum & 1023]) {
+	case TACTICS_ATTACKER: return 0xff2020ff;
+	case TACTICS_PRONE: return 0xff9020ff;
+	case TACTICS_SEEK: return 0x30ff60ff;
+	case TACTICS_HOLD_POSITION: return 0xc060ffff;
+	case TACTICS_PASSIVE:
+	case TACTICS_WAIT_FOR_SIGHT: return 0x50a0ffff;
+	case TACTICS_DEFENDER: return 0xffe020ff;
+	}
+
+	return 0xffffffff;
 }
 
 bool modRandomTacticsDefenderRadarOn(void)
@@ -6880,22 +8315,39 @@ static void modRandomTacticsDefend(struct chrdata *chr, struct prop *target, s32
 	}
 }
 
-static bool modRandomPostIsOccupied(struct modrandompost *post, RoomNum entryroom, RoomNum room)
+/**
+ * True when another seeker's post is this pad or within 6 m of it. Posts are
+ * spread along the approach, one to a spot, instead of one to an approach.
+ */
+#define MODRANDOM_POST_SPACING 600.0f
+
+static bool modRandomPostPadTaken(const struct modrandompost *post, s32 padnum)
 {
-	for (s32 i = 0; i < g_NumChrSlots; i++) {
+	struct pad pad;
+	s32 i;
+
+	padUnpack(padnum, PADFIELD_POS, &pad);
+
+	for (i = 0; i < g_NumChrSlots; i++) {
 		struct chrdata *chr = &g_ChrSlots[i];
+		const struct modrandompost *other;
+		struct pad otherpad;
+		f32 dx, dz;
 
-		if (chr->chrnum < 0) {
-			continue;
-		}
+		if (chr->chrnum < 0) continue;
 
-		struct modrandompost *other = &g_ModRandomPosts[chr->chrnum & 1023];
+		other = &g_ModRandomPosts[chr->chrnum & 1023];
 
-		if (other->model != post->model && other->model == chr->model && other->pad >= 0
-				&& other->objective == post->objective && other->entryroom == entryroom
-				&& other->room == room && modRandomTacticsEligible(chr, NULL)) {
-			return true;
-		}
+		if (other->model == post->model || other->model != chr->model || other->pad < 0
+				|| !modRandomTacticsEligible(chr, NULL)) continue;
+
+		if (other->pad == padnum) return true;
+
+		padUnpack(other->pad, PADFIELD_POS, &otherpad);
+		dx = pad.pos.x - otherpad.pos.x;
+		dz = pad.pos.z - otherpad.pos.z;
+
+		if (dx * dx + dz * dz < MODRANDOM_POST_SPACING * MODRANDOM_POST_SPACING) return true;
 	}
 
 	return false;
@@ -6916,8 +8368,9 @@ static void modRandomFindPost(struct chrdata *chr, struct prop *player, struct p
 	RoomNum entryroom = room;
 	s32 entrypad = -1;
 
-	// Stable tie-breaking makes guards choose the same approach for the same route.
-	navSetSeed(1, 1);
+	// Each guard asks for the approach with its own seed, so where the level has
+	// more than one way to the objective they do not all take the same one.
+	navSetSeed(CHRNAVSEED(chr), CHRNAVSEED(chr));
 	s32 count = navFindRoute(from, to, route, ARRAYCOUNT(route)) - 1;
 	navSetSeed(0, 0);
 
@@ -6944,13 +8397,14 @@ static void modRandomFindPost(struct chrdata *chr, struct prop *player, struct p
 
 		if (entrypad >= 0 && !arrayIntersects(padrooms, player->rooms)
 				&& route[i]->padnum != oldpad
-				&& dx * dx + dz * dz >= MODRANDOM_POST_STANDOFF * MODRANDOM_POST_STANDOFF) {
+				&& dx * dx + dz * dz >= MODRANDOM_POST_STANDOFF * MODRANDOM_POST_STANDOFF
+				&& !modRandomPostPadTaken(post, route[i]->padnum)) {
 			destination = route[i];
 			break;
 		}
 	}
 
-	if (destination == NULL || modRandomPostIsOccupied(post, entryroom, room)) {
+	if (destination == NULL) {
 		return;
 	}
 
@@ -7029,7 +8483,8 @@ static bool modRandomRelocateHolder(struct chrdata *chr, struct prop *player, st
 				break;
 			}
 
-			if (padnum != oldpad && chrGetDistanceToPad(chr, padnum) > MODRANDOM_POST_ARRIVAL) {
+			if (padnum != oldpad && chrGetDistanceToPad(chr, padnum) > MODRANDOM_POST_ARRIVAL
+					&& !modRandomPostPadTaken(&post, padnum)) {
 				post.pad = padnum;
 				post.room = pad.room;
 				break;
@@ -8395,6 +9850,13 @@ static void modRandomTickSwarm(void)
 	}
 }
 
+/** Civilians are poor shots: two shots in five go wide, whoever they are firing at. */
+#define MODRANDOM_CIVILIAN_MISS_PERCENT 40
+bool modRandomCivilianMisses(struct chrdata *chr)
+{
+	return modRandomIsOn() && modRandomIsCivilianChr(chr) && (rngRandom() % 100) < MODRANDOM_CIVILIAN_MISS_PERCENT;
+}
+
 bool modRandomIsCivilianChr(struct chrdata *chr)
 {
 	s32 i;
@@ -8996,6 +10458,109 @@ static void modRandomWarzoneFight(struct chrdata *chr, struct chrdata **opponent
  * the nearest living enemy, opens fire once it is in sight and in range, and
  * otherwise runs at it. Every half second or so per civilian.
  */
+/**
+ * MOD: "Everyone Hates You". Twice a second, once the player has killed a pacify
+ * target, every human NPC that was a friend or a civilian goes over to the
+ * enemy team (one side against the player, so they no longer fight the guards).
+ * Left alone: Friend Phone partners, psychosis'd chrs, event teams and Warzone
+ * chrs, non-humans. Riot Button civilians get a side of their own (TEAM_04: against
+ * the player and the guards; modRandomTickArmedCivs steers them). Former partners
+ * join the punishment hunters (modRandomTacticsQueuePunishment); former civilians
+ * are armed and sent at the player here.
+ */
+static void modRandomTickHated(void)
+{
+	struct player *player = g_Vars.bond;
+	bool changed = false;
+	s32 i;
+
+	if (!g_ModRandomHated || lvIsPaused() || g_InCutscene || g_ModRandomRunOver
+			|| !player || !player->prop || player->isdead || player->dostartnewlife
+			|| g_Vars.lvframe60 % 30 >= g_Vars.lvupdate60) { // twice a second
+		return;
+	}
+
+	for (i = 0; i < g_NumChrSlots; i++) {
+		struct chrdata *chr = &g_ChrSlots[i];
+		struct modrandomcivilian *civilian = NULL;
+		s32 c;
+
+		if (chr->chrnum < 0 || !chr->prop || !chr->model || chr->prop->type != PROPTYPE_CHR || chr->aibot
+				|| chr->race != RACE_HUMAN || chrIsDead(chr) || (chr->chrflags & CHRCFLAG_HIDDEN)
+				|| (chr->hidden & CHRHFLAG_PSYCHOSISED) || (chr->hidden2 & CHRH2FLAG_WARZONE)) {
+			continue;
+		}
+
+		for (c = 0; c < MODRANDOM_MAX_CIVILIANS; c++) {
+			if (g_ModRandomCivilians[c].chrnum >= 0 && g_ModRandomCivilians[c].chrnum == chr->chrnum) {
+				civilian = &g_ModRandomCivilians[c];
+				break;
+			}
+		}
+
+		if (civilian && civilian->armed) {
+			if (chr->team != TEAM_04) {
+				chr->team = TEAM_04;
+				changed = true;
+			}
+			continue;
+		}
+
+		if (chr->team == TEAM_ALLY && g_ModRandomPhonePartner[chr->chrnum & 1023]) {
+			continue; // a Friend Phone partner
+		}
+
+		if (chr->team == TEAM_ALLY || chr->team == TEAM_NONCOMBAT) {
+			chr->team = TEAM_ENEMY;
+			changed = true;
+
+			if (civilian) {
+				g_ModRandomHatedCiv[chr->chrnum & 1023] = 1;
+				chr->alertness = 255;
+				chr->ailist = ailistFindById(GAILIST_IDLE);
+				chr->aioffset = 0;
+				chr->aireturnlist = -1;
+				chr->aishotlist = -1;
+				chr->chrflags &= ~CHRCFLAG_NEVERSLEEP;
+				chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE;
+				if (!chrGetHeldProp(chr, HAND_RIGHT)) {
+					modRandomGiveCivilianGun(chr);
+				}
+				chrStand(chr);
+			} else {
+				modRandomTacticsQueuePunishment(chr); // hunts the player like a punishment guard
+			}
+		}
+
+		if (civilian && g_ModRandomHatedCiv[chr->chrnum & 1023] && chr->team == TEAM_ENEMY
+				&& modRandomTacticsCanGiveOrder(chr)) {
+			const s32 targetnum = player->prop - g_Vars.props;
+			const f32 distance = chrGetSquaredDistanceToCoord(chr, &player->prop->pos);
+
+			if (chr->ailist != ailistFindById(GAILIST_IDLE)) {
+				chr->ailist = ailistFindById(GAILIST_IDLE);
+				chr->aioffset = 0;
+			}
+
+			chr->alertness = 255;
+			chr->target = targetnum;
+
+			if (distance <= MODRANDOM_WARZONE_RANGE_SQ && modRandomWarzoneTargetVisible(chr, player->prop)
+					&& (chrGetHeldProp(chr, HAND_RIGHT) || chrGetHeldProp(chr, HAND_LEFT))) {
+				chrTryAttackStand(chr, ATTACKFLAG_AIMATTARGET, 0);
+			} else if (chr->actiontype != ACT_GOPOS
+					|| chrGetSquaredDistanceToCoord(player->prop->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f) {
+				chrGoToProp(chr, player->prop, GOPOSFLAG_RUN);
+			}
+		}
+	}
+
+	if (changed) {
+		rebuildTeams();
+		rebuildSquadrons();
+	}
+}
+
 static void modRandomTickArmedCivs(void)
 {
 	if (lvIsPaused() || g_InCutscene || g_ModRandomRunOver) {
@@ -9028,9 +10593,13 @@ static void modRandomTickArmedCivs(void)
 		for (s32 i = 0; i < g_NumChrSlots; i++) {
 			struct chrdata *other = &g_ChrSlots[i];
 
+			// hated: a civilian turned hostile is an enemy like any guard; other Riot civs are not
+			const bool hatedciv = g_ModRandomHated && other->team == TEAM_ENEMY;
+
 			if (other == chr || !modRandomWarzoneCombatant(other) || other->race != RACE_HUMAN
 					|| other->team == TEAM_ALLY || other->team == TEAM_NONCOMBAT || other->team == TEAM_00
-					|| modRandomIsCivilianChr(other)) {
+					|| (g_ModRandomHated && other->team == TEAM_04)
+					|| (modRandomIsCivilianChr(other) && !hatedciv)) {
 				continue;
 			}
 
@@ -9039,6 +10608,16 @@ static void modRandomTickArmedCivs(void)
 			if (distance < nearest) {
 				target = other->prop;
 				nearest = distance;
+			}
+		}
+
+		// hated: the player is an enemy of the Riot civs too, if nearer than any guard
+		if (g_ModRandomHated && g_Vars.bond && g_Vars.bond->prop && !g_Vars.bond->isdead) {
+			const f32 pdistance = chrGetSquaredDistanceToCoord(chr, &g_Vars.bond->prop->pos);
+
+			if (pdistance < nearest) {
+				target = g_Vars.bond->prop;
+				nearest = pdistance;
 			}
 		}
 
@@ -9366,6 +10945,7 @@ static void modRandomTickEvent(void)
 	AIP_TIME(AIP_MODOTHER, modRandomTickPurge());
 	AIP_TIME(AIP_MODOTHER, modRandomTickSurrenders());
 	AIP_TIME(AIP_MODOTHER, modRandomTickSwarm());
+	AIP_TIME(AIP_MODOTHER, modRandomTickHated());
 	AIP_TIME(AIP_MODOTHER, modRandomTickArmedCivs());
 	AIP_TIME(AIP_MODOTHER, modRandomTickSwarmHunters());
 

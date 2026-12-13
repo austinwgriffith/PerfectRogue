@@ -24,5 +24,6 @@ void fsFileFree(FILE *f);
 const char *fsGetModDir(void);
 void fsSetModDir(const char *); // MOD: light patches - by joshuarwood (perfect_dark PR #722)
 s32 fsCreateDir(const char *path);
+s32 fsReplaceFile(const char *src, const char *dst);
 
 #endif

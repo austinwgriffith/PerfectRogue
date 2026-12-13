@@ -67,6 +67,10 @@ s32 g_ModCareerEventsOff = 0;
 // Debug menu's "Add Alien War (performance)" is on.
 static const s32 g_ModCareerEventKinds[MODCAREER_NUMEVENTS] = { 1, 3, 4, 5, 7, 8, 9 };
 s32 g_ModCareerDebugAlienWar = 0;
+s32 g_ModCareerDebugStart9 = 0; // Debug: start at mission 9
+s32 g_ModCareerDebugStart20 = 0; // Debug: start at mission 20
+static bool g_ModCareerDebugStarted; // this run began as a debug "mission 9" start: no high score
+static s32 g_ModCareerPermOwed; // permanent picks still to offer, one after the other
 
 s32 modCareerEventKind(s32 index)
 {
@@ -89,7 +93,7 @@ bool modCareerEventAllowed(s32 kind)
 
 	return kind >= 1 && kind <= 9 && kind != 2 && (g_ModCareerEventsOff & (1 << (kind - 1))) == 0;
 }
-s32 g_ModCareerStepGuards = 2;
+s32 g_ModCareerStepGuards = 1;
 s32 g_ModCareerStepSpawn = 25;
 s32 g_ModCareerStepAccuracy = 30;
 s32 g_ModCareerStepDamage = 20; // unused: damage is no longer ramped
@@ -105,7 +109,7 @@ static bool g_ModCareerOn;
 static s32 g_ModCareerMission;
 
 // Each mission after the first makes the enemy one step worse in exactly one
-// way, chosen at random; the levels add up over the gauntlet.
+// way, taken in turn (round robin); the levels add up over the gauntlet.
 enum { RAMP_GUARDS, RAMP_ACCURACY, RAMP_AKIMBO, RAMP_RESPAWN, RAMP_COUNT };
 static s32 g_ModCareerLevel[RAMP_COUNT];
 static s32 g_ModCareerInitialRespawnChance;
@@ -129,14 +133,20 @@ static void modCareerRollRamp(void)
 	}
 
 	{
-		// never the same stat two missions running
-		s32 which = rngRandom() % RAMP_COUNT;
+		// round robin: the next stat after the last one raised (the order is
+		// the RAMP_ enum: guards, accuracy, akimbo, respawn)
+		s32 which = (g_ModCareerLastRamp + 1) % RAMP_COUNT;
 
-		if (which == g_ModCareerLastRamp) {
-			which = (which + 1 + rngRandom() % (RAMP_COUNT - 1)) % RAMP_COUNT;
+		if (g_ModCareerLastRamp < 0) {
+			which = RAMP_GUARDS;
 		}
 
-		g_ModCareerLastRamp = which;
+		g_ModCareerLastRamp = which; // this turn of the cycle, whatever it is spent on
+
+		// the respawn chance is as high as it goes: the turn goes to the hunters instead
+		if (which == RAMP_RESPAWN && modCareerRespawnChance() >= 100) {
+			which = RAMP_GUARDS;
+		}
 
 		g_ModCareerLevel[which]++;
 		g_ModCareerAnnounce = g_ModCareerRampText[which];
@@ -160,7 +170,7 @@ static u32 g_ModCareerMapNameStart60;
 #endif
 static bool g_ModCareerBriefDone; // the enemy briefing has been confirmed for this mission
 static bool g_ModCareerCloakReward;
-static bool g_ModCareerMineLayerHit;   // 4 kills with one grenade this mission
+static bool g_ModCareerMineLayerHit;   // 3 kills with one grenade this mission
 static bool g_ModCareerMineLayerOffer; // ...earned last mission: offered now
 static s16 g_ModCareerGrenadePending;  // the id an explosion made now gets
 static s16 g_ModCareerGrenadeCurrent;  // whose explosion is dealing damage now
@@ -199,10 +209,10 @@ void modCareerBriefAck(void)
 // list without repeats; they stay for the rest of the run.
 enum { MOD_OBJECTIVE_SHIELD, MOD_SHIELDED, MOD_GRENADIERS, MOD_COUNT };
 static const char *g_ModCareerModNames[MOD_COUNT] = {
-	"Objective shields", "10% shielded", "20% grenadiers",
+	"Objective shields", "Shielded enemies", "20% grenadiers",
 };
 static const char *g_ModCareerModAnnounce[MOD_COUNT] = {
-	"Objective gets shields", "10% of enemies have shields",
+	"Objective gets shields", "Some enemies get shields",
 	"20% of enemies throw grenades",
 };
 static bool g_ModCareerModOn[MOD_COUNT];
@@ -314,7 +324,7 @@ void modCareerTickMods(void)
 		g_ModCareerMemo[i].model = chr->model;
 		g_ModCareerMemo[i].grenadier = false;
 
-		if (g_ModCareerModOn[MOD_SHIELDED] && modCareerPercent(chr->chrnum, 0x1111, 10)) {
+		if (g_ModCareerModOn[MOD_SHIELDED] && modCareerPercent(chr->chrnum, 0x1111, 5)) {
 			chrSetShield(chr, 4.0f);
 		}
 
@@ -396,11 +406,20 @@ static void modCareerResetStats(void)
 /** Achievements of the mission just played: each one unlocks a boon for the next. */
 enum { ACH_CIVS, ACH_BUDDY, ACH_SURRENDER, ACH_COUNT };
 static const char *g_ModCareerAchName[ACH_COUNT] = {
-	"No harm to civilians", "No harm to your partners", "No surrendering guard killed",
+	"No harm to civilians", "No partner killed", "A guard surrendered and none was killed",
 };
 static bool g_ModCareerHurt[ACH_COUNT];   // broken during the mission being played
 static bool g_ModCareerEarned[ACH_COUNT]; // earned in the mission before: what the boon pick is built from
 static u8 g_ModCareerShotSurrender[1024]; // by chrnum: hit by the player while surrendering
+static bool g_ModCareerSawSurrender;      // a guard (not an objective, not a civilian) gave up this mission
+
+/** A guard surrendered: the Psychosis Gun achievement can only be earned if one ever did. */
+void modCareerNoteSurrender(struct chrdata *chr)
+{
+	if (g_ModCareerOn && chr && chr->team != TEAM_NONCOMBAT && chr->team != TEAM_ALLY && !modRandomIsCivilianChr(chr)) {
+		g_ModCareerSawSurrender = true;
+	}
+}
 
 void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 {
@@ -423,7 +442,21 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		g_ModCareerHurt[ACH_SURRENDER] = true;
 	}
 
-	if (chr->team == TEAM_NONCOMBAT || modRandomIsCivilianChr(chr)) {
+	if (g_ChrDamageMine && (chr->team == TEAM_NONCOMBAT || chr->team == TEAM_ALLY || modRandomIsCivilianChr(chr))) {
+		// a civilian or partner caught in the player's proximity mine: no
+		// achievement lost, no civ/friendly count, and no civ grenade; it is
+		// still one of the player's explosive kills
+		g_ModCareerStatKills++;
+		g_ModCareerStatExplosions++;
+
+		{
+			const s32 killweapon = weaponHost(g_ChrDamageWeapon);
+
+			if (killweapon > WEAPON_UNARMED && killweapon <= WEAPON_PSYCHOSIS_KNIFE) {
+				g_ModCareerStatWeaponKills[killweapon]++;
+			}
+		}
+	} else if (chr->team == TEAM_NONCOMBAT || modRandomIsCivilianChr(chr)) {
 		g_ModCareerHurt[ACH_CIVS] = true; // killed, however it was done
 		g_ModCareerStatCivs++;
 
@@ -439,6 +472,11 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		}
 	} else if (chr->team == TEAM_ALLY) {
 		g_ModCareerStatFriendlies++;
+		// a partner killed: no Friend Phone next mission. A psychosis'd enemy
+		// fighting for the player is not a partner.
+		if (!(chr->hidden & CHRHFLAG_PSYCHOSISED)) {
+			g_ModCareerHurt[ACH_BUDDY] = true;
+		}
 	} else {
 		g_ModCareerStatKills++;
 
@@ -470,9 +508,9 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 				g_ModCareerGrenadeTally[slot].kills = 0;
 			}
 
-			if (++g_ModCareerGrenadeTally[slot].kills >= 4 && !g_ModCareerMineLayerHit) {
+			if (++g_ModCareerGrenadeTally[slot].kills >= 3 && !g_ModCareerMineLayerHit) {
 				g_ModCareerMineLayerHit = true;
-				hudmsgCreateWithFlags("4 kills with one grenade: Mine Layer next mission\n", HUDMSGTYPE_DEFAULT,
+				hudmsgCreateWithFlags("3 kills with one grenade: Mine Layer next mission\n", HUDMSGTYPE_DEFAULT,
 						HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 			}
 		}
@@ -873,7 +911,7 @@ static const struct modcareerboon g_ModCareerBoonPool[] = {
 	{ WEAPON_DISGUISE40,       0,                0,   "Maian Backup", -2 },
 	{ WEAPON_DISGUISE41,       0,                0,   "Skedar Swarm", -2 },
 	{ WEAPON_CLOAKINGDEVICE, AMMOTYPE_CLOAK, 30, "Cloaking Device", -3 },
-	{ WEAPON_TIMEDMINE,      0,                0,   "Mine Layer",  -4 }, // 3 of each mine; earned by 4 kills with one grenade
+	{ WEAPON_TIMEDMINE,      0,                0,   "Mine Layer",  -4 }, // 3 of each mine; earned by 3 kills with one grenade
 	{ WEAPON_DEVASTATOR,     AMMOTYPE_DEVASTATOR, 16, "Devastator", -8 }, // 16 rounds; earned by killing Mr Blonde in his revenge
 };
 
@@ -891,7 +929,11 @@ static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
 	"Free Riot Button",
 	"Double Civ Shields",   // double the shield a civilian kill gives
 	[MODCAREER_PERM_PSYCHOSIS_KNIVES] = "Psychosis Knives",
+	[MODCAREER_PERM_PROXIMITY_MINER] = "Proximity Miner", // 5 proximity mines every mission
 	[MODCAREER_PERM_KNIFE] = "Knife Expert",         // max knives; a knife kills in one hit, shield or not
+	[MODCAREER_PERM_PHONE2] = "Second Friend Phone", // a second free phone every mission (on top of Free Friend Phone)
+	[MODCAREER_PERM_SKEDAR] = "Free Skedar Swarm",
+	[MODCAREER_PERM_MAIAN] = "Free Maian Backup",
 };
 static bool g_ModCareerPerm[MODCAREER_PERM_COUNT];
 static bool g_ModCareerPermNew[MODCAREER_PERM_COUNT]; // taken at the start of this mission
@@ -959,9 +1001,19 @@ static void modCareerRollPermOffers(void)
 {
 	g_ModCareerNumPermOffers = 0;
 
-	for (s32 i = 0; i < MODCAREER_PERM_COUNT; i++) {
+	for (s32 i = 0; i < MODCAREER_PERM_FIRST_REFRESH; i++) {
 		if (!g_ModCareerPerm[i]) {
 			g_ModCareerPermOffers[g_ModCareerNumPermOffers++] = i;
+		}
+	}
+
+	// every one of those taken: the list is refreshed with Friend Phone,
+	// Skedar Swarm and Maian Backup
+	if (g_ModCareerNumPermOffers == 0) {
+		for (s32 i = MODCAREER_PERM_FIRST_REFRESH; i < MODCAREER_PERM_COUNT; i++) {
+			if (!g_ModCareerPerm[i]) {
+				g_ModCareerPermOffers[g_ModCareerNumPermOffers++] = i;
+			}
 		}
 	}
 
@@ -994,6 +1046,11 @@ void modCareerPermTake(s32 slot)
 	}
 
 	g_ModCareerPermPending = false;
+
+	if (g_ModCareerPermOwed > 0) { // the debug mission 9 start owes more than one pick
+		g_ModCareerPermOwed--;
+		modCareerRollPermOffers();
+	}
 }
 
 /** Deal this mission's offers: the defaults, and a boon for each achievement earned last mission. */
@@ -1064,6 +1121,10 @@ void modCareerNoteHit(struct chrdata *chr, struct prop *aprop, bool gunfire)
 		return;
 	}
 
+	if (g_ChrDamageMine) {
+		return; // a proximity mine's blast breaks no achievement
+	}
+
 	if (chr->team == TEAM_NONCOMBAT || modRandomIsCivilianChr(chr)) {
 		// shooting one fails it even if they live; a punch, a pistol whip or a
 		// dart that leaves them standing or knocked out does not (a kill does:
@@ -1072,7 +1133,8 @@ void modCareerNoteHit(struct chrdata *chr, struct prop *aprop, bool gunfire)
 			g_ModCareerHurt[ACH_CIVS] = true;
 		}
 	} else if (chr->team == TEAM_ALLY) {
-		g_ModCareerHurt[ACH_BUDDY] = true;
+		// a partner hit, even lethally wounded, costs nothing: only a kill
+		// breaks the Friend Phone achievement (modCareerRecordDeath)
 	} else if (chr->actiontype == ACT_SURRENDER && chr->chrnum >= 0) {
 		// only killing a surrendering guard breaks the achievement (see
 		// modCareerRecordDeath); a knock out is fine
@@ -1090,11 +1152,18 @@ static void modCareerBankAchievements(void)
 		g_ModCareerHurt[i] = false;
 	}
 
+	// no guard ever surrendered: nothing to be spared, no Psychosis Gun
+	if (!g_ModCareerSawSurrender) {
+		g_ModCareerEarned[ACH_SURRENDER] = false;
+	}
+	g_ModCareerSawSurrender = false;
+
 	memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
 }
 
 static void modCareerClearAchievements(void)
 {
+	g_ModCareerSawSurrender = false;
 	memset(g_ModCareerHurt, 0, sizeof(g_ModCareerHurt));
 	memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
 	memset(g_ModCareerEarned, 0, sizeof(g_ModCareerEarned));
@@ -1292,6 +1361,18 @@ void modCareerTick(void)
 		modCareerAddCharge(WEAPON_PRESIDENTSCANNER);
 	}
 
+	if (g_ModCareerPerm[MODCAREER_PERM_PHONE2]) {
+		modCareerAddCharge(WEAPON_TESTER);
+	}
+
+	if (g_ModCareerPerm[MODCAREER_PERM_SKEDAR]) {
+		invGiveSingleWeapon(WEAPON_DISGUISE41);
+	}
+
+	if (g_ModCareerPerm[MODCAREER_PERM_MAIAN]) {
+		invGiveSingleWeapon(WEAPON_DISGUISE40);
+	}
+
 	// Double Starting Throwables taken just now: the kit was dealt at the
 	// spawn, before the pick, so the second half comes now.
 	if (g_ModCareerPermNew[MODCAREER_PERM_THROWABLES]) {
@@ -1305,6 +1386,14 @@ void modCareerTick(void)
 	if (g_ModCareerPerm[MODCAREER_PERM_PSYCHOSIS_KNIVES]) {
 		invGiveSingleWeapon(WEAPON_PSYCHOSIS_KNIFE);
 		bgunSetAmmoQuantity(AMMOTYPE_PSYCHOSIS_KNIFE, 3);
+	}
+
+	// Proximity Miner: 5 proximity mines every mission (on top of any Mine Layer)
+	if (g_ModCareerPerm[MODCAREER_PERM_PROXIMITY_MINER]) {
+		const s32 pmammo = bgunGetAmmoTypeForWeapon(WEAPON_PROXIMITYMINE, FUNC_PRIMARY);
+
+		invGiveSingleWeapon(WEAPON_PROXIMITYMINE);
+		bgunSetAmmoQuantity(pmammo, bgunGetReservedAmmoCount(pmammo) + 5);
 	}
 
 	memset(g_ModCareerPermNew, 0, sizeof(g_ModCareerPermNew));
@@ -1767,7 +1856,10 @@ const char *modCareerGetStatus(void)
 
 s32 modCareerExtraWaveGuards(void)
 {
-	return g_ModCareerOn ? g_ModCareerLevel[RAMP_GUARDS] * g_ModCareerStepGuards : 0;
+	// the first increase is double (+2 for a step of 1), each one after is a single step
+	const s32 level = g_ModCareerLevel[RAMP_GUARDS];
+
+	return g_ModCareerOn && level > 0 ? (level + 1) * g_ModCareerStepGuards : 0;
 }
 
 s32 modCareerSpawnPercent(void)
@@ -1793,7 +1885,7 @@ f32 modCareerPlayerDamageScale(void)
 
 s32 modCareerShieldChance(void)
 {
-	return g_ModCareerOn && g_ModCareerModOn[MOD_SHIELDED] ? 10 : 0;
+	return g_ModCareerOn && g_ModCareerModOn[MOD_SHIELDED] ? 10 : 0; // shown as 10%; the real chance is 5% (the roll in modCareerDress)
 }
 
 s32 modCareerGrenadierChance(void)
@@ -2065,6 +2157,24 @@ void modCareerStart(void)
 	g_ModCareerStatus[0] = '\0';
 	modGhostDisarmTrial();
 	g_ModOptions.randomendless = 0;
+	g_ModCareerDebugStarted = false;
+	g_ModCareerPermOwed = 0;
+	if (g_ModCareerDebugStart9 || g_ModCareerDebugStart20) {
+		const s32 startat = g_ModCareerDebugStart20 ? 20 : 9;
+
+		// Debug: start as if missions 1-8 had been cleared: their enemy buffs,
+		// modifiers and permanent boons (the picks before missions 4 and 7 are
+		// the player's, offered one after the other).
+		g_ModCareerDebugStarted = true;
+		for (g_ModCareerMission = 1; g_ModCareerMission <= startat - 1; g_ModCareerMission++) {
+			modCareerRollRamp();
+			if (g_ModCareerMission % 3 == 2) modCareerRollMod();
+		}
+		g_ModCareerMission = startat - 1;
+		g_ModCareerPermOwed = (startat - 1) / 3 - 1; // a pick per three cleared missions: this one and the rest owed
+		modCareerRollPermOffers();
+		sysLogPrintf(LOG_NOTE, "gauntlet: debug start at mission %d", startat);
+	}
 	g_ModOptions.randomversion = MODRANDOM_VERSION_DEFAULT;
 	if (!modCareerEnter()) {
 		modCareerStop();
@@ -2133,7 +2243,7 @@ bool modCareerOnMissionComplete(void)
 	g_ModCareerMineLayerOffer = g_ModCareerMineLayerHit;
 	g_ModCareerStatMissions = g_ModCareerMission + 1;
 	// the high score is for Perfect Agent runs only
-	if (g_ModCareerStatMissions > g_ModCareerBest && modGetRunDifficulty() == DIFF_PA) {
+	if (g_ModCareerStatMissions > g_ModCareerBest && modGetRunDifficulty() == DIFF_PA && !g_ModCareerDebugStarted) {
 		g_ModCareerBest = g_ModCareerStatMissions;
 #ifndef PLATFORM_N64
 		configSave(CONFIG_PATH);

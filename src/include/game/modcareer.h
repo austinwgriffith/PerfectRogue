@@ -35,6 +35,8 @@ extern s32 g_ModCareerHideUnfunMaps;
 #define MODCAREER_BASE_WAVE_SIZE 2
 #define MODCAREER_BASE_RESPAWN_CHANCE 25
 #define MODCAREER_EVENT_SETTINGS_MASK 0x1ff // bit 1 stays reserved for removed Simulant Deathmatch
+extern s32 g_ModCareerDebugStart20; // Debug: as Start9, but as if 19 missions were cleared
+extern s32 g_ModCareerDebugStart9;   // Debug: start the gauntlet as if mission 9 (buffs, modifiers and permanent boons of 8 cleared missions)
 extern s32 g_ModCareerDebugAlienWar; // Debug: add Alien War to the special events
 extern s32 g_ModCareerEventsOff;       // special events left out: bit n is event n + 1
 const char *modCareerEventName(s32 index);
@@ -119,8 +121,14 @@ enum {
 	MODCAREER_PERM_CIVSHIELD,  // double the shield a civilian kill gives
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
 	MODCAREER_PERM_PSYCHOSIS_KNIVES,
+	MODCAREER_PERM_PROXIMITY_MINER, // Proximity Miner: 5 proximity mines every mission
+	// Offered only once every one above is owned (the list is refreshed with these)
+	MODCAREER_PERM_PHONE2,     // a second free Friend Phone every mission
+	MODCAREER_PERM_SKEDAR,     // a free Skedar Swarm every mission
+	MODCAREER_PERM_MAIAN,      // a free Maian Backup every mission
 	MODCAREER_PERM_COUNT
 };
+#define MODCAREER_PERM_FIRST_REFRESH MODCAREER_PERM_PHONE2
 bool modCareerPermPending(void);       // a permanent pick is owed before the mission is played
 s32 modCareerPermCount(void);          // how many are on offer
 const char *modCareerPermLabel(s32 slot);
@@ -160,6 +168,7 @@ struct prop;
 // The player's gun (or knife) hit an NPC, in the damage code.
 void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct prop *aprop, s32 hitpart);
 // The player is about to psychosis an NPC (call before the flag is set).
+void modCareerNoteSurrender(struct chrdata *chr);
 void modCareerNotePsychosis(struct chrdata *chr, struct prop *aprop);
 bool modCareerObjectiveShield(void);   // the modifier gives kill targets shields
 void modCareerModsText(char *buf, size_t size); // "Modifiers: ..." for the briefing

@@ -7,7 +7,7 @@
 
 // The generator this build deals with; a run's own version lives in
 // g_ModOptions.randomversion and may be older. See modrandom.c.
-#define MODRANDOM_VERSION_DEFAULT 21
+#define MODRANDOM_VERSION_DEFAULT 22
 #define GAILIST_ROGUE_OBJECTIVE_WAIT 0x0031
 #define GAILIST_ROGUE_OBJECTIVE_PURSUE 0x0032
 #define MODEVENT_TEAM_MAIAN 0x08
@@ -68,6 +68,7 @@ extern s32 g_ModRandomDebugLodTint;
 extern s32 g_ModRandomDebugRadar;
 extern s32 g_ModRandomDebugDefendersRadar;
 extern s32 g_ModRandomDebugStateCount;
+extern s32 g_ModRandomDebugSeeHunters;
 extern s32 g_ModRandomDebugCloak;
 extern s32 g_ModRandomDebugShotguns;
 extern s32 g_ModRandomDebugMaxGrenades;
@@ -76,13 +77,16 @@ void modRandomDebugGiveGrenades(void);
 bool modRandomChrHasAutomaticWeapon(struct chrdata *chr);
 bool modRandomDebugShotgun(s32 *weaponnum, s32 *modelnum);
 void modRandomDebugGivePlayerShotgun(void);
+void modRandomStripMissionItems(void);
 void modRandomDebugMsg(const char *fmt, ...);
 void modRandomDebugSpawn(struct chrdata *chr, s32 category);
 Gfx *modRandomDebugRender(Gfx *gdl);
 void modRandomFallbackGun(s32 chrnum, s32 *weaponnum, s32 *modelnum);
 bool modRandomIsObjectiveChr(s32 chrnum);
+bool modRandomIsPacifyObjectiveChr(s32 chrnum);
 void modRandomObjectiveReactToPlayer(struct chrdata *chr, struct prop *player);
 bool modRandomIsCivilianChr(struct chrdata *chr);
+bool modRandomCivilianMisses(struct chrdata *chr); // Perfect Random: true on the 40% of a civilian's shots that go wide
 bool modRandomTacticsDefenderRadarOn(void);
 u32 modRandomTacticsRadarColour(struct chrdata *chr);
 bool modRandomTacticsSeek(struct chrdata *chr); // route a reinforcement to an objective post

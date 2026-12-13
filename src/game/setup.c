@@ -1133,6 +1133,19 @@ static void setupMakeGlassBreakable(struct defaultobj *obj)
 		obj->flags &= ~(OBJFLAG_INVINCIBLE | OBJFLAG_FORCEMORTAL);
 		obj->flags2 &= ~OBJFLAG2_IMMUNETOGUNFIRE;
 	}
+
+	/*
+	 * Perfect Rogue: the Carrington Institute's two lifts stand behind glass
+	 * railings (the panes on pads 0x1a8-0x1ab at the lift doors on the ground
+	 * floor and 0x1ac-0x1af at those on the floor above). The stock setups make
+	 * them invincible and bulletproof; here they shatter like any other pane.
+	 * Both Institute setups (training and Defense) use the same pad numbers.
+	 */
+	if ((g_Vars.stagenum == STAGE_CITRAINING || g_Vars.stagenum == STAGE_DEFENSE)
+			&& obj->pad >= 0x01a8 && obj->pad <= 0x01af) {
+		obj->flags &= ~(OBJFLAG_INVINCIBLE | OBJFLAG_FORCEMORTAL);
+		obj->flags2 &= ~(OBJFLAG2_IMMUNETOGUNFIRE | OBJFLAG2_BULLETPROOF);
+	}
 }
 
 
@@ -1865,7 +1878,9 @@ void setupCreateProps(s32 stagenum)
 							&& ((modAreMissionDoorsUnlocked()
 								&& (stagenum == STAGE_DEFECTION || stagenum == STAGE_INVESTIGATION
 									|| stagenum == STAGE_AIRFORCEONE))
-								|| (stagenum == STAGE_AIRBASE && modRandomIsOn()))) {
+								|| (stagenum == STAGE_AIRBASE && modRandomIsOn())
+								// Perfect Random takes the lasers out of Area 51: Infiltration
+								|| (stagenum == STAGE_INFILTRATION && (modRandomIsOn() || modSpawnEditIsOn())))) {
 						break;
 					}
 					// dont skip doors that are locked or are lift doors

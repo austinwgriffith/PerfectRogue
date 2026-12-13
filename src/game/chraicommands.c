@@ -4478,7 +4478,8 @@ bool aiSpeak(void)
 	char *text = text_id >= 0 ? langGet(cmd[4] | (cmd[3] << 8)) : NULL;
 
 	// The intro cutscene a Random mission skips: no dialogue for it either
-	if (modRandomCutsceneMuted()) {
+	// Perfect Random: a mission's scripted voice lines are never played, in cutscenes or out
+	if (modRandomCutsceneMuted() || modRandomIsOn() || modSpawnEditIsOn()) {
 		g_Vars.aioffset += 9;
 		return false;
 	}

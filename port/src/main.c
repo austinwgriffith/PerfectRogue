@@ -377,6 +377,8 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);
+	configRegisterInt("Mod.GauntletStartMission9", &g_ModCareerDebugStart9, 0, 1);
+	configRegisterInt("Mod.GauntletStartMission20", &g_ModCareerDebugStart20, 0, 1);
 	configRegisterString("Mod.MaleHeads", g_ModHeadChoices[0], sizeof(g_ModHeadChoices[0]));
 	configRegisterString("Mod.FemaleHeads", g_ModHeadChoices[1], sizeof(g_ModHeadChoices[1]));
 	configRegisterString("Mod.GauntletOff", g_ModCareerOff, sizeof(g_ModCareerOff));
@@ -397,6 +399,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomDebugRadar", &g_ModRandomDebugRadar, 0, 1);
 	configRegisterInt("Mod.RandomDebugDefendersRadar", &g_ModRandomDebugDefendersRadar, 0, 1);
 	configRegisterInt("Mod.RandomDebugStateCount", &g_ModRandomDebugStateCount, 0, 1);
+	configRegisterInt("Mod.RandomDebugSeeHunters", &g_ModRandomDebugSeeHunters, 0, 1);
 	configRegisterInt("Mod.RandomDebugCloak", &g_ModRandomDebugCloak, 0, 1);
 	configRegisterInt("Mod.RandomDebugShotguns", &g_ModRandomDebugShotguns, 0, 1);
 	configRegisterInt("Mod.RandomDebugMaxGrenades", &g_ModRandomDebugMaxGrenades, 0, 1);

@@ -5,7 +5,7 @@
 #include <ultra64.h>
 #include "types.h"
 extern s32 g_RandomGuardModels[4]; // default, reinforcement, punishment, returning
-#define MOD_RANDOM_MODEL_POOL_SIZE 272
+#define MOD_RANDOM_MODEL_POOL_SIZE 576
 enum {
 	MOD_MODEL_PARTNER = 4,
 	MOD_MODEL_CIVILIAN,
