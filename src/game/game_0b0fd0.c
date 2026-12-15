@@ -1,5 +1,6 @@
 #include <ultra64.h>
 #include "game/modoptions.h"
+#include "game/modrandom.h"
 #include "game/modrules.h"
 #include "constants.h"
 #include "game/cheats.h"
@@ -458,6 +459,22 @@ u8 gsetGetSinglePenetration(struct gset *gset)
 
 	if (func && (func->type & 0xff) == INVENTORYFUNCTYPE_SHOOT) {
 		struct weaponfunc_shoot *funcshoot = (struct weaponfunc_shoot *)func;
+#ifndef PLATFORM_N64
+		// Perfect Random: the Mag-Sec 4's 3-round burst pierces through enemies
+		if (modRandomIsOn() && gset->weaponnum == WEAPON_MAGSEC4 && gset->weaponfunc == FUNC_SECONDARY) {
+			return 5;
+		}
+
+		// Perfect Random: the K7 Avenger's shots pierce too
+		if (modRandomIsOn() && gset->weaponnum == WEAPON_K7AVENGER && gset->weaponfunc == FUNC_PRIMARY) {
+			return 5;
+		}
+
+		// Perfect Random: the Mauler's charge shot (secondary) pierces too
+		if (modRandomIsOn() && gset->weaponnum == WEAPON_MAULER && gset->weaponfunc == FUNC_SECONDARY) {
+			return 5;
+		}
+#endif
 		return funcshoot->penetration;
 	}
 
@@ -522,6 +539,14 @@ f32 gsetGetDamage(struct gset *gset)
 	if (bgunIsFiring(HAND_LEFT) && bgunIsFiring(HAND_RIGHT)) {
 		damage += damage;
 	}
+
+#ifndef PLATFORM_N64
+	// Perfect Random: every shot of the Mag-Sec 4's 3-round burst does double damage
+	if (modRandomIsOn() && gset->weaponnum == WEAPON_MAGSEC4 && gset->weaponfunc == FUNC_SECONDARY
+			&& (bgunIsFiring(HAND_LEFT) || bgunIsFiring(HAND_RIGHT))) {
+		damage *= 2;
+	}
+#endif
 
 	return damage;
 }

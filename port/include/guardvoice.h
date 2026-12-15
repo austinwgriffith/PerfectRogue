@@ -18,5 +18,6 @@ enum guardvoiceevent {
 	GUARDVOICE_RELOAD, GUARDVOICE_TAUNT
 };
 bool guardVoiceTryQuip(struct chrdata *chr, s32 quip, s32 probability, s32 gap);
+bool guardVoiceTryQuipEx(struct chrdata *chr, s32 quip, s32 probability, s32 gap, bool force);
 bool guardVoiceTryReaction(struct chrdata *chr);
 #endif

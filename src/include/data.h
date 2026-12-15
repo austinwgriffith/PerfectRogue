@@ -396,7 +396,7 @@ extern struct skeleton g_SkelSkedar;
 extern struct skeleton g_SkelDrCaroll;
 extern struct skeleton g_Skel22;
 extern struct skeleton g_SkelRobot;
-#define NUM_HEADSANDBODIES 576 // 152 stock rows, then Perfect Random's head bank from MODHEADS_FIRST (modheads.h)
+#define NUM_HEADSANDBODIES 608 // 152 stock rows, then Perfect Random's head bank from MODHEADS_FIRST (modheads.h)
 extern struct headorbody g_HeadsAndBodies[NUM_HEADSANDBODIES];
 extern struct hatposition var8007dae4[1][6];
 extern f32 g_SkyCloudOffset;

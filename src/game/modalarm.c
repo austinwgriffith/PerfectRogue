@@ -2570,13 +2570,13 @@ static s32 modAlarmArm(struct chrdata *chr, s32 playernum, s32 forcedgun)
  */
 #define MODALARM_TRAIL_MAX     128
 #define MODALARM_TRAIL_STEP60  60         // a sample a second
-#define MODALARM_TRAIL_AGE60   (120 * 60) // and two minutes of them
+#define MODALARM_TRAIL_AGE60   (60 * 60)  // and a minute of them
 #define MODALARM_TRAIL_FRESH60 (4 * 60)   // the last few are still where the player is
 #define MODALARM_TRAIL_RADIUS  1500.0f    // cm from a sample
 #define MODALARM_TRAIL_LEFT    1000.0f    // the player is this far from it now
 #define MODALARM_CORRIDOR      1800.0f    // cm either side of the line to an objective
 #define MODALARM_ANCHORS       3
-#define MODALARM_ANCHOR_AGE60  (300 * 60)
+#define MODALARM_ANCHOR_AGE60  (60 * 60)
 #define MODALARM_BEHIND_TRIES  40
 #define MODALARM_SPREAD_TRIES  40     // spots skipped for being near another hunter, at most, per guard
 #define MODALARM_SPREAD_DIST   1800.0f // a hunter does not arrive closer than this to one already out

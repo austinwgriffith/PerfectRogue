@@ -154,47 +154,5 @@ jobs:
           tag_name: build-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           name: Perfect Rogue beta build ${{ github.run_number }}
-          body: |
-            Windows, Linux, and Intel macOS builds of Perfect Rogue.
-
-            **Gauntlet**
-
-            - The four ramp increases (guards, accuracy, akimbo, respawn) now run as a round robin instead of at random.
-            - The first hunter wave increase is doubled (+2 instead of +1, and so on).
-            - When enemy respawn is at 100%, a respawn ramp turn goes to the hunter increase instead.
-            - Once every permanent boon is owned, the list refreshes with Second Friend Phone, Free Skedar Swarm and Free Maian Backup.
-            - The Psychosis Gun boon now needs a guard to have actually surrendered and none to have been killed. Objectives and civilians don't count.
-
-            **Objectives**
-
-            - Each objective is path-checked when it spawns and every 5 s after. An unreachable, disconnected or fallen objective is moved to another pad.
-            - On dataDyne Central: Defection, objectives are spread across the floors.
-            - On Combat Simulator maps, objectives cover as much of the map as possible, with the linear weighting relaxed.
-            - An objective reuses an earlier objective's spawn spot only as a last resort.
-            - The RCP-120 and Farsight are never given to the first two objectives. The Laptop Gun is added to the objective gun roster.
-
-            **Hunters**
-
-            - Hunters no longer spawn near another living hunter.
-            - Hunters holding position spread out over separate posts, at least 600 units apart.
-
-            **Civilians and allies**
-
-            - Civilians miss 40% of their shots, at NPCs and at you.
-            - With "Everyone Hates You" on, the buddies that spawn at the "Get to the laptop!" climax arrive hostile. Friend Phone partners stay friendly.
-
-            **Level generation**
-
-            - The backs of stairs on generated Streets maps are no longer invisible.
-
-            **Debug options**
-
-            - New "See Hunters through walls". Each hunter gets a distance label like `12m` (with `^` or `v` when it's on another floor). The label is coloured by the hunter's AI role and held at the screen edge when the hunter is off screen.
-            - New "Skip to mission 20". It works like "Start at mission 9", but starts as if 19 missions were cleared, with six boon picks.
-
-            HD Text is the only bundled mod. Routine logging remains opt-in with `--log`.
-
-            If an older Windows build reports "Download or verification failed", download the Windows ZIP manually. To repair the updater in an existing install, replace the `PerfectRogueUpdate.ps1` beside the executable with the copy from this ZIP, then retry the in-game update.
-
-            Place your own Perfect Dark NTSC 1.1 ROM in the data folder as `pd.ntsc-final.z64`. GoldenEye content requires a compatible GoldenEye 007 ROM in the same folder.
+          body_path: RELEASE_NOTES_2026-12-14.md
           files: releases/*

@@ -74,6 +74,7 @@ extern s32 g_ModRandomDebugShotguns;
 extern s32 g_ModRandomDebugMaxGrenades;
 extern s32 g_ModRandomDebugAllGuns;
 void modRandomDebugGiveGrenades(void);
+void modRandomDebugTopUpThrowables(void);
 bool modRandomChrHasAutomaticWeapon(struct chrdata *chr);
 bool modRandomDebugShotgun(s32 *weaponnum, s32 *modelnum);
 void modRandomDebugGivePlayerShotgun(void);
@@ -84,6 +85,7 @@ Gfx *modRandomDebugRender(Gfx *gdl);
 void modRandomFallbackGun(s32 chrnum, s32 *weaponnum, s32 *modelnum);
 bool modRandomIsObjectiveChr(s32 chrnum);
 bool modRandomIsPacifyObjectiveChr(s32 chrnum);
+bool modRandomIsPacifyTargetChr(s32 chrnum); // a pacify objective's chr, whether or not it is done
 void modRandomObjectiveReactToPlayer(struct chrdata *chr, struct prop *player);
 bool modRandomIsCivilianChr(struct chrdata *chr);
 bool modRandomCivilianMisses(struct chrdata *chr); // Perfect Random: true on the 40% of a civilian's shots that go wide
@@ -94,7 +96,10 @@ void modRandomTacticsQueuePunishment(struct chrdata *chr);
 bool modRandomTacticsTint(struct chrdata *chr, s32 *colour); // the tactics debug tint
 bool modRandomExplosiveTint(struct chrdata *chr, s32 *colour); // Explosive Exit: the red blinks before a blast
 void modRandomOnSurrender(struct chrdata *chr); // a guard that gives up stays given up
+bool modRandomSurrenderBacksUp(struct chrdata *chr); // a disarmed guard that surrenders at once
 void modRandomOnDisarmed(struct chrdata *chr, bool shotgun); // handle a lost weapon
+void modRandomOnNpcKill(struct chrdata *killer, struct chrdata *victim); // an NPC killed an enemy NPC: maybe a taunt
+void modRandomOnNpcShot(struct chrdata *chr); // a guard was hit: a chance to retreat to a post near the objective
 bool modRandomChrExplosionImmune(struct chrdata *chr); // the terrorist event's
 bool modRandomChrCarriesAssaultRifle(s32 chrnum);
 bool modRandomNpcAssaultRifle(s32 chrnum, s32 *weaponnum, s32 *modelnum); // one guard in five: swap in an assault rifle

@@ -26,6 +26,11 @@
  * --custommodel-force <body>   every chr spawned from a setup uses that body
  */
 
+// Separate from GoldenEye, imported outfits and the 512..575 head bank.
+#define GUARD_FIT_FIRST 576
+#define GUARD_FIT_LIMIT 608
+s32 guardFitBase(s32 body);
+s32 guardFitVariant(s32 body);
 #define CUSTOMMODEL_FIRST 200   // first unused custom row
 #define CUSTOMMODEL_MAX   312 // rows 200..511, immediately below the face bank
 
@@ -34,6 +39,12 @@
 // Offset the tag so neither zero nor -1 padding can select a higher block.
 static inline void customModelPackBody(struct packedchr *chr, s32 body)
 {
+    if (body >= GUARD_FIT_FIRST && body < GUARD_FIT_LIMIT) {
+        // Tag the reserved block after all six custom model blocks.
+        chr->bodynum = CUSTOMMODEL_FIRST + body - GUARD_FIT_FIRST;
+        chr->unk02 = -70;
+        return;
+    }
     if (body >= CUSTOMMODEL_FIRST && body < CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX) {
         s32 slot = body - CUSTOMMODEL_FIRST;
         chr->bodynum = CUSTOMMODEL_FIRST + slot % 55;
@@ -46,6 +57,9 @@ static inline void customModelPackBody(struct packedchr *chr, s32 body)
 
 static inline s32 customModelUnpackBody(const struct packedchr *chr)
 {
+    if (chr->unk02 == -70 && chr->bodynum >= CUSTOMMODEL_FIRST
+            && chr->bodynum < CUSTOMMODEL_FIRST + GUARD_FIT_LIMIT - GUARD_FIT_FIRST)
+        return GUARD_FIT_FIRST + chr->bodynum - CUSTOMMODEL_FIRST;
     s32 block = -64 - chr->unk02;
     s32 body = chr->bodynum + block * 55;
     if (chr->bodynum >= CUSTOMMODEL_FIRST && chr->bodynum < 255 && block > 0

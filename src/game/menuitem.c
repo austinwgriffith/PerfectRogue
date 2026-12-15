@@ -1,6 +1,8 @@
+#include <math.h>
 #include <ultra64.h>
 #include <string.h>
 #include "game/modrandom.h"
+#include "game/modcareer.h"
 #include "game/modalarm.h"
 #include "game/modrules.h"
 #include "constants.h"
@@ -2276,6 +2278,339 @@ Gfx *menuitemMeterRender(Gfx *gdl, struct menurendercontext *context)
 
 	return gdl;
 }
+
+#ifndef PLATFORM_N64
+
+/**
+ * Perfect Rogue: the Achievements page. A grid of framed icons in the style of
+ * the XBLA release's crown menu. The frame is dark until the achievement is
+ * earned, then takes the colour of the highest difficulty it was done on
+ * (bronze Agent, silver Special Agent, gold Perfect Agent). The icon under the
+ * mouse or the cursor (d-pad / stick) has its name and what it takes shown
+ * underneath. The icons are drawn here from rectangles (no texture files).
+ */
+#define ACHV_COLS   5
+#define ACHV_CELL   40  // frame outside edge to outside edge
+#define ACHV_GAP    6
+#define ACHV_INFOH  66  // the name / description panel under the grid
+
+extern s32 g_MenuMouseX, g_MenuMouseY;
+extern s32 g_MenuUsingMouse;
+static s32 g_AchvSel = 0;
+
+static s32 achvRows(void)
+{
+	return (MODACHV_COUNT + ACHV_COLS - 1) / ACHV_COLS;
+}
+
+void menuitemAchievementsSize(s16 *width, s16 *height)
+{
+	*width = ACHV_COLS * ACHV_CELL + (ACHV_COLS - 1) * ACHV_GAP + 16;
+	*height = achvRows() * (ACHV_CELL + ACHV_GAP) + ACHV_INFOH;
+}
+
+bool menuitemAchievementsTick(struct menuitem *item, struct menuinputs *inputs, u32 tickflags)
+{
+	s32 sel = g_AchvSel;
+
+	if (!(tickflags & MENUTICKFLAG_ITEMISFOCUSED)) {
+		return true;
+	}
+
+	if (inputs->leftright != 0) {
+		const s32 next = sel + (inputs->leftright > 0 ? 1 : -1);
+
+		if (next >= 0 && next < MODACHV_COUNT && next / ACHV_COLS == sel / ACHV_COLS) {
+			g_AchvSel = next;
+			menuPlaySound(MENUSOUND_SUBFOCUS);
+		}
+
+		return false;
+	}
+
+	if (inputs->updown != 0) {
+		const s32 next = sel + (inputs->updown > 0 ? ACHV_COLS : -ACHV_COLS);
+
+		if (next >= 0 && next < MODACHV_COUNT) {
+			g_AchvSel = next;
+			menuPlaySound(MENUSOUND_SUBFOCUS);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static u32 achvFrameColour(s32 level)
+{
+	switch (level) {
+	case 1: return 0xcd7f32ff; // bronze: Agent
+	case 2: return 0xd0d4dcff; // silver: Special Agent
+	case 3: return 0xffd21eff; // gold: Perfect Agent
+	}
+
+	return 0x4a4a52ff;         // not earned yet
+}
+
+/** The pixel (0-15, 0-15) of an icon: a colour, or 0 for none. Drawn from shapes, no texture. */
+static u32 achvIconPixel(s32 icon, s32 px, s32 py)
+{
+	const f32 x = px + 0.5f - 8.0f;  // from the middle
+	const f32 y = py + 0.5f - 8.0f;
+	const f32 d = sqrtf(x * x + y * y);
+
+	switch (icon) {
+	case MODACHV_PACIFIST: {
+		// the peace sign: a ring, an upright bar and two legs
+		const f32 ax = x < 0 ? -x : x;
+		if (d <= 7.4f && d >= 5.8f) return 0xf4f4f4ff;
+		if (d < 5.8f) {
+			if (ax <= 0.6f) return 0xf4f4f4ff;
+			if (y > 0.0f && ax - y > -0.8f && ax - y < 0.8f) return 0xf4f4f4ff; // the two legs
+		}
+		return 0;
+	}
+	case MODACHV_PERFECTAIM: {
+		// a green five-pointed star
+		const f32 R = 7.8f, r = 3.3f, beta = 0.62831853f; // 36 degrees
+		const f32 p2x = r * cosf(beta), p2y = r * sinf(beta);
+		f32 a = atan2f(x, -y); // 0 at the top
+		f32 k, rho, rim;
+		if (a < 0.0f) a += 6.2831853f;
+		k = fmodf(a, 1.2566371f) - beta; // -36 to +36 degrees from the nearest point
+		if (k < 0.0f) k = -k;
+		rho = R * p2y / (cosf(k) * p2y - sinf(k) * (p2x - R));
+		if (d > rho) return 0;
+		rim = rho - d;
+		if (rim < 1.1f) return 0x127a22ff;   // the edge
+		if (d < 2.0f) return 0x9af0a0ff;     // the middle shines
+		return 0x2fcf3fff;
+	}
+	case MODACHV_BANDIT: {
+		// a masked face: skin, a black mask across the eyes, white eye holes, a smirk
+		const f32 fx = x / 6.2f, fy = (y + 0.5f) / 7.3f;
+		const f32 ex1 = (x + 2.6f) / 1.9f, ex2 = (x - 2.6f) / 1.9f, ey = (y + 1.6f) / 1.1f;
+		if (fx * fx + fy * fy > 1.0f) return 0;
+		if (ex1 * ex1 + ey * ey < 1.0f || ex2 * ex2 + ey * ey < 1.0f) return 0xf4f4f4ff;
+		if (y > -4.2f && y < -0.3f) return 0x1c1c24ff; // the mask band
+		if (y > 3.4f && y < 4.4f && x > -2.6f && x < 2.6f) return 0x7a2a1aff; // the smirk
+		return 0xf0b878ff;
+	}
+	case MODACHV_WORTH: {
+		// a medal on a V of ribbon
+		const f32 ax = x < 0 ? -x : x;
+		const f32 dy = y - 2.5f;
+		const f32 dd = sqrtf(x * x + dy * dy);
+		const f32 ady = dy < 0 ? -dy : dy;
+		if (dd < 5.0f) {
+			if (ax + ady < 2.0f) return 0xfff2a0ff;
+			if (dd > 3.7f) return 0xc89010ff;
+			return 0xffd21eff;
+		}
+		if (y < -1.0f) {
+			const f32 c = 1.2f + (y + 8.0f) * 0.4f;
+			if (ax > c - 1.4f && ax < c + 1.4f) return 0xd03030ff;
+		}
+		return 0;
+	}
+	case MODACHV_ACTAGE: {
+		// a pair of peach-pink cheeks
+		const f32 lx = x + 3.1f, rx = x - 3.1f, cy = y - 1.0f;
+		const f32 dl = sqrtf(lx * lx + cy * cy), dr = sqrtf(rx * rx + cy * cy);
+		const f32 ax = x < 0 ? -x : x;
+		if (dl > 4.6f && dr > 4.6f) return 0;
+		if (ax < 0.5f && y > -1.0f) return 0xb85060ff; // the crease
+		if ((dl <= 4.6f && dl > 3.6f && x < 0) || (dr <= 4.6f && dr > 3.6f && x > 0)) return 0xe08090ff;
+		return 0xffb0b8ff;
+	}
+	case MODACHV_PERFECTGAUNTLET: {
+		// a globe: gold ring, blue sea, a meridian and equator, a green land patch
+		const f32 ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+		if (d > 7.6f) return 0;
+		if (d > 6.3f) return 0xffd21eff;
+		if (ax < 0.55f || ay < 0.55f) return 0xf4f4f4ff;
+		if (x > 1.2f && x < 4.6f && y > -4.4f && y < -1.2f) return 0x3cb04cff;
+		if (x < -1.2f && x > -4.2f && y > 1.2f && y < 4.2f) return 0x3cb04cff;
+		return 0x2f6fd0ff;
+	}
+	case MODACHV_ACCIDENTS: {
+		// a warning triangle with an exclamation mark
+		const f32 ax = x < 0 ? -x : x;
+		const f32 half = (y + 7.0f) * 0.56f; // from the point at the top
+		if (y < -7.0f || y > 7.0f || ax > half) return 0;
+		if (ax > half - 1.3f || y > 5.7f) return 0x2a2018ff; // the edge
+		if (ax < 0.9f && ((y > -2.6f && y < 1.6f) || (y > 2.8f && y < 4.4f))) return 0x2a2018ff; // the mark
+		return 0xffd21eff;
+	}
+	}
+
+	return 0;
+}
+
+/** A locked icon is the same picture in dim grey. */
+static u32 achvGrey(u32 colour)
+{
+	const u32 r = (colour >> 24) & 0xff, g = (colour >> 16) & 0xff, b = (colour >> 8) & 0xff;
+	const u32 l = (r * 30 + g * 59 + b * 11) / 100 / 3 + 28;
+	return (l << 24) | (l << 16) | (l << 8) | 0xff;
+}
+
+static Gfx *achvRect(Gfx *gdl, s32 x1, s32 y1, s32 x2, s32 y2, u32 colour)
+{
+	gdl = textSetPrimColour(gdl, colour);
+	gDPFillRectangleScaled(gdl++, x1, y1, x2, y2);
+	return text0f153838(gdl);
+}
+
+/** Split text into lines no wider than maxwidth (the small font); returns the count. */
+static s32 achvWrap(const char *text, s32 maxwidth, char lines[][96], s32 maxlines)
+{
+	char word[64];
+	char trial[96];
+	s32 numlines = 0, textheight, textwidth;
+	const char *p = text;
+
+	lines[0][0] = '\0';
+
+	while (*p) {
+		s32 len = 0;
+
+		while (*p == ' ') p++;
+		while (*p && *p != ' ' && len < 63) word[len++] = *p++;
+		word[len] = '\0';
+
+		if (len == 0) break;
+
+		snprintf(trial, sizeof(trial), "%s%s%s", lines[numlines], lines[numlines][0] ? " " : "", word);
+		textMeasure(&textheight, &textwidth, trial, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		if (textwidth > maxwidth && lines[numlines][0] && numlines + 1 < maxlines) {
+			numlines++;
+			snprintf(lines[numlines], 96, "%s", word);
+		} else {
+			snprintf(lines[numlines], 96, "%s", trial);
+		}
+	}
+
+	return lines[0][0] ? numlines + 1 : 0;
+}
+
+Gfx *menuitemAchievementsRender(Gfx *gdl, struct menurendercontext *context)
+{
+	static s32 lastmx = -10000, lastmy = -10000;
+	static const char *const diffname[] = { "Not earned yet", "Earned on Agent", "Earned on Special Agent", "Earned on Perfect Agent" };
+	const s32 gridw = ACHV_COLS * ACHV_CELL + (ACHV_COLS - 1) * ACHV_GAP;
+	const s32 gridx = context->x + (context->width - gridw) / 2;
+	const s32 gridy = context->y + 2;
+	const s32 sel = g_AchvSel < 0 || g_AchvSel >= MODACHV_COUNT ? 0 : g_AchvSel;
+	s32 i, x, y;
+
+	// the mouse picks the icon under it as it moves
+	if (g_MenuUsingMouse && (g_MenuMouseX != lastmx || g_MenuMouseY != lastmy)) {
+		lastmx = g_MenuMouseX;
+		lastmy = g_MenuMouseY;
+
+		for (i = 0; i < MODACHV_COUNT; i++) {
+			const s32 cx = gridx + (i % ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
+			const s32 cy = gridy + (i / ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
+
+			if (g_MenuMouseX >= cx && g_MenuMouseX < cx + ACHV_CELL && g_MenuMouseY >= cy && g_MenuMouseY < cy + ACHV_CELL) {
+				g_AchvSel = i;
+				break;
+			}
+		}
+	}
+
+	for (i = 0; i < MODACHV_COUNT; i++) {
+		const s32 level = g_ModAchvLevel[i];
+		const s32 cx = gridx + (i % ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
+		const s32 cy = gridy + (i / ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
+		const u32 frame = achvFrameColour(level);
+		s32 py, px;
+
+		// the cursor: a bright pulsing box just outside the frame
+		if (i == sel && (context->focused || (g_MenuUsingMouse && g_MenuMouseX >= cx && g_MenuMouseX < cx + ACHV_CELL
+				&& g_MenuMouseY >= cy && g_MenuMouseY < cy + ACHV_CELL))) {
+			const u32 a = 0x80 + (u32)(menuGetSinOscFrac(40) * 127.0f);
+			const u32 hi = 0xffffff00 | a;
+			gdl = achvRect(gdl, cx - 2, cy - 2, cx + ACHV_CELL + 2, cy, hi);
+			gdl = achvRect(gdl, cx - 2, cy + ACHV_CELL, cx + ACHV_CELL + 2, cy + ACHV_CELL + 2, hi);
+			gdl = achvRect(gdl, cx - 2, cy, cx, cy + ACHV_CELL, hi);
+			gdl = achvRect(gdl, cx + ACHV_CELL, cy, cx + ACHV_CELL + 2, cy + ACHV_CELL, hi);
+		}
+
+		// the frame, 3 wide, around a dark backing
+		gdl = achvRect(gdl, cx, cy, cx + ACHV_CELL, cy + ACHV_CELL, frame);
+		gdl = achvRect(gdl, cx + 3, cy + 3, cx + ACHV_CELL - 3, cy + ACHV_CELL - 3, level ? 0x14141cf0 : 0x0c0c10f0);
+
+		// the icon: 16 x 16 pixels, each 2 x 2, in runs of one colour
+		for (py = 0; py < 16; py++) {
+			px = 0;
+
+			while (px < 16) {
+				u32 colour = achvIconPixel(i, px, py);
+				s32 end = px + 1;
+
+				if (colour == 0) {
+					px++;
+					continue;
+				}
+
+				while (end < 16 && achvIconPixel(i, end, py) == colour) end++;
+
+				if (!level) colour = achvGrey(colour);
+
+				gdl = achvRect(gdl, cx + 4 + px * 2, cy + 4 + py * 2, cx + 4 + end * 2, cy + 6 + py * 2, colour);
+				px = end;
+			}
+		}
+	}
+
+	// the name and what it takes, for the icon picked
+	{
+		char lines[3][96];
+		const char *desc = modAchvDescription(sel);
+		const s32 textx = context->x + 8;
+		const s32 level = g_ModAchvLevel[sel];
+		const u32 namecolour = level ? achvFrameColour(level) : 0xffffffff;
+		s32 numlines, n;
+
+		y = gridy + achvRows() * (ACHV_CELL + ACHV_GAP) + 2;
+
+		gdl = achvRect(gdl, context->x + 4, y - 1, context->x + context->width - 4, y, 0x80808080);
+
+		gdl = text0f153628(gdl);
+		x = textx;
+		y += 3;
+		gdl = textRenderProjected(gdl, &x, &y, (char *)modAchvName(sel), g_CharsHandelGothicMd, g_FontHandelGothicMd,
+				namecolour, context->width, context->height, 0, 0);
+
+		x = textx;
+		y = gridy + achvRows() * (ACHV_CELL + ACHV_GAP) + 2 + 3 + 14;
+		numlines = achvWrap(desc, context->width - 16, lines, 3);
+
+		{
+			const s32 liney = y; // textRenderProjected moves y by an unreliable amount: place each line itself
+
+			for (n = 0; n < numlines; n++) {
+				x = textx;
+				y = liney + n * 11;
+				gdl = textRenderProjected(gdl, &x, &y, lines[n], g_CharsHandelGothicSm, g_FontHandelGothicSm,
+						0xd8e0f0ff, context->width, context->height, 0, 0);
+			}
+		}
+
+		x = textx;
+		y = gridy + achvRows() * (ACHV_CELL + ACHV_GAP) + ACHV_INFOH - 14;
+		gdl = textRenderProjected(gdl, &x, &y, (char *)diffname[level], g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				level ? namecolour : 0x9098a8ff, context->width, context->height, 0, 0);
+		gdl = text0f153780(gdl);
+	}
+
+	return gdl;
+}
+
+#endif
 
 #ifndef PLATFORM_N64
 
@@ -4681,6 +5016,7 @@ Gfx *menuitemRender(Gfx *gdl, struct menurendercontext *context)
 
 #ifndef PLATFORM_N64
 	case MENUITEMTYPE_COLORBOX:    return menuitemColorBoxRender(gdl, context);
+	case MENUITEMTYPE_ACHIEVEMENTS: return menuitemAchievementsRender(gdl, context);
 #endif
 
 	}
@@ -4705,6 +5041,9 @@ bool menuitemTick(struct menuitem *item, struct menudialog *dialog, struct menui
 	case MENUITEMTYPE_KEYBOARD:    return menuitemKeyboardTick(item, inputs, tickflags, data);
 	case MENUITEMTYPE_CAROUSEL:    return menuitemCarouselTick(item, inputs, tickflags);
 	case MENUITEMTYPE_PLAYERSTATS: return menuitemPlayerStatsTick(item, dialog, inputs, tickflags, data);
+#ifndef PLATFORM_N64
+	case MENUITEMTYPE_ACHIEVEMENTS: return menuitemAchievementsTick(item, inputs, tickflags);
+#endif
 	}
 
 	return true;

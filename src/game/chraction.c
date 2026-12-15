@@ -2150,6 +2150,13 @@ void chrSurrenderChooseAnimation(struct chrdata *chr)
 		}
 
 		chr->hidden |= CHRHFLAG_DROPPINGITEM;
+#ifndef PLATFORM_N64
+	} else if (modRandomSurrenderBacksUp(chr)) {
+		// Perfect Random: a guard disarmed into surrendering backs away slowly
+		// with its hands up, as one that still held a gun would.
+		modelSetAnimation(chr->model, ANIM_SURRENDER_002F, rngRandom() & 1, 0, 0.5, 16);
+		modelSetAnimLooping(chr->model, 40, 16);
+#endif
 	} else {
 		modelSetAnimation(chr->model, ANIM_SURRENDER_002E, rngRandom() & 1, 0, 0.5, 16);
 		modelSetAnimLooping(chr->model, 30, 16);
@@ -3223,6 +3230,20 @@ void chrBeginDeath(struct chrdata *chr, struct coord *dir, f32 relangle, s32 hit
 	if (!knockout) modRandomOnChrDeath(chr, aplayernum);
 	if (!knockout) modCareerRecordDeath(chr, aplayernum);
 
+#ifndef PLATFORM_N64
+	// Perfect Random: Carrington Villa's setup script marks chr numbers 0-7 as its snipers (roll
+	// off the roof / fall back animations, played from the sniper's own spot). Those numbers are
+	// ordinary guards here, so a kill sent them to the snipers' perches and off the roof. Chair
+	// deaths (SPECIALDIE_ONCHAIR) stay: they use the chr's own chair.
+	if (modRandomIsOn()) {
+		if (chr->specialdie >= SPECIALDIE_FALLBACK && chr->specialdie <= SPECIALDIE_OVERRAILING) {
+			chr->specialdie = SPECIALDIE_NONE;
+		}
+
+		chr->chrflags &= ~CHRCFLAG_HAS_SPECIAL_DEATH_ANIMATION;
+	}
+#endif
+
 	// If chr was previously knocked out, they are now dead so decrease KO counter
 	if (chr->actiontype == ACT_DRUGGEDCOMINGUP
 			|| chr->actiontype == ACT_DRUGGEDDROP
@@ -4257,8 +4278,9 @@ void chrChoke(struct chrdata *chr, s32 choketype)
 		}
 	}
 
-	// MOD: pain sounds follow the body (model), not the head.
-	if (g_HeadsAndBodies[chr->bodynum].ismale) {
+	// MOD: pain sounds follow the body (model), except that a modded female
+	// face keeps the female voice.
+	if (g_HeadsAndBodies[chr->bodynum].ismale && !modRandomVoiceIsFemale(chr->bodynum, chr->headnum)) {
 		male = true;
 	}
 
@@ -4282,10 +4304,12 @@ void chrChoke(struct chrdata *chr, s32 choketype)
 				nextindexdrcaroll = 0;
 			}
 		}
-	} else if (chr->headnum == HEAD_THEKING
+	} else if ((chr->headnum == HEAD_THEKING
 			|| chr->headnum == HEAD_ELVIS
 			|| chr->headnum == HEAD_MAIAN_S
-			|| chr->headnum == HEAD_ELVIS_GOGS) {
+			|| chr->headnum == HEAD_ELVIS_GOGS)
+			&& !(modRandomIsOn() && modRandomVoiceIsFemale(chr->bodynum, chr->headnum))) {
+		// MOD: not on a female body (these heads can land on one)
 		s16 sounds[] = {
 			SFX_ARGH_MAIAN_05DF,
 			SFX_ARGH_MAIAN_05E0,
@@ -4328,7 +4352,8 @@ void chrChoke(struct chrdata *chr, s32 choketype)
 				nextindexskedar = 0;
 			}
 		}
-	} else if (chr->headnum == HEAD_DDSHOCK) {
+	} else if (chr->headnum == HEAD_DDSHOCK && !modRandomVoiceIsFemale(chr->bodynum, chr->headnum)) {
+		// MOD: not on a female body (the shock trooper head can land on one)
 		s16 sounds[] = {
 			SFX_ARGH_MALE_0086,
 			SFX_ARGH_MALE_0088,
@@ -4465,6 +4490,16 @@ void chrChoke(struct chrdata *chr, s32 choketype)
 			chr->soundtimer = 0;
 		}
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: diagnostic for the pain cry's voice (what decided male or female)
+	if (modRandomIsOn() && race == RACE_HUMAN && chr->prop->type != PROPTYPE_PLAYER) {
+		sysLogPrintf(LOG_NOTE, "pain: chr %d body %d (ismale %d) head %d (ismale %d) voicebox %d rule-female %d male %d choke %d sound 0x%x",
+				chr->chrnum, chr->bodynum, g_HeadsAndBodies[chr->bodynum].ismale,
+				chr->headnum, chr->headnum >= 0 && chr->headnum < NUM_HEADSANDBODIES ? g_HeadsAndBodies[chr->headnum].ismale : -1,
+				chr->voicebox, modRandomVoiceIsFemale(chr->bodynum, chr->headnum), male, choketype, soundnum);
+	}
+#endif
 
 	if (soundnum >= 0) {
 		if (chr->prop->type == PROPTYPE_PLAYER) {
@@ -4963,13 +4998,35 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 	}
 
 	// Objective protection and offscreen firefight scaling do not stack.
+	// A "distant NPC" (not near or visible to the player) can hurt an
+	// objective but never kill it: its damage is capped so the objective is
+	// left with a sliver of health. An objective's own shots still hurt a
+	// distant NPC at full strength (the offscreen scaling below does not
+	// apply to them).
+	bool distantnokill = false;
+
 	if (aprop && aprop->type == PROPTYPE_CHR && aprop != vprop
 			&& modRandomIsObjectiveChr(chr->chrnum)) {
 		damage *= 0.1f;
+
+		if (!chrIsNearOrVisibleToPlayer(aprop)) {
+			f32 room = chr->maxdamage - 0.1f - chr->damage;
+
+			distantnokill = true;
+
+			if (room < 0.0f) {
+				room = 0.0f;
+			}
+
+			if (damage > room) {
+				damage = room;
+			}
+		}
 	} else if (!explosion && func && (func->type & 0xff) == INVENTORYFUNCTYPE_SHOOT
 			&& aprop && aprop->type == PROPTYPE_CHR && aprop->chr && aprop != vprop
 			&& vprop && vprop->type == PROPTYPE_CHR
 			&& chrCompareTeams(aprop->chr, chr, COMPARE_ENEMIES)
+			&& !modRandomIsObjectiveChr(aprop->chr->chrnum)
 			&& !chrIsNearOrVisibleToPlayer(aprop) && !chrIsNearOrVisibleToPlayer(vprop)) {
 		damage *= 0.1f;
 	}
@@ -5569,8 +5626,17 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 		// NPC was alive prior to being shot.
 
 		// Handle aibot/chr losing gun
-		if (chrCanBeDisarmed(chr) && ((gsetHasFunctionFlags(gset, FUNCFLAG_DISARM)
-				&& ((chr->flags & CHRFLAG0_CANLOSEGUN) || chr->aibot))
+#ifndef PLATFORM_N64
+		// Perfect Random: the player's unarmed disarm works on every NPC, whatever its AI
+		// list says (CANLOSEGUN is off for snipers and others) and whoever it is (the Elvis
+		// and Blonde's Revenge bosses included).
+		const bool unarmeddisarm = modRandomIsOn() && !chr->aibot && aprop && aprop->type == PROPTYPE_PLAYER
+			&& gset && gset->weaponnum == WEAPON_UNARMED && gsetHasFunctionFlags(gset, FUNCFLAG_DISARM);
+#else
+		const bool unarmeddisarm = false;
+#endif
+		if ((chrCanBeDisarmed(chr) || unarmeddisarm) && ((gsetHasFunctionFlags(gset, FUNCFLAG_DISARM)
+				&& ((chr->flags & CHRFLAG0_CANLOSEGUN) || chr->aibot || unarmeddisarm))
 #ifndef PLATFORM_N64
 				// Perfect Random: a shield that absorbed this hit protects the gun
 				// even if the shot depleted the shield.
@@ -5611,6 +5677,9 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 		}
 
 #ifndef PLATFORM_N64
+		// MOD: Perfect Random's guards have a chance to retreat when shot
+		modRandomOnNpcShot(chr);
+
 		// MOD: already waiting out a roll and this hit is lethal: die now
 		if (chr->actiontype == ACT_PREARGH && chr->damage >= chr->maxdamage && !chr->aibot) {
 			chrReactToDamage(chr, vector, angle, hitpart, gset, aplayernum);
@@ -5734,7 +5803,7 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 						ragdollOnBotDeath(chr, vector, hitpart, gset); // MOD: combat simulator ragdolls
 #endif
 					}
-				} else if (explosion) {
+				} else if (explosion && !distantnokill) {
 					// Chrs die instantly from explosion damage provided they
 					// don't have any armour (the chr has armour if their
 					// chr->damage is negative). Note that damage has already
@@ -5887,10 +5956,20 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 		struct modelnode *node, struct model *model, s32 side, s16 *arg11,
 		bool explosion, struct coord *explosionpos)
 {
+#ifndef PLATFORM_N64
+	bool wasdead = chr && (chr->actiontype == ACT_DIE || chr->actiontype == ACT_DEAD);
+#endif
 	g_ChrDamageExplosion = explosion;
 	g_ChrDamageWeapon = gset ? gset->weaponnum : 0;
 	chrDamageInner(chr, damage, vector, gset, aprop, hitpart, damageshield, prop2, node, model, side, arg11,
 			explosion, explosionpos);
+#ifndef PLATFORM_N64
+	// MOD: an NPC that just killed an enemy NPC may taunt
+	if (chr && !wasdead && (chr->actiontype == ACT_DIE || chr->actiontype == ACT_DEAD)
+			&& aprop && aprop->type == PROPTYPE_CHR && aprop->chr) {
+		modRandomOnNpcKill(aprop->chr, chr);
+	}
+#endif
 	g_ChrDamageExplosion = false;
 	g_ChrDamageWeapon = 0;
 }

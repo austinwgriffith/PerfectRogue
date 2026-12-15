@@ -152,6 +152,10 @@ bool bgunIsUsingSecondaryFunction(void);
 bool bgunQuickRemotePlaced(void);
 void bgunQuickReset(void);
 void bgunQuickCancel(void);
+s32 bgunQuickNumWeapons(void);
+void bgunQuickGetLabel(s32 index, char *buf, s32 size, s32 *count, bool shortname);
+s32 bgunQuickGetSelection(void);
+void bgunQuickSetSelection(s32 index);
 void bgunQuickTick(bool allow, u32 buttons, u32 pressed);
 #endif
 void bgunTickGameplay(bool triggeron);

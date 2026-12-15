@@ -431,6 +431,44 @@ s32 modHeadsPoolAt(s32 index)
 	return customModelModHeadAt(index - bank);
 }
 
+/**
+ * The mod heads (the bank's, then the mods folder's) that fit a body's gender.
+ * The bank is female faces, but a mods-folder head can be either, so the pool
+ * is filtered by the head row's own gender, the way the picker's catalogue is
+ * (modHeadsCatalogue()). Without this a male body could be handed a female
+ * face (and a female body a male one) whenever the modded-faces-only pool was
+ * drawn from.
+ */
+static bool modHeadsPoolFits(s32 head, bool male)
+{
+	return head >= 0 && head < NUM_HEADSANDBODIES && g_HeadsAndBodies[head].ismale == male;
+}
+
+s32 modHeadsPoolCountFor(bool male)
+{
+	const s32 total = modHeadsPoolCount();
+	s32 count = 0;
+
+	for (s32 i = 0; i < total; i++) {
+		if (modHeadsPoolFits(modHeadsPoolAt(i), male)) count++;
+	}
+
+	return count;
+}
+
+s32 modHeadsPoolAtFor(bool male, s32 index)
+{
+	const s32 total = modHeadsPoolCount();
+
+	for (s32 i = 0; i < total; i++) {
+		const s32 head = modHeadsPoolAt(i);
+
+		if (modHeadsPoolFits(head, male) && index-- == 0) return head;
+	}
+
+	return -1;
+}
+
 s32 modHeadsFilterNpc(s32 body, s32 head, u32 key)
 {
 	s32 count;
@@ -457,10 +495,11 @@ s32 modHeadsFilterNpc(s32 body, s32 head, u32 key)
 	for (s32 i = 0; i < customModelModHeadCount(); i++) {
 		if (head == customModelModHeadAt(i)) return head;
 	}
-	count = modHeadsPoolCount();
+	// only heads of the body's own gender; with none, the head it had stays
+	count = modHeadsPoolCountFor(g_HeadsAndBodies[body].ismale);
 	if (!count) return head;
 
-	return modHeadsPoolAt(key % count);
+	return modHeadsPoolAtFor(g_HeadsAndBodies[body].ismale, key % count);
 }
 
 const char *modHeadsLabel(s32 slot)

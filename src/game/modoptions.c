@@ -6,6 +6,7 @@
 #include "game/game_0b0fd0.h"
 #include "game/modoptions.h"
 #include "game/modheads.h"
+#include "game/body.h"
 #include "game/modcustommodel.h"
 #include "game/mplayer/mplayer.h"
 #ifndef PLATFORM_N64
@@ -285,7 +286,7 @@ bool modRandomBodyTakesFemaleHead(s32 bodynum) {
 }
 static s32 randomStockFemaleHeadCount(void)
 {
-	return g_ModHeadsOnly && modHeadsPoolCount() > 0 ? 0 : ARRAYCOUNT(g_RandomFemaleHeads);
+	return g_ModHeadsOnly && modHeadsPoolCountFor(false) > 0 ? 0 : ARRAYCOUNT(g_RandomFemaleHeads);
 }
 
 s32 modRandomStockFemaleHeadCount(void)
@@ -301,7 +302,7 @@ s32 modRandomStockFemaleHeadAt(s32 index)
 s32 modRandomFemaleHeadCount(void)
 {
 	const s32 configured = modHeadsConfiguredCount(true);
-	return configured > 0 ? configured : randomStockFemaleHeadCount() + modHeadsPoolCount();
+	return configured > 0 ? configured : randomStockFemaleHeadCount() + modHeadsPoolCountFor(false);
 }
 s32 modRandomFemaleHead(s32 pick) {
 	const s32 configured = modHeadsChooseConfigured(true, (u32)pick);
@@ -309,7 +310,7 @@ s32 modRandomFemaleHead(s32 pick) {
 	const s32 stock = randomStockFemaleHeadCount();
 	if (pick < 0 || pick >= modRandomFemaleHeadCount()) pick = 0;
 	{
-		const s32 head = pick < stock ? g_RandomFemaleHeads[pick] : modHeadsPoolAt(pick - stock);
+		const s32 head = pick < stock ? g_RandomFemaleHeads[pick] : modHeadsPoolAtFor(false, pick - stock);
 #ifndef PLATFORM_N64
 		static s32 logged = 0;
 		if (logged < 40) {
@@ -320,34 +321,66 @@ s32 modRandomFemaleHead(s32 pick) {
 		return head;
 	}
 }
-static void randomGuardResolveLook(s32 id, s32 *body, s32 *head)
+s32 g_FemaleGuardPercent = 50;
+
+// Mix the seed independently of the modulo used to pick the uniform.
+s32 modGuardVariant(s32 body, u32 roll, s32 *head)
+{
+    s32 variant = guardFitVariant(body);
+    if (variant < 0 || g_FemaleGuardPercent <= 0) return -1;
+    roll ^= roll >> 16;
+    roll *= 0x7feb352du;
+    roll ^= roll >> 15;
+    roll *= 0x846ca68bu;
+    roll ^= roll >> 16;
+    if (roll % 100 >= (u32)g_FemaleGuardPercent) return -1;
+    modHeadsEnsureRows();
+    *head = modRandomFemaleHead((roll / 100) % modRandomFemaleHeadCount());
+    return variant;
+}
+
+static void randomGuardResolveLook(s32 id, u32 roll, s32 *body, s32 *head)
 {
 	*body = randomModelBody(id, BODY_DARK_FROCK);
-	*head = randomModelHead(id, HEAD_DARK_FROCK);
+	s32 variant = modGuardVariant(*body, roll, head);
+    if (variant >= 0) *body = variant;
+    else *head = randomModelHead(id, HEAD_DARK_FROCK);
 }
 
 void modRandomGuardLookFromRoll(s32 role, u32 roll, s32 *body, s32 *head)
 {
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
 	s32 count = randomModelPool(role, ids);
-	randomGuardResolveLook(ids[roll % count], body, head);
+	randomGuardResolveLook(ids[roll % count], roll, body, head);
 }
 
 void modRandomGuardLook(s32 role, s32 *body, s32 *head)
 {
 	s32 ids[MOD_RANDOM_MODEL_POOL_SIZE];
 	s32 count = randomModelPool(role, ids);
-	randomGuardResolveLook(ids[count > 1 ? rngRandom() % count : 0], body, head);
+	u32 roll = rngRandom();
+	randomGuardResolveLook(ids[roll % count], roll, body, head);
 }
 /**
- * Whether a chr gets the female voice: decided by its body (model), never by
- * the head it wears, so a custom or random face does not change the voice.
- * The head argument is unused and kept so callers need not change.
+ * Whether a chr gets the female voice: decided by its body (model), except that
+ * a female face (any head flagged female) always has the female voice.
  */
 bool modRandomVoiceIsFemale(s32 bodynum, s32 headnum)
 {
-	(void)headnum;
-	return bodynum >= 0 && bodynum < NUM_HEADSANDBODIES && !g_HeadsAndBodies[bodynum].ismale;
+	if (bodynum >= 0 && bodynum < NUM_HEADSANDBODIES && !g_HeadsAndBodies[bodynum].ismale) {
+		return true;
+	}
+
+	// A female face has the female voice whatever body it stands on: a custom
+	// outfit built on a male template body is still flagged male, and a head
+	// of the other sex can land on a body. Human bodies only (not Skedar, Maians
+	// or robots), and not the placeholder head 0.
+	if (headnum > 0 && headnum < NUM_HEADSANDBODIES && !g_HeadsAndBodies[headnum].ismale
+			&& bodynum >= 0 && bodynum < NUM_HEADSANDBODIES && bodyGetRace(bodynum) == RACE_HUMAN) {
+		return true;
+	}
+
+	return false;
 }
 void modRandomApplyModelPreset(s32 preset) {
 	if (preset < 0 || preset >= 6) return;
@@ -433,7 +466,7 @@ struct modoptions g_ModOptions = {
 	false,                    // randomendless: a way of playing rather than a setting, so off
 	0,                        // endlessbest: nothing survived yet
 	MODRUN_POOL_ALL,          // runpool: every map the build can load, which is the point of a run
-	DIFF_A,                   // rundifficulty: Agent, since a run is long and its rooms are cold
+	DIFF_PA,                  // rundifficulty: Perfect Agent on a fresh config (Gauntlet's high score only counts on PA)
 	true,                     // runseal: the rule of the mode, not a preference; off is the old free-roaming score
 	MODRUN_ROOMS_LARGE,       // runroomsize: tester 2026-09-28, "bigger rooms"; Normal is the one-door zone
 	true,                     // runtint: the same request - where the player may not go is shown

@@ -3427,7 +3427,7 @@ struct weaponfunc_throw invfunc_grenade_throw = {
 	invanim_grenade_throw, // fire animation
 	FUNCFLAG_NOAUTOAIM | FUNCFLAG_NOMUZZLEFLASH,
 	MODEL_CHRGRENADE, // projectilemodelnum
-	240, // activatetime60
+	180, // activatetime60 (MOD: 3-second fuse, was 240)
 	60, // recoverytime60
 	0, // damage
 };

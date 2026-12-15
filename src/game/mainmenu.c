@@ -1,6 +1,7 @@
 #include <ultra64.h>
 #include <string.h>
 #include "game/modrandom.h"
+#include "game/modcareer.h"
 #include "game/modrules.h"
 #include <stdlib.h>
 #include "constants.h"
@@ -4547,6 +4548,78 @@ char *soloMenuTitlePauseStatus(struct menudialogdef *dialogdef)
 	return g_StringPointer;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * Perfect Rogue: the quick throwable (the one Quick Grenade throws) can be
+ * swapped from the pause menu. Lists the throwables the player has something
+ * of; hidden outside Perfect Rogue missions.
+ */
+static s32 pauseQuickAvailable(s32 *out)
+{
+	s32 num = 0;
+
+	for (s32 i = 0; i < bgunQuickNumWeapons(); i++) {
+		s32 have = 0;
+		char label[48];
+
+		bgunQuickGetLabel(i, label, sizeof(label), &have, false);
+
+		if (have > 0) {
+			out[num++] = i;
+		}
+	}
+
+	return num;
+}
+
+static MenuItemHandlerResult menuhandlerPauseQuickThrowable(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	static char texts[8][48];
+	static s32 textpos = 0;
+	s32 avail[16];
+	const s32 num = pauseQuickAvailable(avail);
+
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return !(modRandomIsOn() || modCareerIsOn()) || g_Vars.mplayerisrunning || num == 0;
+	case MENUOP_GETOPTIONCOUNT:
+		data->dropdown.value = num;
+		break;
+	case MENUOP_GETOPTIONTEXT: {
+		char *buf = texts[textpos++ & 7];
+		s32 have;
+
+		buf[0] = '\0';
+
+		if (data->dropdown.value < (u32)num) {
+			bgunQuickGetLabel(avail[data->dropdown.value], buf, 48, &have, false);
+		}
+
+		return (intptr_t)buf;
+	}
+	case MENUOP_GETSELECTEDINDEX: {
+		s32 sel = bgunQuickGetSelection();
+
+		data->dropdown.value = 0;
+
+		for (s32 i = 0; i < num; i++) {
+			if (avail[i] == sel) {
+				data->dropdown.value = i;
+			}
+		}
+		break;
+	}
+	case MENUOP_SET:
+		if (data->dropdown.value < (u32)num) {
+			bgunQuickSetSelection(avail[data->dropdown.value]);
+		}
+		break;
+	}
+
+	return 0;
+}
+#endif
+
 struct menuitem g_2PMissionPauseVMenuItems[] = {
 	{
 		MENUITEMTYPE_OBJECTIVES,
@@ -4576,6 +4649,9 @@ struct menuitem g_MissionPauseMenuItems[] = {
 		0,
 		NULL,
 	},
+#ifndef PLATFORM_N64
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Quick Throwable", 0, menuhandlerPauseQuickThrowable },
+#endif
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,

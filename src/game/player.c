@@ -1124,7 +1124,7 @@ static bool playerSpawnRandomWeapons(void)
 		if (fresh && modCareerIsOn() && !modRunIsOn()) {
 			modRunGiveStartingGrenades();
 		}
-		// The debug "max grenades" setting is handed out here too, after the strip,
+		// The debug "Unlimited throwables" setting is handed out here too, after the strip,
 		// or the strip wipes it on every mission (the call above only runs before it).
 		if (fresh) {
 			modRandomDebugGiveGrenades();
@@ -2831,7 +2831,7 @@ void playerDisplayHealth(void)
 	switch (g_Vars.currentplayer->healthshowmode) {
 	case HEALTHSHOWMODE_HIDDEN:
 		g_Vars.currentplayer->oldhealth = g_Vars.currentplayer->bondhealth;
-		g_Vars.currentplayer->oldarmour = playerGetShieldFrac();
+		g_Vars.currentplayer->oldarmour = playerGetShieldFracRaw();
 		break;
 	case HEALTHSHOWMODE_OPENING:
 	case HEALTHSHOWMODE_PREVIOUS:
@@ -2843,7 +2843,7 @@ void playerDisplayHealth(void)
 		break;
 	case HEALTHSHOWMODE_CLOSING:
 		g_Vars.currentplayer->oldhealth = g_Vars.currentplayer->bondhealth;
-		g_Vars.currentplayer->oldarmour = playerGetShieldFrac();
+		g_Vars.currentplayer->oldarmour = playerGetShieldFracRaw();
 		break;
 	}
 
@@ -3011,7 +3011,7 @@ void playerTickDamageAndHealth(void)
 				}
 
 				healthdiff = g_Vars.currentplayer->oldhealth - g_Vars.currentplayer->bondhealth;
-				armourdiff = g_Vars.currentplayer->oldarmour - playerGetShieldFrac();
+				armourdiff = g_Vars.currentplayer->oldarmour - playerGetShieldFracRaw();
 
 				g_Vars.currentplayer->apparenthealth = g_Vars.currentplayer->oldhealth - frac * healthdiff;
 				g_Vars.currentplayer->apparentarmour = g_Vars.currentplayer->oldarmour - frac * armourdiff;
@@ -3022,7 +3022,7 @@ void playerTickDamageAndHealth(void)
 				break;
 			case HEALTHSHOWMODE_CURRENT:
 				g_Vars.currentplayer->apparenthealth = g_Vars.currentplayer->bondhealth;
-				g_Vars.currentplayer->apparentarmour = playerGetShieldFrac();
+				g_Vars.currentplayer->apparentarmour = playerGetShieldFracRaw();
 				g_Vars.currentplayer->healthshowtime += g_Vars.diffframe60freal;
 
 				if (currentPlayerIsMenuOpenInSoloOrMp()) {
@@ -5787,6 +5787,33 @@ f32 playerGetShieldFrac(void)
 
 	return frac;
 }
+
+#ifndef PLATFORM_N64
+f32 playerGetShieldFracRaw(void)
+{
+	f32 frac = chrGetShield(g_Vars.currentplayer->prop->chr) * 0.125f;
+
+	return frac < 0 ? 0 : frac;
+}
+
+void playerSetBonusShield(f32 frac)
+{
+	if (frac < 0) {
+		frac = 0;
+	}
+
+	if (frac > PLAYER_BONUS_SHIELD_MAX) {
+		frac = PLAYER_BONUS_SHIELD_MAX;
+	}
+
+	chrSetShield(g_Vars.currentplayer->prop->chr, frac * 8);
+}
+
+void playerAddBonusShield(f32 gain)
+{
+	playerSetBonusShield(playerGetShieldFracRaw() + gain);
+}
+#endif
 
 void playerSetShieldFrac(f32 frac)
 {

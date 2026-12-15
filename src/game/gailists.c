@@ -1131,8 +1131,8 @@ u8 func0007_alerted[] = {
 	stop_chr
 	dprint 'G','E','T','G','U','N',' ','F','A','I','L','E','D','\n',0,
 	call_rng
-	if_rand_lt(50, /*goto*/ 0xe6)
-	if_rand_lt(100, /*goto*/ LABEL_DRAW_PISTOL)
+	if_rand_lt(73, /*goto*/ 0xe6)
+	if_rand_lt(146, /*goto*/ LABEL_DRAW_PISTOL)
 	set_self_flag_bankx(CHRFLAG0_CAN_RETREAT, BANK_0)
 	set_self_flag_bankx(CHRFLAG0_CANT_ALERT_GROUP, BANK_0)
 	set_self_flag_bankx(CHRFLAG0_CAN_FLEESURRENDER, BANK_0)
@@ -1223,11 +1223,11 @@ u8 func0007_alerted[] = {
 	goto_next(0x93)
 
 	label(0x13)
-	say_quip(CHR_BOND, QUIP_FLANK, 0x28, 0x03, 0x01, BANK_0, 0x00, 0x00)
+	say_quip(CHR_BOND, QUIP_FLANK, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00) // MOD: always says the line
 	goto_next(LABEL_FLANK_LEFT)
 
 	label(0x15)
-	say_quip(CHR_BOND, QUIP_FLANK, 0x28, 0x03, 0x01, BANK_0, 0x00, 0x00)
+	say_quip(CHR_BOND, QUIP_FLANK, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00) // MOD: always says the line
 	goto_next(LABEL_FLANK_RIGHT)
 
 	/***************************************************************************
@@ -1971,6 +1971,7 @@ u8 func0007_alerted[] = {
 	label(0x16)
 	label(0x13)
 	dprint 'F','L','A','N','K',' ','B','E','S','T','\n',0,
+	say_quip(CHR_BOND, QUIP_FLANK, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00) // MOD: says the line, then flanks
 	unset_self_flag_bankx(CHRFLAG1_DODGED, BANK_1)
 	cmd0139(25, 0x02, TRUE)
 	if_self_flag_bankx_eq(CHRFLAG0_CAN_FLANK, FALSE, BANK_0, /*goto*/ 0x16)
@@ -2095,6 +2096,7 @@ u8 func0007_alerted[] = {
 	set_action(MA_GRENADE, FALSE)
 	unset_self_flag_bankx(CHRFLAG1_FLANKED, BANK_1)
 	unset_self_flag_bankx(CHRFLAG1_DODGED, BANK_1)
+	say_quip(CHR_BOND, QUIP_GRENADE2, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00) // MOD: the line comes before the throw
 	consider_throwing_grenade(0x0200, 0x0000, /*goto*/ 0x46)
 	goto_next(0x4c)
 
@@ -2109,7 +2111,6 @@ u8 func0007_alerted[] = {
 	set_team_orders(MA_GRENADE, /*goto*/ 0x47)
 
 	beginloop(0x47)
-		say_quip(CHR_BOND, QUIP_GRENADE2, 0xff, 0x07, 0x00, BANK_0, 0x00, 0x00)
 		if_chr_stopped(/*goto*/ 0x4a)
 	endloop(0x47)
 
@@ -2783,7 +2784,15 @@ u8 func0007_alerted[] = {
 	set_action(MA_RETREAT, FALSE)
 	unset_self_flag_bankx(CHRFLAG1_FLANKED, BANK_1)
 	unset_self_flag_bankx(CHRFLAG1_DODGED, BANK_1)
+	// MOD: a guard that lost its gun and runs always says a retreat line
+	if_self_flag_bankx_eq(CHRFLAG1_LOSTGUN, TRUE, BANK_1, /*goto*/ 0xf1)
 	say_quip(CHR_BOND, QUIP_RETREAT1, 0x19, 0x02, 0x01, BANK_0, 0x00, 0x00)
+	goto_next(0xf2)
+
+	label(0xf1)
+	say_quip(CHR_BOND, QUIP_RETREAT1, 0xff, 0x02, 0xff, BANK_0, 0x00, 0x00)
+
+	label(0xf2)
 	try_set_chrpreset_to_unalerted_teammate(0, /*goto*/ LABEL_WARNFRIENDS)
 	if_self_flag_bankx_eq(CHRFLAG1_LOSTGUN, TRUE, BANK_1, /*goto*/ 0x16)
 
@@ -4757,7 +4766,7 @@ u8 func0011_flee_from_grenade[] = {
 	set_action(MA_RUNFROMGRENADE, FALSE)
 	dprint 'N','E','A','R',' ','D','A','N','G','E','R','\n',0,
 	run_from_grenade
-	say_quip(CHR_BOND, QUIP_GRENADE1, 0xff, 0x00, 0xff, BANK_0, 0x00, 0x00)
+	// MOD: the "grenade!" line is called by modRandomTickGrenadeWarn for every guard near a grenade
 	restart_timer
 
 	beginloop(0x0c)

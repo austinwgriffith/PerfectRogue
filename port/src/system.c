@@ -102,7 +102,8 @@ void sysInit(void)
 {
 	startTick = sysGetMicroseconds();
 
-	if (sysArgCheck("--log") && !sysArgCheck("--no-log")) {
+	// MOD: pd.log is written by default; --no-log turns it off
+	if (!sysArgCheck("--no-log")) {
 		sysLogSetPath(LOG_FNAME);
 	}
 

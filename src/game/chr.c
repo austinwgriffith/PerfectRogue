@@ -3841,7 +3841,22 @@ void chrRenderAttachedObject(struct prop *prop, struct modelrenderdata *renderda
 		struct model *model = obj->model;
 		struct prop *child;
 
+#ifndef PLATFORM_N64
+		// MOD: a Psychosis knife stuck in a chr keeps its own look (tip effect)
+		const bool psychosisknife = obj->type == OBJTYPE_WEAPON && prop->weapon->weaponnum == WEAPON_PSYCHOSIS_KNIFE;
+
+		if (psychosisknife) {
+			gSPSetExtraGeometryModeEXT(renderdata->gdl++, G_KNIFE_TIP_WORLD_EXT);
+		}
+#endif
+
 		modelRender(renderdata, model);
+
+#ifndef PLATFORM_N64
+		if (psychosisknife) {
+			gSPClearExtraGeometryModeEXT(renderdata->gdl++, G_KNIFE_TIP_WORLD_EXT);
+		}
+#endif
 
 		// Note: OBJH2FLAG_HASOPA << 1 is OBJH2FLAG_HASXLU
 		// so this is just checking if the appropriate flag is enabled

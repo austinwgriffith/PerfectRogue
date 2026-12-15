@@ -157,6 +157,9 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 	s32 numtraumamarkers;
 	s32 numarmourmarkers;
 	f32 shieldfrac;
+	f32 shieldbluefrac; // the part of the shield above 100%: a second colour filling the bar again
+	f32 shieldbluefillincfade;
+	f32 shieldbluefillexcfade;
 	f32 armourfrac;
 	f32 traumafrac;
 	f32 healthfrac;
@@ -176,6 +179,7 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 	static s32 len2 = 47;  // x pos of the left side of armour
 	static s32 len3 = 40;  // x pos of the right side of trauma (left side is 0)
 	static u32 shieldcol = 0x10500090;
+	static u32 shieldbluecol = 0x2070ff90; // bonus shield, 100% to 200%
 	static u32 armourcol = 0x00c00060;
 	static u32 traumacol = 0xff000060;
 	static u32 bgcol = 0x00000080;
@@ -421,9 +425,18 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 	traumamarkers[5].frac = 1;
 
 	// Build shield graphics data
+	shieldfrac = shieldfrac < 0.0f ? 0.0f : (shieldfrac > 2.0f ? 2.0f : shieldfrac);
+	shieldbluefrac = shieldfrac > 1.0f ? shieldfrac - 1.0f : 0.0f;
+	shieldfrac = shieldfrac > 1.0f ? 1.0f : shieldfrac;
+
 	if (shielddir != 0) {
 		shieldfrac = 1.0f - shieldfrac;
+		shieldbluefrac = 1.0f - shieldbluefrac;
 	}
+
+	shieldbluefillincfade = shieldfade * 0.001f;
+	shieldbluefillincfade = (1.0f + shieldbluefillincfade) * shieldbluefrac;
+	shieldbluefillexcfade = shieldbluefillincfade - shieldfade * 0.001f;
 
 	shieldfillincfade = shieldfade * 0.001f;
 	shieldfillincfade = (1.0f + shieldfillincfade) * shieldfrac;
@@ -433,6 +446,12 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 	numshieldmarkers += healthbarMaybeInsertMarker(shieldmarkers, shieldmarkerindexes, ARRAYCOUNT(shieldmarkers), shieldfillexcfade);
 	numshieldmarkers += healthbarMaybeInsertMarker(shieldmarkers, shieldmarkerindexes, ARRAYCOUNT(shieldmarkers), shieldfillincfade);
 
+	// the blue fill only exists above 100%, when the green one needs no markers of its own
+	if (shieldbluefrac < 1.0f) {
+		numshieldmarkers += healthbarMaybeInsertMarker(shieldmarkers, shieldmarkerindexes, ARRAYCOUNT(shieldmarkers), shieldbluefillexcfade);
+		numshieldmarkers += healthbarMaybeInsertMarker(shieldmarkers, shieldmarkerindexes, ARRAYCOUNT(shieldmarkers), shieldbluefillincfade);
+	}
+
 	for (i = 0; i < numshieldmarkers; i++) {
 		index = shieldmarkerindexes[i];
 		marker = &shieldmarkers[index];
@@ -441,6 +460,11 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 			colour = healthbarChooseColour(bgcol, shieldcol, shieldfillexcfade, shieldfillincfade, marker->frac);
 		} else {
 			colour = healthbarChooseColour(shieldcol, bgcol, shieldfillexcfade, shieldfillincfade, marker->frac);
+		}
+
+		// bonus shield: blue fills over the green, from the left, the same way
+		if (shielddir != 0 && shieldbluefrac < 1.0f) {
+			colour = healthbarChooseColour(colour, shieldbluecol, shieldbluefillexcfade, shieldbluefillincfade, marker->frac);
 		}
 
 		shieldvertices->x = (s32)marker->x1 + offx;

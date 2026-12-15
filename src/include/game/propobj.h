@@ -294,6 +294,12 @@ struct prop *func0f08b108(struct weaponobj *weapon, struct chrdata *chr, struct 
 void func0f08b208(struct weaponobj *weapon, struct chrdata *chr);
 void func0f08b25c(struct weaponobj *weapon, struct chrdata *chr);
 struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata *chr);
+#ifndef PLATFORM_N64
+void laptopSetFixedAmmo(s32 rounds);
+// Perfect Rogue: thrown-laptop slots per player in solo, so a new sentry
+// doesn't blow up the last one (the oldest goes only when all are out)
+#define SOLO_LAPTOPS_PER_PLAYER 8
+#endif
 struct weaponobj *weaponCreateProjectileFromGset(s32 modelnum, struct gset *gset, struct chrdata *chr);
 struct weaponobj *weaponCreateProjectileFromWeaponNum(s32 modelnum, s32 weaponnum, struct chrdata *chr);
 void weaponDeleteFromChr(struct chrdata *chr, s32 hand);

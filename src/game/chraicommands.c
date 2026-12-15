@@ -6480,6 +6480,7 @@ bool aiDetectEnemyOnSameFloor(void)
 
 		if (*chrnums != -2) {
 			if (chr && chr->prop
+					&& (!modRandomIsOn() || (chr->model && (chr->prop->flags & PROPFLAG_ENABLED)))
 					&& chr->team != TEAM_NONCOMBAT
 					&& !chrIsDead(chr)
 					&& chr->actiontype != ACT_DEAD
@@ -6565,7 +6566,11 @@ bool aiDetectEnemy(void)
 				|| teamvalue == MODEVENT_TEAM_MAIAN)) {
 			struct chrdata *chr = chrFindByLiteralId(*chrnums);
 
+			// Perfect Random: only a chr that is actually in the level (a model, an enabled
+			// prop) is a target; a stage's own guard that is yet to be spawned, or was
+			// taken out, is not, or the NPC fires at empty air where it will stand
 			if (chr && chr->prop
+					&& (!modRandomIsOn() || (chr->model && (chr->prop->flags & PROPFLAG_ENABLED)))
 					&& (!objectiveNpcScan || chr->prop->type == PROPTYPE_CHR)
 					&& !chrIsDead(chr)
 					&& chr->actiontype != ACT_DEAD
@@ -7076,7 +7081,9 @@ bool aiSayQuip(void)
 		if (row > 5) {
 			row = 0;
 		}
-	} else if (g_Vars.chrdata->headnum == HEAD_MAIAN_S) {
+	} else if (g_Vars.chrdata->headnum == HEAD_MAIAN_S
+			&& !(modRandomIsOn() && modRandomVoiceIsFemale(g_Vars.chrdata->bodynum, g_Vars.chrdata->headnum))) {
+		// MOD: a female body does not talk like a Maian
 		bank = (s16 *) g_MaianQuipBank;
 
 		if (row > 2) {

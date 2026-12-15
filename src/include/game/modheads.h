@@ -59,6 +59,8 @@ void modHeadsEnsureRows(void);
 extern s32 g_ModHeadsOnly;
 s32 modHeadsPoolCount(void);
 s32 modHeadsPoolAt(s32 index);
+s32 modHeadsPoolCountFor(bool male); // the pool's heads of one gender
+s32 modHeadsPoolAtFor(bool male, s32 index);
 s32 modHeadsFilterNpc(s32 body, s32 head, u32 key);
 void modHeadsLogLoad(s32 headnum); // one log line a bank head: its textures found or missed
 

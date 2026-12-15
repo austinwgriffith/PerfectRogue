@@ -1732,6 +1732,8 @@
 
 #ifndef PLATFORM_N64
 #define MENUITEMTYPE_COLORBOX    0x1b
+// Perfect Rogue: the Achievements page's icon grid (menuitem.c)
+#define MENUITEMTYPE_ACHIEVEMENTS 0x1c
 #endif
 
 #define MENUMODELFLAG_HASSCALE    0x01

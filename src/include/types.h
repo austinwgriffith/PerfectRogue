@@ -4374,6 +4374,7 @@ struct activemenu {
 #ifndef PLATFORM_N64
 	/*    */ f32 mousex;
 	/*    */ f32 mousey;
+	/*    */ u8 grenades; // the menu is the grenade picker (hold Cycle Quick Grenade)
 #endif
 };
 

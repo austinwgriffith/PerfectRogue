@@ -34,6 +34,9 @@ Gfx *menuitemMeterRender(Gfx *gdl, struct menurendercontext *context);
 
 #ifndef PLATFORM_N64
 Gfx *menuitemColorBoxRender(Gfx *gdl, struct menurendercontext *context);
+Gfx *menuitemAchievementsRender(Gfx *gdl, struct menurendercontext *context);
+bool menuitemAchievementsTick(struct menuitem *item, struct menuinputs *inputs, u32 tickflags);
+void menuitemAchievementsSize(s16 *width, s16 *height);
 #endif
 
 Gfx *menuitemSelectableRender(Gfx *gdl, struct menurendercontext *context);

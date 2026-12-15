@@ -30,6 +30,24 @@
 // the Perfect Random > Gauntlet page.
 extern s32 g_ModCareerLength;
 extern s32 g_ModCareerBest;         // most missions cleared in one Perfect Agent run
+
+// Perfect Rogue achievements (the Achievements page). Each is earned in a
+// Gauntlet mission and remembers the highest difficulty it was done on:
+// 0 = not yet, 1 = Agent (bronze), 2 = Special Agent (silver), 3 = Perfect Agent (gold).
+// Saved in pd.ini (Mod.Achv*), not in the agent's profile, like the high score.
+#define MODACHV_PACIFIST   0
+#define MODACHV_PERFECTAIM 1
+#define MODACHV_BANDIT     2
+#define MODACHV_ACCIDENTS  3
+#define MODACHV_WORTH      4 // "Proved your worth": clear mission 10; unlocks the Gauntlet's Starting Mission option
+#define MODACHV_ACTAGE     5 // "Act your age": shoot the same guard in the butt 3 times in a row
+#define MODACHV_PERFECTGAUNTLET 6 // "Perfect Gauntlet": a Gauntlet run that has seen every fun map
+#define MODACHV_COUNT      7
+extern s32 g_ModCareerStartMission; // the Gauntlet's Starting Mission option: 0 = mission 1, 1 = mission 9 (needs Proved your worth)
+bool modCareerStartMissionUnlocked(void);
+extern s32 g_ModAchvLevel[MODACHV_COUNT];
+const char *modAchvName(s32 index);
+const char *modAchvDescription(s32 index);
 extern s32 g_ModCareerHideUnfunMaps;
 #define MODCAREER_NUMEVENTS 7
 #define MODCAREER_BASE_WAVE_SIZE 2
@@ -122,6 +140,7 @@ enum {
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
 	MODCAREER_PERM_PSYCHOSIS_KNIVES,
 	MODCAREER_PERM_PROXIMITY_MINER, // Proximity Miner: 5 proximity mines every mission
+	MODCAREER_PERM_POCKET_SENTRY,   // Pocket Sentry: a throwable laptop sentry, 150 rounds, every mission
 	// Offered only once every one above is owned (the list is refreshed with these)
 	MODCAREER_PERM_PHONE2,     // a second free Friend Phone every mission
 	MODCAREER_PERM_SKEDAR,     // a free Skedar Swarm every mission
@@ -134,6 +153,19 @@ s32 modCareerPermCount(void);          // how many are on offer
 const char *modCareerPermLabel(s32 slot);
 void modCareerPermTake(s32 slot);
 bool modCareerHasPerm(s32 perm);
+#define MODCAREER_POCKET_SENTRIES 2     // thrown per mission with the Pocket Sentry boon
+#define MODCAREER_POCKET_SENTRY_AMMO 250 // (255 would be unlimited)
+
+// Kill types for the closing screen past the weapon numbers: sentries count
+// on their own, not as the gun their shots are modelled on.
+#define MODCAREER_KILL_LAPTOPSENTRY (WEAPON_PSYCHOSIS_KNIFE + 1)
+#define MODCAREER_KILL_POCKETSENTRY (WEAPON_PSYCHOSIS_KNIFE + 2)
+#define MODCAREER_KILLSLOTS         (WEAPON_PSYCHOSIS_KNIFE + 3)
+extern s32 g_ModCareerSentryShot; // while a player's sentry shot is applied: its kill type, else 0
+s32 modCareerPocketSentries(void);     // Pocket Sentries left this mission
+void modCareerUsePocketSentry(void);
+bool modCareerPocketSentryOwned(void);
+void modCareerDebugGivePocketSentries(void);
 s32 modCareerThrowableScale(void);     // 2 with Double Starting Throwables
 f32 modCareerCivShieldScale(void);     // 2.0 with Double Civ Shields
 // Mine Layer: 4 enemies killed by one of the player's grenades earns it as an offer next mission.
@@ -159,7 +191,7 @@ void modCareerSummaryText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, 
 void modCareerSummaryHitsText(char lines[][MODCAREER_SUMMARY_LINELEN]);    // page 2: where the player's hits landed
 void modCareerSummaryWeaponsText(char lines[][MODCAREER_SUMMARY_LINELEN]); // page 3: the weapons most used on NPCs
 // The intermission: after a mission is cleared, a window at the start of the next one shows that mission's stats alone.
-#define MODCAREER_INTERMISSION_LINES 14
+#define MODCAREER_INTERMISSION_LINES 19 // 14 of stats, then up to 5 achievements earned (a row with no text is hidden)
 bool modCareerIntermissionPending(void);
 void modCareerIntermissionAck(void); // its Continue button
 void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize);

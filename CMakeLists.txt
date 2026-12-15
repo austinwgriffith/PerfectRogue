@@ -220,6 +220,11 @@ if(NOT PD_ROGUE_RELEASE_BUILD MATCHES "^(0|[1-9][0-9]*)$" OR PD_ROGUE_RELEASE_BU
   message(FATAL_ERROR "PD_ROGUE_RELEASE_BUILD must be a non-negative build number")
 endif()
 
+if(PD_ROGUE_RELEASE_BUILD GREATER 0
+		OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+  add_definitions(-DPD_ROGUE_RELEASE_BUILD=1)
+endif()
+
 configure_file("${CMAKE_SOURCE_DIR}/port/include/versioninfo.h.in" "${CMAKE_BINARY_DIR}/port/include/versioninfo.h" @ONLY)
 
 set(ASSET_DIR "src/assets/${ROMID}")
@@ -457,6 +462,15 @@ add_custom_target(pd_headers ALL DEPENDS ${JSON_HEADERS})
 
 set(BIN_NAME "pd${BIN_REGION}.${TARGET_ARCH}")
 add_executable(pd ${SRC})
+# Keep the outfit artwork in the executable, including portable releases.
+set(GUARD_ART "${CMAKE_SOURCE_DIR}/tools/guardtextures/uniforms.png")
+set(GUARD_INCLUDE "${CMAKE_BINARY_DIR}/port/include/guard_uniforms.inc")
+add_custom_command(OUTPUT "${GUARD_INCLUDE}"
+  COMMAND "${CMAKE_COMMAND}" "-DINPUT=${GUARD_ART}" "-DOUTPUT=${GUARD_INCLUDE}"
+          -P "${CMAKE_SOURCE_DIR}/tools/guardtextures/embed.cmake"
+  DEPENDS "${GUARD_ART}" "${CMAKE_SOURCE_DIR}/tools/guardtextures/embed.cmake"
+  VERBATIM)
+target_sources(pd PRIVATE "${GUARD_INCLUDE}")
 add_dependencies(pd pd_headers)
 target_link_libraries(pd ${LIBS})
 if(PD_PHYSICS)

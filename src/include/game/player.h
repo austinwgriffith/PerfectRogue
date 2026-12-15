@@ -75,6 +75,13 @@ void playerGetBbox(struct prop *prop, f32 *radius, f32 *ymax, f32 *ymin);
 f32 playerGetHealthFrac(void);
 f32 playerGetShieldFrac(void);
 void playerSetShieldFrac(f32 frac);
+#ifndef PLATFORM_N64
+// MOD: bonus shield (kills, objectives, boons) may take the shield up to 200%
+#define PLAYER_BONUS_SHIELD_MAX 2.0f
+f32 playerGetShieldFracRaw(void);       // like playerGetShieldFrac, but not capped at 100%
+void playerAddBonusShield(f32 gain);    // adds, up to PLAYER_BONUS_SHIELD_MAX
+void playerSetBonusShield(f32 frac);    // sets, up to PLAYER_BONUS_SHIELD_MAX
+#endif
 s32 playerGetMissionTime(void);
 s32 playerTickBeams(struct prop *prop);
 s32 playerTickThirdPerson(struct prop *prop);

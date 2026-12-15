@@ -9,7 +9,7 @@ struct appearancepreset {
     s32 defaults[MOD_MODEL_ROLE_COUNT];
     char models[MOD_MODEL_ROLE_COUNT][MOD_RANDOM_MODEL_POOL_SIZE];
     char heads[2][MODHEADS_CHOICE_SIZE];
-    s32 moddedOnly;
+    s32 moddedOnly, femalePercent;
 };
 
 struct appearancebrowser {
@@ -59,6 +59,13 @@ static bool appearanceRead(FILE *f, s32 kind, struct appearancepreset *p, bool n
                     || !appearanceLine(f, p->models[i], sizeof(p->models[i]))
                     || p->models[i][strspn(p->models[i], "01")]) return false;
         }
+        // Older model presets end after the last pool. Keep the current ratio.
+        p->femalePercent = g_FemaleGuardPercent;
+        if (appearanceLine(f, line, sizeof(line))) {
+            if (!line[0] || strlen(line) > 3 || line[strspn(line, "0123456789")]
+                    || atoi(line) > 100) return false;
+            p->femalePercent = atoi(line);
+        }
     }
     return true;
 }
@@ -95,6 +102,7 @@ static bool appearanceSave(s32 kind, s32 slot, const char *name)
     } else {
         for (s32 i = 0; i < MOD_MODEL_ROLE_COUNT; ++i)
             fprintf(f, "%d\n%s\n", *appearanceDefault(i), g_RandomModelPools[i]);
+        fprintf(f, "%d\n", g_FemaleGuardPercent);
     }
     bool ok = !ferror(f);
     if (fclose(f) || !ok) return false;
@@ -108,6 +116,7 @@ static void appearanceApply(s32 kind, const struct appearancepreset *p)
         g_ModHeadsOnly = p->moddedOnly;
     } else {
         for (s32 i = 0; i < MOD_MODEL_ROLE_COUNT; ++i) *appearanceDefault(i) = p->defaults[i];
+        g_FemaleGuardPercent = p->femalePercent;
         memcpy(g_RandomModelPools, p->models, sizeof(p->models));
     }
 }

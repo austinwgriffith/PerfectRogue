@@ -150,6 +150,8 @@ s32 g_MpPlayerNum = 0;
 #ifndef PLATFORM_N64
 s32 g_MenuMouseControl = true;
 s32 g_MenuUsingMouse = false;
+s32 g_MenuMouseX = -10000; // the last menu-space mouse position (the Achievements grid's hover)
+s32 g_MenuMouseY = -10000;
 s32 g_MenuKeyboardPlayer = -1;
 s32 g_AllowMouseHeld = true;
 s32 g_MouseDimmedMode = false;
@@ -772,6 +774,11 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 		*width = item->param2;
 		*height = item->param3;
 		break;
+#ifndef PLATFORM_N64
+	case MENUITEMTYPE_ACHIEVEMENTS:
+		menuitemAchievementsSize(width, height);
+		break;
+#endif
 	case MENUITEMTYPE_SEPARATOR:
 		*width = 1;
 		if (item->param2) {
@@ -4903,6 +4910,8 @@ void menuProcessInput(void)
 			// aspect correct the X
 			const f32 cx = ((f32)inputs.mousex - (f32)(SCREEN_WIDTH_LO / 2)) * (videoGetAspect() / SCREEN_ASPECT);
 			inputs.mousex = (f32)(SCREEN_WIDTH_LO / 2) + cx;
+			g_MenuMouseX = inputs.mousex;
+			g_MenuMouseY = inputs.mousey;
 		}
 		if (dialog && inputs.mousemoved) {
 			g_MenuUsingMouse = true;

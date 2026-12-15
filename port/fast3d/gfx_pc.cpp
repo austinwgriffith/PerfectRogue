@@ -82,6 +82,9 @@ struct LoadedVertex {
     struct RGBA color;
     uint8_t fog;
     uint8_t clip_rej;
+    bool yellow_blade;
+    uint8_t cloth;
+    float clothPos[4];
 };
 
 static struct {
@@ -232,7 +235,7 @@ uint32_t gfx_msaa_level = 1;
 
 static bool dropped_frame;
 
-static float buf_vbo[MAX_BUFFERED * (32 * 3)]; // 3 vertices in a triangle and 32 floats per vtx
+static float buf_vbo[MAX_BUFFERED * (40 * 3)]; // includes optional fabric coordinates
 static size_t buf_vbo_len;
 static size_t buf_vbo_num_tris;
 
@@ -1314,19 +1317,50 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
             d->color.b = vcn->b;
         }
 
-        // Colour only the end of the stock blade, feathering into its steel.
-        float knife_tip = 0.0f;
-        if (rsp.extra_geometry_mode & G_KNIFE_TIP_HELD_EXT) {
-            knife_tip = clampf((v->v[0] - 231.0f) / 65.0f, 0.0f, 1.0f);
-        } else if (rsp.extra_geometry_mode & G_KNIFE_TIP_WORLD_EXT) {
-            knife_tip = clampf((-v->v[2] - 143.0f) / 50.0f, 0.0f, 1.0f);
-        }
+        // Uniform vertices repurpose UVs for colour and joint data.
+        // Require both the flag range and origin tag before decoding.
 
-        if (knife_tip > 0.0f) {
-            d->color.r += (255 - d->color.r) * knife_tip;
-            d->color.g += (215 - d->color.g) * knife_tip;
-            d->color.b += (24 - d->color.b) * knife_tip;
+        d->cloth = v->flags >= 128 && v->flags < 224 && v->t >= -29100 && v->t <= -28500 ? v->flags : 0;
+        if (d->cloth) {
+            d->clothPos[0] = v->x;
+            // Map the two sides onto one outward axis. Preserve negative
+            // overhangs at the joint so adjacent triangles never fold back.
+            const int style = v->flags & 31;
+            const int joint = v->flags < 160 ? 1 : (v->t + 29000) & 15;
+            const float axial = joint & 1 ? v->x : -v->x;
+            const bool trench = style == 12 || style == 13;
+            if (joint >= 9) {
+                const float knee = trench ? 460.f : 440.f;
+                d->clothPos[0] = axial + (joint >= 13 ? 824.f : joint >= 11 ? knee : 0.f);
+            } else if (joint >= 3) {
+                // The three sleeve sections share a single longitudinal UV.
+                d->clothPos[0] = axial + (joint >= 7 ? 440.f : joint >= 5 ? 216.f : 0.f);
+            }
+            d->clothPos[1] = v->y + (v->flags < 160 ? v->t + 29000 : 0);
+            d->clothPos[2] = v->z;
+            // AF1 has red glove and shoulder accents in its vertex colours.
+            // Preserve their shading without tinting the tank, shirt or skin.
+            if ((style == 18 || style == 19) && !(rsp.geometry_mode & G_LIGHTING)) {
+                int value = std::max<int>(d->color.r, std::max<int>(d->color.g, d->color.b));
+                if (style == 18 && joint >= 3 && joint <= 8) value = 158 + value * 97 / 255;
+                d->color.r = d->color.g = d->color.b = value;
+            }
+            // The leather template has a dark band painted into its vertex
+            // colours. Flatten that band on the khaki shirt before interpolation.
+            if (style == 14 && joint == 1 && !(rsp.geometry_mode & G_LIGHTING)
+                    && v->z > 55 && d->clothPos[1] > 75 && d->clothPos[1] < 320) {
+                d->color.r = 213 + d->color.r / 7;
+                d->color.g = 213 + d->color.g / 7;
+                d->color.b = 213 + d->color.b / 7;
+            }
+            // 5 style bits + 4 joint bits + 15 RGB bits fit exactly in a float.
+            d->clothPos[3] = (style * 16 + joint) * 32768 + (v->s & 32767);
         }
+        // The psychosis variant shares its meshes with the steel knife.
+        // The two model spaces have different axes and guard positions.
+        d->yellow_blade =
+            ((rsp.extra_geometry_mode & G_KNIFE_TIP_HELD_EXT) && v->v[0] > 0) ||
+            ((rsp.extra_geometry_mode & G_KNIFE_TIP_WORLD_EXT) && v->v[2] <= 25);
 
         d->u = U;
         d->v = V;
@@ -1402,6 +1436,9 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
     struct LoadedVertex* v2 = &rsp.loaded_vertices[vtx2_idx];
     struct LoadedVertex* v3 = &rsp.loaded_vertices[vtx3_idx];
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
+    // Guard triangles can share the blade base. Only tint complete blade faces.
+    const bool yellow_blade = (rsp.extra_geometry_mode & (G_KNIFE_TIP_HELD_EXT | G_KNIFE_TIP_WORLD_EXT))
+        && v1->yellow_blade && v2->yellow_blade && v3->yellow_blade;
 
     if ((rsp.extra_geometry_mode & G_NO_CLIPPING_EXT) == 0) {
         if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
@@ -1490,7 +1527,12 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         rdp.viewport_or_scissor_changed = false;
     }
 
-    uint64_t cc_options = 0;
+    uint64_t cc_options = yellow_blade ? SHADER_OPT_YELLOW_BLADE : 0;
+    const bool cloth = v1->cloth && v2->cloth && v3->cloth;
+    // Bridge faces cross local joint spaces. Give all three corners
+    // one material to avoid interpolating unrelated section IDs.
+    const bool bridge = cloth && (v1->cloth != v2->cloth || v1->cloth != v3->cloth);
+    if (cloth) cc_options |= SHADER_OPT_FIT_CLOTH;
     bool use_alpha =
         (rdp.other_mode_l & (3 << 20)) == (G_BL_CLR_MEM << 20) && (rdp.other_mode_l & (3 << 16)) == (G_BL_1MA << 16);
     const bool use_fog = ((rdp.other_mode_l >> 30) == G_BL_CLR_FOG) || ((rdp.other_mode_l >> 26) == G_BL_A_FOG);
@@ -1655,6 +1697,25 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         buf_vbo[buf_vbo_len++] = clip_parameters.invert_y ? -v_arr[i]->y : v_arr[i]->y;
         buf_vbo[buf_vbo_len++] = z;
         buf_vbo[buf_vbo_len++] = w;
+        if (cloth) {
+            const float *pos = v_arr[i]->clothPos;
+            float material = v1->clothPos[3];
+            float u = pos[0], v = pos[1];
+            if (bridge) {
+                // Convert torso corners of a shoulder triangle into the same
+                // frame as the upper arm. Continue the waist across hip joins.
+                const bool lower = v1->cloth >= 192 || v2->cloth >= 192 || v3->cloth >= 192;
+                if (!lower && v_arr[i]->cloth < 160) {
+                    u = fabsf(u) - 149.f;
+                    v -= 337.f;
+                }
+                material = ((v1->cloth & 31)*16 + (lower ? 0 : 3))*32768 + ((int)material & 32767);
+            }
+            buf_vbo[buf_vbo_len++] = u;
+            buf_vbo[buf_vbo_len++] = v;
+            buf_vbo[buf_vbo_len++] = pos[2];
+            buf_vbo[buf_vbo_len++] = material;
+        }
 
         for (int t = 0; t < 2; t++) {
             if (!used_textures[t]) {

@@ -7549,8 +7549,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										if (weapon->weaponnum == WEAPON_COMBATKNIFE && g_EmbedHitPart == HITPART_HEAD
 												&& modRandomIsOn() && hitprop->type == PROPTYPE_CHR
 												&& ownerprop && ownerprop == g_Vars.currentplayer->prop) {
-											const f32 frac = playerGetShieldFrac() + 0.1f;
-											playerSetShieldFrac(frac > 1.0f ? 1.0f : frac);
+											playerAddBonusShield(0.1f);
 										}
 
 										if (ownershield <= 0.0f && weapon->weaponnum != WEAPON_PSYCHOSIS_KNIFE) {
@@ -9374,6 +9373,36 @@ void fanUpdateModel(struct prop *prop)
 	mtx3Copy(sp24, fan->base.realrot);
 }
 
+#ifndef PLATFORM_N64
+// Perfect Rogue: which thrown laptops are Pocket Sentries (smaller, higher
+// pitched, a quarter of the damage per shot). Indexed like g_ThrownLaptops.
+#define POCKET_SENTRY_SCALE 0.75f
+#define POCKET_SENTRY_PITCH 2.5f
+#define POCKET_SENTRY_DAMAGE 0.25f
+static bool g_LaptopIsPocket[32];
+
+static bool laptopIsPocket(struct autogunobj *autogun)
+{
+	s32 index;
+
+	if (g_ThrownLaptops == NULL || !(autogun->base.flags & OBJFLAG_THROWNLAPTOP)) {
+		return false;
+	}
+
+	index = autogun - g_ThrownLaptops;
+	return index >= 0 && index < g_MaxThrownLaptops && index < ARRAYCOUNT(g_LaptopIsPocket) && g_LaptopIsPocket[index];
+}
+
+// Perfect Rogue: when a player's sentry kills its target it keeps firing into
+// the body for this long. Per thrown laptop: the frame the kill was seen, or -1.
+#define SENTRY_BODY_BURST TICKS(18) // 0.3 s
+static s32 g_SentryKillFrame[32] = { [0 ... 31] = -1 };
+// It also fires for this long just before its aim reaches a newly seen target.
+// Per thrown laptop: the frame that burst started for the current target, or -1.
+#define SENTRY_SLEW_BURST TICKS(6) // 0.1 s
+static s32 g_SentrySlewFrame[32] = { [0 ... 31] = -1 };
+#endif
+
 void autogunTick(struct prop *prop)
 {
 	struct autogunobj *autogun;
@@ -9406,6 +9435,14 @@ void autogunTick(struct prop *prop)
 
 	autogun = (struct autogunobj *)prop->obj;
 	obj = prop->obj;
+#ifndef PLATFORM_N64
+	// Perfect Rogue: a sentry the player threw in solo only fires at a target
+	// it can see and is aimed at, and drops a dead or lost target at once
+	// instead of spraying where it was for two seconds.
+	const bool playersentry = !g_Vars.normmplayerisrunning && (obj->flags & OBJFLAG_THROWNLAPTOP) && !frIsInTraining();
+#else
+	const bool playersentry = false;
+#endif
 	target = NULL;
 	awake = false;
 	spinup = false;
@@ -9576,6 +9613,23 @@ void autogunTick(struct prop *prop)
 		}
 	}
 
+#ifndef PLATFORM_N64
+	// Perfect Rogue: a player's sentry never targets the player's friends
+	// (coop buddies, allies, psychosis'd guards) or civilians
+	if (playersentry && target && target->chr) {
+		s32 owner = (obj->hidden & 0xf0000000) >> 28;
+		struct chrdata *ownerchr = owner < MAX_PLAYERS && g_Vars.players[owner] && g_Vars.players[owner]->prop
+			? g_Vars.players[owner]->prop->chr : NULL;
+
+		if (target->type == PROPTYPE_PLAYER
+				|| modRandomIsCivilianChr(target->chr)
+				|| (ownerchr && chrCompareTeams(target->chr, ownerchr, COMPARE_FRIENDS))) {
+			target = NULL;
+			autogun->target = NULL;
+		}
+	}
+#endif
+
 	goalyrot = autogun->yzero;
 	goalxrot = autogun->xzero;
 
@@ -9709,12 +9763,51 @@ void autogunTick(struct prop *prop)
 		}
 	}
 
+	bool bodyburst = false;
+
+#ifndef PLATFORM_N64
+	if (playersentry && target && autogun->target == target) {
+		s32 index = autogun - g_ThrownLaptops;
+
+		if (index >= 0 && index < g_MaxThrownLaptops && index < ARRAYCOUNT(g_SentryKillFrame)) {
+			bool dead = false;
+
+			if (target->type == PROPTYPE_CHR) {
+				dead = target->chr && chrIsDead(target->chr);
+			} else if (target->type == PROPTYPE_PLAYER) {
+				s32 playernum = playermgrGetPlayerNumByProp(target);
+				dead = playernum >= 0 && g_Vars.players[playernum]->isdead;
+			}
+
+			if (!dead) {
+				g_SentryKillFrame[index] = -1;
+			} else {
+				if (g_SentryKillFrame[index] < 0) {
+					g_SentryKillFrame[index] = g_Vars.lvframe60;
+				}
+
+				if (g_Vars.lvframe60 - g_SentryKillFrame[index] < SENTRY_BODY_BURST) {
+					// Keep aiming at and firing into the body
+					f32 bx = target->pos.x - prop->pos.x;
+					f32 by = target->pos.y - prop->pos.y;
+					f32 bz = target->pos.z - prop->pos.z;
+
+					bodyburst = true;
+					awake = true;
+					goalyrot = atan2f(bx, bz);
+					goalxrot = atan2f(by, sqrtf(bx * bx + bz * bz));
+				}
+			}
+		}
+	}
+#endif
+
 	if (!awake) {
 		autogun->target = NULL;
 	}
 
-	// The turret swivels left and right while firing
-	if (autogun->firing) {
+	// The turret swivels left and right while firing (a player's sentry holds its aim)
+	if (autogun->firing && !playersentry) {
 		goalyrot += limitangle * 0.8f * sinf((g_Vars.lvframe60 % TICKS(120)) * PALUPF(0.05235154f));
 
 		if (goalyrot < 0.0f) {
@@ -9799,6 +9892,53 @@ void autogunTick(struct prop *prop)
 					spinup = true;
 				}
 			}
+		}
+	}
+
+	if (playersentry && bodyburst) {
+		autogun->firing = true;
+		spinup = true;
+	} else if (playersentry) {
+		f32 tolerance = 2.0f * limitangle;
+		s32 index = autogun - g_ThrownLaptops;
+		s32 *slew = index >= 0 && index < g_MaxThrownLaptops && index < ARRAYCOUNT(g_SentrySlewFrame)
+			? &g_SentrySlewFrame[index] : NULL;
+
+		if (!insight) {
+			autogun->firing = false;
+			autogun->target = NULL;
+
+			if (slew) {
+				*slew = -1; // the next target gets its own turning burst
+			}
+		} else if (!(f12 < tolerance && -tolerance < f12 && f2 < tolerance && -tolerance < f2)) {
+			// Turning onto the target: hold fire, except for a short burst in
+			// the last moment before the aim arrives (once per target)
+			autogun->firing = false;
+
+			if (slew) {
+				if (*slew < 0) {
+					// Ticks (60 Hz) until each axis is within tolerance at its current turn speed
+					f32 resty = ABS(f12) - tolerance;
+					f32 restx = ABS(f2) - tolerance;
+					f32 speedy = ABS(autogun->yspeed);
+					f32 speedx = ABS(autogun->xspeed);
+					f32 ticksy = resty <= 0.0f ? 0.0f : speedy > 0.00001f ? resty / speedy : 99999.0f;
+					f32 ticksx = restx <= 0.0f ? 0.0f : speedx > 0.00001f ? restx / speedx : 99999.0f;
+
+					if (MAX(ticksy, ticksx) <= SENTRY_SLEW_BURST) {
+						*slew = g_Vars.lvframe60;
+					}
+				}
+
+				if (*slew >= 0 && g_Vars.lvframe60 - *slew < SENTRY_SLEW_BURST) {
+					autogun->firing = true;
+					spinup = true;
+				}
+			}
+		} else if (slew && *slew < 0) {
+			// Already on target when first seen: no turning burst for this target
+			*slew = g_Vars.lvframe60 - SENTRY_SLEW_BURST;
 		}
 	}
 
@@ -9914,6 +10054,90 @@ void autogunInitMatrices(struct prop *prop, Mtxf *mtx)
 
 static void autogunTickShootStep(struct prop *autogunprop);
 
+/**
+ * Perfect Rogue: a sentry thrown by a player fires real shots. What its shot
+ * stops on that is not a chr takes the shot like a player's would: an object
+ * is damaged, and the level gets a bullet hole (and a light is shot out).
+ */
+static void autogunShotObstacle(struct prop *autogunprop, struct prop *hitprop, struct coord *gunpos,
+		RoomNum *gunrooms, struct coord *hitpos, struct gset *gset, struct chrdata *ownerchr, s32 ownerplayernum)
+{
+	if (hitprop) {
+		if (hitprop->type == PROPTYPE_OBJ || hitprop->type == PROPTYPE_WEAPON || hitprop->type == PROPTYPE_DOOR) {
+			struct defaultobj *hitobj = hitprop->obj;
+
+			if (!(g_MissionConfig.iscoop && (hitobj->flags2 & OBJFLAG2_IMMUNETOANTI))) {
+				objTakeGunfire(hitobj, gsetGetDamage(gset) * (laptopIsPocket((struct autogunobj *)autogunprop->obj) ? POCKET_SENTRY_DAMAGE : 1.0f), hitpos, gset->weaponnum, ownerplayernum);
+			}
+		}
+
+		return;
+	}
+
+	// The background: only worth the work where the player can see it
+	if (!(autogunprop->flags & (PROPFLAG_ONTHISSCREENTHISTICK | PROPFLAG_ONANYSCREENTHISTICK | PROPFLAG_ONANYSCREENPREVTICK))) {
+		return;
+	}
+
+	struct coord dir = { hitpos->x - gunpos->x, hitpos->y - gunpos->y, hitpos->z - gunpos->z };
+	f32 len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+
+	if (len < 1.0f) {
+		return;
+	}
+
+	struct coord topos = { hitpos->x + dir.x / len * 20.0f, hitpos->y + dir.y / len * 20.0f, hitpos->z + dir.z / len * 20.0f };
+	RoomNum torooms[8];
+	RoomNum rooms[40];
+	struct hitthing hit;
+	struct hitthing best;
+	RoomNum bestroom = -1;
+	f32 bestsq = 0.0f;
+	const f32 maxsq = (len + 25.0f) * (len + 25.0f);
+
+	portal00018148(gunpos, &topos, gunrooms, torooms, rooms, 30);
+	rooms[30] = -1;
+
+	for (s32 i = 0; i < 31 && rooms[i] != -1; i++) {
+		if (bgTestHitInRoomShot(gunpos, &topos, rooms[i], &hit)) {
+			f32 dx = hit.pos.x - gunpos->x;
+			f32 dy = hit.pos.y - gunpos->y;
+			f32 dz = hit.pos.z - gunpos->z;
+			f32 sq = dx * dx + dy * dy + dz * dz;
+
+			if (sq > 0.0f && sq <= maxsq && (bestroom == -1 || sq < bestsq)) {
+				best = hit;
+				bestroom = rooms[i];
+				bestsq = sq;
+			}
+		}
+	}
+
+	if (bestroom == -1) {
+		return;
+	}
+
+	lightsHandleHit(gunpos, &best.pos, bestroom);
+
+	struct surfacetype *surfacetype;
+
+	if (best.texturenum < 0 || best.texturenum >= NUM_TEXTURES) {
+		surfacetype = g_SurfaceTypes[SURFACETYPE_DEFAULT];
+	} else if (g_Textures[best.texturenum].surfacetype < ARRAYCOUNT(g_SurfaceTypes)) {
+		surfacetype = g_SurfaceTypes[g_Textures[best.texturenum].surfacetype];
+	} else {
+		surfacetype = g_SurfaceTypes[SURFACETYPE_DEFAULT];
+	}
+
+	if (surfacetype->numwallhittexes > 0 && !chrIsUsingPaintball(ownerchr)) {
+		s32 texnum = surfacetype->wallhittexes[rngRandom() % surfacetype->numwallhittexes];
+
+		if (texnum) {
+			wallhitCreate(&best.pos, &best.unk0c, gunpos, 0, 0, texnum, bestroom, 0, -1, 0, ownerchr, best.unk2c == 2);
+		}
+	}
+}
+
 void autogunTickShoot(struct prop *autogunprop)
 {
 	s32 steps = LV_STEPS240(AUTOGUN_STEP240);
@@ -9968,6 +10192,7 @@ void autogunTickShoot(struct prop *autogunprop)
 				struct prop *ownerprop = NULL;
 				struct chrdata *ownerchr = NULL;
 				s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+				bool playerlaptop = false;
 
 				if (g_Vars.normmplayerisrunning) {
 					// Multiplayer - it must be a laptop gun
@@ -9977,6 +10202,15 @@ void autogunTickShoot(struct prop *autogunprop)
 						ownerprop = ownerchr->prop;
 					}
 				}
+#ifndef PLATFORM_N64
+				else if ((obj->flags & OBJFLAG_THROWNLAPTOP) && ownerplayernum < MAX_PLAYERS
+						&& g_Vars.players[ownerplayernum] && g_Vars.players[ownerplayernum]->prop) {
+					// Perfect Rogue: a sentry the player threw in solo fires real shots for them
+					playerlaptop = true;
+					ownerprop = g_Vars.players[ownerplayernum]->prop;
+					ownerchr = ownerprop->chr;
+				}
+#endif
 
 				if ((autogun->firecount & 7)
 						|| (flashnode = modelGetPart(model->definition, MODELPART_AUTOGUN_FLASHRIGHT)) == NULL) {
@@ -10057,7 +10291,7 @@ void autogunTickShoot(struct prop *autogunprop)
 						// MP: If the hit prop is a chr
 						if (hitprop
 								&& (hitprop->type == PROPTYPE_CHR || hitprop->type == PROPTYPE_PLAYER)
-								&& (g_Vars.normmplayerisrunning || targetprop == hitprop)) {
+								&& (g_Vars.normmplayerisrunning || targetprop == hitprop || playerlaptop)) {
 							struct modelnode *hitnode = NULL;
 							struct model *hitmodel = NULL;
 							s32 hitside = -1;
@@ -10068,6 +10302,12 @@ void autogunTickShoot(struct prop *autogunprop)
 							if (g_Vars.normmplayerisrunning) {
 								damage *= 0.5f;
 							}
+
+#ifndef PLATFORM_N64
+							if (laptopIsPocket(autogun)) {
+								damage *= POCKET_SENTRY_DAMAGE;
+							}
+#endif
 
 							if (ownerprop == hitprop || (ownerchr && chrCompareTeams(hitprop->chr, ownerchr, COMPARE_FRIENDS))) {
 								// A teammate entered the line of fire
@@ -10085,10 +10325,26 @@ void autogunTickShoot(struct prop *autogunprop)
 								}
 
 								chrEmitSparks(hitchr, hitprop, hitpart, &hitpos, &dir, ownerchr);
+#ifndef PLATFORM_N64
+								chrShotBlood(hitchr, hitprop, &gunpos, &hitpos, &dir, ownerchr); // MOD: gore
+#endif
+#ifndef PLATFORM_N64
+								// a kill by this shot is a sentry kill on the closing screen
+								g_ModCareerSentryShot = playerlaptop
+									? (laptopIsPocket(autogun) ? MODCAREER_KILL_POCKETSENTRY : MODCAREER_KILL_LAPTOPSENTRY) : 0;
+#endif
 								func0f0341dc(hitchr, damage, &dir, &gset, ownerprop, HITPART_GENERAL, hitprop, hitnode, hitmodel, hitside, NULL);
+#ifndef PLATFORM_N64
+								g_ModCareerSentryShot = 0;
+#endif
 							}
 						} else {
 							missed = true;
+#ifndef PLATFORM_N64
+							if (playerlaptop) {
+								autogunShotObstacle(autogunprop, hitprop, &gunpos, gunrooms, &hitpos, &gset, ownerchr, ownerplayernum);
+							}
+#endif
 						}
 					}
 				} else if (targetprop && targetprop->type == PROPTYPE_OBJ) {
@@ -10305,7 +10561,15 @@ void autogunTickShoot(struct prop *autogunprop)
 						soundgap = 4;
 					}
 
-					psCreate(NULL, autogunprop, soundnum, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
+					f32 pitch = -1.0f;
+
+#ifndef PLATFORM_N64
+					if (laptopIsPocket(autogun)) {
+						pitch = POCKET_SENTRY_PITCH;
+					}
+#endif
+
+					psCreate(NULL, autogunprop, soundnum, -1, -1, 0, 0, PSTYPE_NONE, 0, pitch, 0, -1, -1.0f, -1.0f, -1.0f);
 				}
 
 				autogun->allowsoundframe = soundgap + g_Vars.lvframe60;
@@ -17330,7 +17594,16 @@ bool propobjInteract(struct prop *prop)
 				playernum = g_Vars.currentplayernum;
 			}
 
-			if (playernum >= 0 && laptop == &g_ThrownLaptops[playernum]) {
+#ifndef PLATFORM_N64
+			const bool mine = g_Vars.normmplayerisrunning
+				? playernum >= 0 && laptop == &g_ThrownLaptops[playernum]
+				: playernum >= 0 && (laptop - g_ThrownLaptops) / SOLO_LAPTOPS_PER_PLAYER == playernum;
+#else
+			const bool mine = playernum >= 0 && laptop == &g_ThrownLaptops[playernum];
+#endif
+
+			// Pocket Sentries can't be picked up
+			if (mine && !laptopIsPocket(laptop)) {
 				obj->hidden |= OBJHFLAG_DELETING;
 				invGiveSingleWeapon(WEAPON_LAPTOPGUN);
 				currentPlayerQueuePickupWeaponHudmsg(WEAPON_LAPTOPGUN, false);
@@ -19652,6 +19925,16 @@ void func0f08b25c(struct weaponobj *weapon, struct chrdata *chr)
 	func0f08b208(weapon, chr);
 }
 
+#ifndef PLATFORM_N64
+static s32 g_LaptopFixedAmmo = 0;
+
+/** The next sentry thrown carries this many rounds, none taken from the thrower (0: stock). */
+void laptopSetFixedAmmo(s32 rounds)
+{
+	g_LaptopFixedAmmo = rounds;
+}
+#endif
+
 struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata *chr)
 {
 	struct modeldef *modeldef;
@@ -19660,11 +19943,47 @@ struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata 
 	struct autogunobj *laptop = NULL;
 	s32 index;
 
+	s32 explodeplayernum;
+
 	if (g_Vars.normmplayerisrunning) {
 		index = mpPlayerGetIndex(chr);
 	} else {
 		index = playermgrGetPlayerNumByProp(chr->prop);
 	}
+
+	explodeplayernum = index;
+
+#ifndef PLATFORM_N64
+	// Solo: each player has SOLO_LAPTOPS_PER_PLAYER slots. Use a free one; only
+	// when all are out does the oldest get replaced (Firing Range: stock, one).
+	if (!g_Vars.normmplayerisrunning && index >= 0) {
+		static u32 deployserial[32];
+		static u32 nextserial = 0;
+		s32 first = index * SOLO_LAPTOPS_PER_PLAYER;
+		s32 best = first;
+
+		if (!frIsInTraining()) {
+			for (s32 k = 0; k < SOLO_LAPTOPS_PER_PLAYER && first + k < g_MaxThrownLaptops; k++) {
+				s32 slot = first + k;
+
+				if (g_ThrownLaptops[slot].base.prop == NULL) {
+					best = slot;
+					break;
+				}
+
+				if (slot < ARRAYCOUNT(deployserial) && deployserial[slot] < deployserial[best]) {
+					best = slot;
+				}
+			}
+		}
+
+		index = best;
+
+		if (index < ARRAYCOUNT(deployserial)) {
+			deployserial[index] = ++nextserial;
+		}
+	}
+#endif
 
 	if (index >= 0 && index < g_MaxThrownLaptops) {
 		setupLoadModeldef(modelnum);
@@ -19673,7 +19992,7 @@ struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata 
 
 		if (laptop->base.prop) {
 #if VERSION >= VERSION_NTSC_1_0
-			explosionCreateSimple(NULL, &laptop->base.prop->pos, laptop->base.prop->rooms, EXPLOSIONTYPE_LAPTOP, index);
+			explosionCreateSimple(NULL, &laptop->base.prop->pos, laptop->base.prop->rooms, EXPLOSIONTYPE_LAPTOP, explodeplayernum);
 #else
 			explosionCreateSimple(NULL, &laptop->base.prop->pos, laptop->base.prop->rooms, EXPLOSIONTYPE_LAPTOP, 0);
 #endif
@@ -19722,6 +20041,19 @@ struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata 
 
 			prop = objInit(&laptop->base, modeldef, prop, model);
 
+#ifndef PLATFORM_N64
+			if (index < ARRAYCOUNT(g_LaptopIsPocket)) {
+				g_LaptopIsPocket[index] = g_LaptopFixedAmmo > 0;
+				g_SentryKillFrame[index] = -1; // fresh per-slot sentry state
+				g_SentrySlewFrame[index] = -1;
+			}
+
+			if (g_LaptopFixedAmmo > 0 && laptop->base.model) {
+				laptop->base.extrascale = (s32)(256 * POCKET_SENTRY_SCALE);
+				modelSetScale(laptop->base.model, laptop->base.model->scale * POCKET_SENTRY_SCALE);
+			}
+#endif
+
 			laptop->targetpad = -1;
 			laptop->aimdist = 5000;
 			laptop->target = NULL;
@@ -19738,6 +20070,11 @@ struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata 
 			laptop->barrelrot = 0;
 			laptop->shotbondsum = 0;
 
+#ifndef PLATFORM_N64
+			if (g_LaptopFixedAmmo > 0) {
+				laptop->ammoquantity = g_LaptopFixedAmmo; // Pocket Sentry: a fixed load, not from the reserve
+			} else
+#endif
 			if (chr->aibot) {
 				laptop->ammoquantity = botactTryRemoveAmmoFromReserve(chr->aibot, WEAPON_LAPTOPGUN, FUNC_PRIMARY, 200);
 			} else if (chr->prop->type == PROPTYPE_PLAYER) {
@@ -19780,6 +20117,12 @@ struct autogunobj *laptopDeploy(s32 modelnum, struct gset *gset, struct chrdata 
 			laptop->base.hidden |= OBJHFLAG_TAGGED;
 			laptop->base.flags |= OBJFLAG_THROWNLAPTOP | OBJFLAG_01000000 | OBJFLAG_WEAPON_AICANNOTUSE;
 			laptop->base.flags3 |= OBJFLAG3_INTERACTABLE | OBJFLAG3_08000000;
+
+#ifndef PLATFORM_N64
+			if (g_LaptopFixedAmmo > 0) {
+				laptop->base.flags3 &= ~OBJFLAG3_INTERACTABLE; // Pocket Sentry: no use prompt, can't be picked up
+			}
+#endif
 		} else {
 			if (model) {
 				modelmgrFreeModel(model);
@@ -19885,6 +20228,15 @@ struct weaponobj *weaponCreateProjectileFromGset(s32 modelnum, struct gset *gset
 				weapon->base.hidden &= 0x0fffffff;
 				weapon->base.hidden |= ((index << 28) & 0xf0000000);
 			}
+#ifndef PLATFORM_N64
+			else if (chr && chr->prop && chr->prop->type != PROPTYPE_PLAYER) {
+				// MOD: outside multiplayer nothing set the owner, and a blank owner is player 0.
+				// A grenade, rocket or mine thrown or fired by a guard, Skedar or ally therefore
+				// blew up as the player's, and what it killed (a civilian, say) was the player's
+				// kill. Mark it as no player's: the same value chr gunfire leaves on an object.
+				weapon->base.hidden |= 0xf0000000;
+			}
+#endif
 
 			prop->forcetick = true;
 			break;

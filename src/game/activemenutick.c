@@ -150,6 +150,14 @@ void amTick(void)
 					}
 				}
 
+#ifndef PLATFORM_N64
+				// The grenade picker stays open while Cycle Quick Grenade is held
+				if (g_AmMenus[g_AmIndex].grenades) {
+					stayopen = (buttonsstate & BUTTON_CYCLE_GRENADE) != 0;
+					g_AmMenus[g_AmIndex].allbots = false;
+				}
+#endif
+
 				// If entering allbots mode, save current screen
 				if (g_AmMenus[g_AmIndex].allbots
 						&& g_AmMenus[g_AmIndex].screenindex >= 2
@@ -318,6 +326,12 @@ void amTick(void)
 						}
 					}
 				}
+
+#ifndef PLATFORM_N64
+				if (g_AmMenus[g_AmIndex].grenades) {
+					gotonextscreen = false; // one screen only
+				}
+#endif
 
 				if (gotonextscreen) {
 					amChangeScreen(gotonextscreen);

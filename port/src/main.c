@@ -187,7 +187,7 @@ int main(int argc, const char **argv)
 	sysLogPrintf(LOG_NOTE, "memp heap at %p - %p", g_MempHeap, g_MempHeap + g_MempHeapSize);
 	sysLogPrintf(LOG_NOTE, "rom  file at %p - %p", g_RomFile, g_RomFile + g_RomFileSize);
 
-	g_SndDisabled = sysArgCheck("--no-sound");
+	g_SndDisabled = sysArgCheck("--no-sound") || sysArgCheck("--custommodel-preview");
 
 	g_StageNum = sysArgGetInt("--boot-stage", STAGE_TITLE);
 
@@ -343,6 +343,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomSpawnCount", &g_ModOptions.randomspawncount, 1, MODRANDOM_MAX_WAVE);
 	configRegisterInt("Mod.RandomRespawnPercent", &g_ModOptions.randomrespawnpercent, 0, 100);
 	configRegisterInt("Mod.RandomMaxGuards", &g_ModOptions.randommaxguards, MODALARM_GUARDS_MIN, MODALARM_GUARDS_MAX);
+	configRegisterInt("Mod.FemaleGuardPercent", &g_FemaleGuardPercent, 0, 100);
 	configRegisterInt("Mod.RandomGuardModel", &g_RandomGuardModels[0], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomReinforcementModel", &g_RandomGuardModels[1], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomPunishmentModel", &g_RandomGuardModels[2], 0, modRandomModelMax() - 1);
@@ -374,6 +375,14 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.LevelGenLayout", &g_LevelGenLayoutSetting, -1, S32_MAX);
 	configRegisterInt("Mod.GauntletLength", &g_ModCareerLength, MODCAREER_UNLIMITED, MODCAREER_MAXMISSIONS);
 	configRegisterInt("Mod.GauntletBestPA", &g_ModCareerBest, 0, S32_MAX);
+	configRegisterInt("Mod.AchvPacifist", &g_ModAchvLevel[MODACHV_PACIFIST], 0, 3);
+	configRegisterInt("Mod.AchvPerfectAim", &g_ModAchvLevel[MODACHV_PERFECTAIM], 0, 3);
+	configRegisterInt("Mod.AchvBandit", &g_ModAchvLevel[MODACHV_BANDIT], 0, 3);
+	configRegisterInt("Mod.AchvAccidents", &g_ModAchvLevel[MODACHV_ACCIDENTS], 0, 3);
+	configRegisterInt("Mod.AchvWorth", &g_ModAchvLevel[MODACHV_WORTH], 0, 3);
+	configRegisterInt("Mod.AchvActAge", &g_ModAchvLevel[MODACHV_ACTAGE], 0, 3);
+	configRegisterInt("Mod.AchvPerfectGauntlet", &g_ModAchvLevel[MODACHV_PERFECTGAUNTLET], 0, 3);
+	configRegisterInt("Mod.GauntletStartAt9", &g_ModCareerStartMission, 0, 1);
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);

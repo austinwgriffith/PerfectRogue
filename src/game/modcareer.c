@@ -10,6 +10,7 @@
 #include "game/modoptions.h"
 #include "game/modrandom.h"
 #include "game/modrun.h"
+#include "game/propsnd.h"
 #include "game/lv.h"
 #include "game/pdmode.h"
 #include "game/bondgun.h"
@@ -70,6 +71,144 @@ s32 g_ModCareerDebugAlienWar = 0;
 s32 g_ModCareerDebugStart9 = 0; // Debug: start at mission 9
 s32 g_ModCareerDebugStart20 = 0; // Debug: start at mission 20
 static bool g_ModCareerDebugStarted; // this run began as a debug "mission 9" start: no high score
+static bool g_ModCareerStartOption;  // ...but only by the Starting Mission option: achievements still count
+
+/**
+ * Achievements (the Achievements page). Earned in Gauntlet missions only, and
+ * never in a run that began as a debug "mission 9 / 20" start. The level kept
+ * is the highest difficulty (modGetRunDifficulty) the achievement was earned
+ * on: 1 Agent, 2 Special Agent, 3 Perfect Agent. Saved in pd.ini.
+ */
+#define MODACHV_PACIFIST_MISSION 9 // Pacifist counts from this mission on
+#define MODACHV_BANDIT_CIVS      5 // civilians killed in one mission
+#define MODACHV_AIM_MINSHOTS     1 // Perfect Aim needs at least this many shots fired
+
+static s32 g_ModCareerMission; // (tentative definition: the gauntlet state below uses the same one)
+s32 g_ModAchvLevel[MODACHV_COUNT];
+static const struct { const char *name; const char *desc; } g_ModAchvInfo[MODACHV_COUNT] = {
+	{ "Pacifist", "Beat a gauntlet mission 9+ without killing anyone besides objectives." },
+	{ "Green star agent", "Beat a gauntlet mission without missing a shot." },
+	{ "Bandit", "Kill 5 or more civs in one mission." },
+	{ "Accidents will happen...", "Kill a pacify target, and finish the mission." },
+	{ "Proved your worth", "Complete mission 10." },
+	{ "Act your age", "So many animations for such a small target" },
+	{ "Perfect Gauntlet", "Play a gauntlet game that sees every map. (Make sure all default maps are active)" },
+};
+#define MODACHV_BUTT_SHOTS 3
+static s32 g_ModAchvButtChr = -1;  // the guard whose butt the player has been shooting
+static s32 g_ModAchvButtCount;     // hits in a row on it
+static u32 g_ModAchvButtFrame;     // the frame of the last one (a shotgun blast's pellets are one hit)
+#define MODACHV_WORTH_MISSION 10
+s32 g_ModCareerStartMission = 0;
+static s32 g_ModAchvNew[MODACHV_COUNT]; // earned (or upgraded) since the last mission began: the intermission lists them
+
+bool modCareerStartMissionUnlocked(void)
+{
+	return g_ModAchvLevel[MODACHV_WORTH] > 0;
+}
+static s32 g_ModAchvMissionKills;    // this mission: the player's kills of anyone who is not an objective
+static s32 g_ModAchvMissionCivs;     // this mission: civilians the player killed
+static bool g_ModAchvPacifyKilled;   // this mission: the player killed a pacify target
+
+const char *modAchvName(s32 index)
+{
+	return index >= 0 && index < MODACHV_COUNT ? g_ModAchvInfo[index].name : "";
+}
+
+const char *modAchvDescription(s32 index)
+{
+	return index >= 0 && index < MODACHV_COUNT ? g_ModAchvInfo[index].desc : "";
+}
+
+/** Earn an achievement on the run's difficulty; remembered only if it beats the best so far. */
+static void modAchvAward(s32 index)
+{
+	static const char *const diffname[] = { "", "Agent", "Special Agent", "Perfect Agent" };
+	char text[96];
+	s32 level;
+
+	if (index < 0 || index >= MODACHV_COUNT || (g_ModCareerDebugStarted && !g_ModCareerStartOption)) {
+		return;
+	}
+
+	level = modGetRunDifficulty() - DIFF_A + 1;
+
+	if (level < 1) level = 1;
+	if (level > 3) level = 3;
+
+	if (level <= g_ModAchvLevel[index]) {
+		return;
+	}
+
+	g_ModAchvLevel[index] = level;
+	g_ModAchvNew[index] = level;
+	snprintf(text, sizeof(text), "Achievement: %s (%s)\n", g_ModAchvInfo[index].name, diffname[level]);
+	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+#ifndef PLATFORM_N64
+	configSave(CONFIG_PATH);
+#endif
+}
+
+/** The "Act your age, Joanna" line, played when the butt shots land. */
+#define MODACHV_ACTAGE_SOUND MP3_07B1
+
+static void modAchvActYourAgeVoice(void)
+{
+	// Carrington's "I thought you'd be a little more professional by now."
+	// "Act your age, Joanna." Two adjacent Institute clips (MP3_07B0 and
+	// MP3_07B1); if the wrong half plays, swap MODACHV_ACTAGE_SOUND.
+	if (g_Vars.bond && g_Vars.bond->prop) {
+		psCreate(NULL, g_Vars.bond->prop, MODACHV_ACTAGE_SOUND, -1, -1,
+			0, 0, PSTYPE_CHRTALK, NULL, -1, NULL, -1, -1, -1, -1);
+	}
+}
+
+static void modAchvStartMission(void)
+{
+	// (the list for the intermission is cleared by modAchvClearNew, when the next mission begins)
+	g_ModAchvButtChr = -1;
+	g_ModAchvButtCount = 0;
+	g_ModAchvButtFrame = 0;
+	g_ModAchvMissionKills = 0;
+	g_ModAchvMissionCivs = 0;
+	g_ModAchvPacifyKilled = false;
+}
+
+static void modAchvClearNew(void)
+{
+	memset(g_ModAchvNew, 0, sizeof(g_ModAchvNew));
+}
+
+/** A mission was cleared (call before its per-mission counters are banked and reset). */
+static void modAchvMissionCleared(void)
+{
+	const struct playerstats *stats = &g_Vars.playerstats[g_Vars.bondplayernum < 0 ? 0 : g_Vars.bondplayernum];
+	s32 hits = 0;
+	s32 i;
+
+	for (i = SHOTREGION_HEAD; i <= SHOTREGION_OBJECT; i++) {
+		hits += stats->shotcount[i];
+	}
+
+	if (g_ModCareerMission + 1 >= MODACHV_PACIFIST_MISSION && g_ModAchvMissionKills == 0) {
+		modAchvAward(MODACHV_PACIFIST);
+	}
+
+	// every shot fired found something to hit (the stats count one hit per shot)
+	if (stats->shotcount[SHOTREGION_TOTAL] >= MODACHV_AIM_MINSHOTS && hits >= stats->shotcount[SHOTREGION_TOTAL]) {
+		modAchvAward(MODACHV_PERFECTAIM);
+	}
+
+	if (g_ModAchvPacifyKilled) {
+		modAchvAward(MODACHV_ACCIDENTS);
+	}
+
+	if (g_ModCareerMission + 1 >= MODACHV_WORTH_MISSION) {
+		modAchvAward(MODACHV_WORTH);
+	}
+
+	modAchvStartMission();
+}
 static s32 g_ModCareerPermOwed; // permanent picks still to offer, one after the other
 
 s32 modCareerEventKind(s32 index)
@@ -320,6 +459,9 @@ void modCareerTickMods(void)
 			continue;
 		}
 
+		// Mr Blonde's Revenge: the event's own Blonde has his one rocket launcher, never a pair
+		const bool blonde = (chr->hidden2 & CHRH2FLAG_BLONDREVENGE) != 0;
+
 		g_ModCareerMemo[i].chrnum = chr->chrnum;
 		g_ModCareerMemo[i].model = chr->model;
 		g_ModCareerMemo[i].grenadier = false;
@@ -330,10 +472,11 @@ void modCareerTickMods(void)
 
 		if (g_ModCareerModOn[MOD_GRENADIERS] && modCareerPercent(chr->chrnum, 0x2222, 20)) {
 			chr->flags |= CHRFLAG0_CAN_THROW_GRENADES;
+			chr->flags2 |= CHRFLAG1_THROWGRENADEFIRST; // the AI only reaches its throw by this flag or the break-cover one
 			g_ModCareerMemo[i].grenadier = true;
 		}
 
-		if (modCareerAkimboChance() && modCareerPercent(chr->chrnum, 0x3333, modCareerAkimboChance())
+		if (!blonde && modCareerAkimboChance() && modCareerPercent(chr->chrnum, 0x3333, modCareerAkimboChance())
 				&& !chr->weapons_held[HAND_LEFT]) {
 			const s32 gun = chr->weapons_held[HAND_RIGHT]->weapon->weaponnum;
 
@@ -351,7 +494,20 @@ static s32 g_ModCareerStatShots, g_ModCareerStatHits;
 static s32 g_ModCareerStatMissions;       // missions cleared
 // Run totals for the closing screen's detail pages.
 static s32 g_ModCareerStatRegion[7];      // by SHOTREGION: shots fired (TOTAL) and where the hits landed
-static s32 g_ModCareerStatWeaponKills[WEAPON_PSYCHOSIS_KNIFE + 1]; // enemies the player killed, by weapon
+static s32 g_ModCareerStatWeaponKills[MODCAREER_KILLSLOTS]; // enemies the player killed, by weapon (and sentry type)
+s32 g_ModCareerSentryShot = 0;
+
+/** The kill type of the hit being applied: a sentry's own, else the weapon's (0 = none). */
+static s32 modCareerKillSlot(void)
+{
+	const s32 weapon = weaponHost(g_ChrDamageWeapon);
+
+	if (g_ModCareerSentryShot > 0 && g_ModCareerSentryShot < MODCAREER_KILLSLOTS) {
+		return g_ModCareerSentryShot;
+	}
+
+	return weapon > WEAPON_UNARMED && weapon <= WEAPON_PSYCHOSIS_KNIFE ? weapon : 0;
+}
 static s32 g_ModCareerStatKnifeHeads;     // combat knife hits to the head
 static s32 g_ModCareerStatPsychosis;      // enemies sent psychotic by the player
 static s32 g_ModCareerStatExplosions;     // the player's kills made by explosions
@@ -370,7 +526,7 @@ static bool g_ModCareerSummaryWon;
 struct modcareerrunstats {
 	s32 kills, civs, knockouts, friendlies;
 	s32 region[7];
-	s32 weaponkills[WEAPON_PSYCHOSIS_KNIFE + 1];
+	s32 weaponkills[MODCAREER_KILLSLOTS];
 	s32 knifeheads, psychosis, friendkills, explosions;
 };
 static struct modcareerrunstats g_ModCareerBase;  // the totals when the mission being played began
@@ -421,6 +577,18 @@ void modCareerNoteSurrender(struct chrdata *chr)
 	}
 }
 
+/**
+ * A guard that gave up and then went back to the fight (pulled a sidearm, or
+ * rushed the player with its fists) is a fighting enemy again, not a
+ * surrendering one: the lost-gun AI can do either after a surrender roll.
+ */
+static bool modCareerChrFightingBack(const struct chrdata *chr)
+{
+	return chr->actiontype == ACT_ATTACK || chr->actiontype == ACT_ATTACKWALK
+		|| chr->actiontype == ACT_ATTACKROLL || chr->actiontype == ACT_ATTACKAMOUNT
+		|| chr->actiontype == ACT_PUNCH;
+}
+
 void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 {
 	if (!g_ModCareerOn || !chr) {
@@ -438,8 +606,18 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 	}
 
 	if (chr->chrnum >= 0 && g_ModCareerShotSurrender[chr->chrnum & 1023]
+			&& !modCareerChrFightingBack(chr)
 			&& chr->team != TEAM_NONCOMBAT && chr->team != TEAM_ALLY && !modRandomIsCivilianChr(chr)) {
 		g_ModCareerHurt[ACH_SURRENDER] = true;
+	}
+
+	// Achievements: Pacifist (anyone but an objective), Accidents (a pacify target)
+	if (!modRandomIsObjectiveChr(chr->chrnum)) {
+		g_ModAchvMissionKills++;
+	}
+
+	if (modRandomIsPacifyTargetChr(chr->chrnum)) {
+		g_ModAchvPacifyKilled = true;
 	}
 
 	if (g_ChrDamageMine && (chr->team == TEAM_NONCOMBAT || chr->team == TEAM_ALLY || modRandomIsCivilianChr(chr))) {
@@ -450,15 +628,19 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		g_ModCareerStatExplosions++;
 
 		{
-			const s32 killweapon = weaponHost(g_ChrDamageWeapon);
+			const s32 killslot = modCareerKillSlot();
 
-			if (killweapon > WEAPON_UNARMED && killweapon <= WEAPON_PSYCHOSIS_KNIFE) {
-				g_ModCareerStatWeaponKills[killweapon]++;
+			if (killslot > 0) {
+				g_ModCareerStatWeaponKills[killslot]++;
 			}
 		}
 	} else if (chr->team == TEAM_NONCOMBAT || modRandomIsCivilianChr(chr)) {
 		g_ModCareerHurt[ACH_CIVS] = true; // killed, however it was done
 		g_ModCareerStatCivs++;
+
+		if (++g_ModAchvMissionCivs >= MODACHV_BANDIT_CIVS) {
+			modAchvAward(MODACHV_BANDIT);
+		}
 
 		// Every civilian the player kills gives a grenade (up to the most they can hold)
 		{
@@ -486,10 +668,10 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 
 		{
 			// the weapon of the hit that killed it
-			const s32 killweapon = weaponHost(g_ChrDamageWeapon);
+			const s32 killslot = modCareerKillSlot();
 
-			if (killweapon > WEAPON_UNARMED && killweapon <= WEAPON_PSYCHOSIS_KNIFE) {
-				g_ModCareerStatWeaponKills[killweapon]++;
+			if (killslot > 0) {
+				g_ModCareerStatWeaponKills[killslot]++;
 			}
 		}
 
@@ -599,7 +781,7 @@ static void modCareerBankIntermission(void)
 		g_ModCareerLast.region[i] = now.region[i] - g_ModCareerBase.region[i];
 	}
 
-	for (i = 0; i <= WEAPON_PSYCHOSIS_KNIFE; i++) {
+	for (i = 0; i < MODCAREER_KILLSLOTS; i++) {
 		g_ModCareerLast.weaponkills[i] = now.weaponkills[i] - g_ModCareerBase.weaponkills[i];
 	}
 
@@ -636,6 +818,29 @@ void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct pro
 
 	if (weaponnum == WEAPON_COMBATKNIFE && hitpart == HITPART_HEAD) {
 		g_ModCareerStatKnifeHeads++;
+	}
+
+	// Act your age: the same guard's butt, hit 3 times running. Any other hit
+	// the player lands (another part, another guard) starts the count again.
+	if (chr->team != TEAM_ALLY && chr->team != TEAM_NONCOMBAT && !modRandomIsCivilianChr(chr)
+			&& g_Vars.lvframe60 != g_ModAchvButtFrame) {
+		g_ModAchvButtFrame = g_Vars.lvframe60;
+
+		if (hitpart != HITPART_PELVIS) {
+			g_ModAchvButtChr = -1;
+			g_ModAchvButtCount = 0;
+		} else {
+			if (chr->chrnum != g_ModAchvButtChr) {
+				g_ModAchvButtChr = chr->chrnum;
+				g_ModAchvButtCount = 0;
+			}
+
+			if (++g_ModAchvButtCount >= MODACHV_BUTT_SHOTS) {
+				g_ModAchvButtCount = 0;
+				modAchvAward(MODACHV_ACTAGE);
+				modAchvActYourAgeVoice();
+			}
+		}
 	}
 }
 
@@ -697,7 +902,9 @@ static void modCareerFormatTime(char *buf, size_t size, s32 time60)
 /** A weapon's name with the line break the game's strings carry cut off. */
 static void modCareerWeaponName(char *buf, size_t size, s32 weaponnum)
 {
-	const char *name = (weaponnum > 0 && weaponnum <= WEAPON_PSYCHOSIS_KNIFE && g_Weapons[weaponnum])
+	const char *name = weaponnum == MODCAREER_KILL_LAPTOPSENTRY ? "Laptop Sentry"
+		: weaponnum == MODCAREER_KILL_POCKETSENTRY ? "Pocket Sentry"
+		: (weaponnum > 0 && weaponnum <= WEAPON_PSYCHOSIS_KNIFE && g_Weapons[weaponnum])
 		? bgunGetName(weaponnum) : "Unknown";
 
 	snprintf(buf, size, "%s", name);
@@ -769,7 +976,7 @@ void modCareerSummaryHitsText(char lines[][MODCAREER_SUMMARY_LINELEN])
 /** The weapons the player hit NPCs with most, most first. */
 void modCareerSummaryWeaponsText(char lines[][MODCAREER_SUMMARY_LINELEN])
 {
-	bool used[WEAPON_PSYCHOSIS_KNIFE + 1];
+	bool used[MODCAREER_KILLSLOTS];
 	char name[40];
 
 	memset(used, 0, sizeof(used));
@@ -777,7 +984,7 @@ void modCareerSummaryWeaponsText(char lines[][MODCAREER_SUMMARY_LINELEN])
 	for (s32 row = 0; row < MODCAREER_WEAPONS_LINES; row++) {
 		s32 best = -1;
 
-		for (s32 w = 1; w <= WEAPON_PSYCHOSIS_KNIFE; w++) {
+		for (s32 w = 1; w < MODCAREER_KILLSLOTS; w++) {
 			if (!used[w] && g_ModCareerStatWeaponKills[w] > 0
 					&& (best < 0 || g_ModCareerStatWeaponKills[w] > g_ModCareerStatWeaponKills[best])) {
 				best = w;
@@ -820,7 +1027,7 @@ void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *ti
 	modCareerFormatTime(timebuf, sizeof(timebuf), g_ModCareerLastTime60);
 	snprintf(lines[1], MODCAREER_SUMMARY_LINELEN, "Mission time: %s\n", timebuf);
 
-	for (w = 1; w <= WEAPON_PSYCHOSIS_KNIFE; w++) {
+	for (w = 1; w < MODCAREER_KILLSLOTS; w++) {
 		if (m->weaponkills[w] > 0 && (best < 0 || m->weaponkills[w] > m->weaponkills[best])) {
 			best = w;
 		}
@@ -854,6 +1061,23 @@ void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *ti
 	}
 	snprintf(lines[12], MODCAREER_SUMMARY_LINELEN, "Enemies killed by Friendlies: %d\n", m->friendkills);
 	snprintf(lines[13], MODCAREER_SUMMARY_LINELEN, "Explosion kills: %d\n", m->explosions);
+
+	// the achievements this mission earned (or raised to a higher difficulty)
+	{
+		static const char *const diffname[] = { "", "Agent", "Special Agent", "Perfect Agent" };
+		s32 row = 14;
+
+		for (s32 a = 0; a < MODACHV_COUNT && row < MODCAREER_INTERMISSION_LINES; a++) {
+			if (g_ModAchvNew[a] > 0) {
+				snprintf(lines[row++], MODCAREER_SUMMARY_LINELEN, "Achievement earned: %s (%s)\n",
+						g_ModAchvInfo[a].name, diffname[g_ModAchvNew[a] > 3 ? 3 : g_ModAchvNew[a]]);
+			}
+		}
+
+		while (row < MODCAREER_INTERMISSION_LINES) {
+			lines[row++][0] = '\0'; // hidden
+		}
+	}
 }
 
 /** The stat this mission made harder, or NULL (the first mission, or already announced). */
@@ -930,6 +1154,7 @@ static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
 	"Double Civ Shields",   // double the shield a civilian kill gives
 	[MODCAREER_PERM_PSYCHOSIS_KNIVES] = "Psychosis Knives",
 	[MODCAREER_PERM_PROXIMITY_MINER] = "Proximity Miner", // 5 proximity mines every mission
+	[MODCAREER_PERM_POCKET_SENTRY] = "Pocket Sentry",     // a throwable sentry every mission
 	[MODCAREER_PERM_KNIFE] = "Knife Expert",         // max knives; a knife kills in one hit, shield or not
 	[MODCAREER_PERM_PHONE2] = "Second Friend Phone", // a second free phone every mission (on top of Free Friend Phone)
 	[MODCAREER_PERM_SKEDAR] = "Free Skedar Swarm",
@@ -980,6 +1205,31 @@ bool modCareerSpendCharge(s32 weaponnum)
 		hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 	}
 	return true;
+}
+
+static s32 g_ModCareerPocketSentries;
+
+/** Owned through the boon, or handed out by the debug "Max throwables" option. */
+bool modCareerPocketSentryOwned(void)
+{
+	return g_ModRandomDebugMaxGrenades || (g_ModCareerOn && g_ModCareerPerm[MODCAREER_PERM_POCKET_SENTRY]);
+}
+
+s32 modCareerPocketSentries(void)
+{
+	return modCareerPocketSentryOwned() ? g_ModCareerPocketSentries : 0;
+}
+
+void modCareerDebugGivePocketSentries(void)
+{
+	g_ModCareerPocketSentries = MODCAREER_POCKET_SENTRIES;
+}
+
+void modCareerUsePocketSentry(void)
+{
+	if (g_ModCareerPocketSentries > 0) {
+		g_ModCareerPocketSentries--;
+	}
 }
 
 bool modCareerHasPerm(s32 perm)
@@ -1135,6 +1385,9 @@ void modCareerNoteHit(struct chrdata *chr, struct prop *aprop, bool gunfire)
 	} else if (chr->team == TEAM_ALLY) {
 		// a partner hit, even lethally wounded, costs nothing: only a kill
 		// breaks the Friend Phone achievement (modCareerRecordDeath)
+	} else if (chr->chrnum >= 0 && modCareerChrFightingBack(chr)) {
+		// it is fighting again: whatever it was hit for while surrendering is forgiven
+		g_ModCareerShotSurrender[chr->chrnum & 1023] = 0;
 	} else if (chr->actiontype == ACT_SURRENDER && chr->chrnum >= 0) {
 		// only killing a surrendering guard breaks the achievement (see
 		// modCareerRecordDeath); a knock out is fine
@@ -1266,7 +1519,7 @@ void modCareerTick(void)
 #endif
 
 	if (g_ModCareerCarryShield > 0.0f) {
-		playerSetShieldFrac(g_ModCareerCarryShield);
+		playerSetBonusShield(g_ModCareerCarryShield);
 		g_ModCareerCarryShield = 0.0f;
 	}
 
@@ -1295,9 +1548,7 @@ void modCareerTick(void)
 		char text[64];
 
 		if (boon->weaponnum == 0) {
-			const f32 frac = playerGetShieldFrac() + boon->quantity * 0.01f;
-
-			playerSetShieldFrac(frac > 1.0f ? 1.0f : frac);
+			playerAddBonusShield(boon->quantity * 0.01f);
 		} else if (boon->achievement == MODCAREER_BOON_GRENADES) {
 			// Extra Grenades: 2 more than the starting 3 (up to the most that can be held)
 			const s32 ammo = bgunGetAmmoTypeForWeapon(WEAPON_GRENADE, FUNC_PRIMARY);
@@ -1387,6 +1638,9 @@ void modCareerTick(void)
 		invGiveSingleWeapon(WEAPON_PSYCHOSIS_KNIFE);
 		bgunSetAmmoQuantity(AMMOTYPE_PSYCHOSIS_KNIFE, 3);
 	}
+
+	// Pocket Sentry: a fresh set of throwable sentries every mission
+	g_ModCareerPocketSentries = g_ModCareerPerm[MODCAREER_PERM_POCKET_SENTRY] || g_ModRandomDebugMaxGrenades ? MODCAREER_POCKET_SENTRIES : 0;
 
 	// Proximity Miner: 5 proximity mines every mission (on top of any Mine Layer)
 	if (g_ModCareerPerm[MODCAREER_PERM_PROXIMITY_MINER]) {
@@ -2019,6 +2273,88 @@ static s32 modCareerChooseMap(void)
 	}
 }
 
+/**
+ * Perfect Gauntlet: the run has entered every fun map. Only counts when the
+ * "Hide unfun maps" filter is on and no fun map is switched off, checked when
+ * the run starts and again at every mission (a run that ever fails it is out).
+ */
+static s32 g_ModAchvSeenStage[MODCAREER_MAXPOOL];
+static s32 g_ModAchvNumSeen;
+static bool g_ModAchvPerfectOk;
+
+static bool modAchvPerfectPoolIsDefault(void)
+{
+	s32 i;
+	s32 visible = 0;
+
+	if (!g_ModCareerHideUnfunMaps) {
+		return false;
+	}
+
+	for (i = 0; i < modCareerPoolCount(); i++) {
+		if (modCareerPoolMapVisible(i)) {
+			visible++;
+
+			if (!modCareerPoolPicked(i)) {
+				return false;
+			}
+		}
+	}
+
+	return visible > 0;
+}
+
+static void modAchvPerfectStart(void)
+{
+	g_ModAchvNumSeen = 0;
+	g_ModAchvPerfectOk = modAchvPerfectPoolIsDefault();
+}
+
+static void modAchvPerfectEnter(s32 stage)
+{
+	s32 i;
+	bool seen = false;
+
+	if (!modAchvPerfectPoolIsDefault()) {
+		g_ModAchvPerfectOk = false;
+	}
+
+	if (!g_ModAchvPerfectOk) {
+		return;
+	}
+
+	for (i = 0; i < g_ModAchvNumSeen; i++) {
+		if (g_ModAchvSeenStage[i] == stage) {
+			seen = true;
+		}
+	}
+
+	if (!seen && g_ModAchvNumSeen < ARRAYCOUNT(g_ModAchvSeenStage)) {
+		g_ModAchvSeenStage[g_ModAchvNumSeen++] = stage;
+	}
+
+	for (i = 0; i < modCareerPoolCount(); i++) {
+		s32 j;
+		bool found = false;
+
+		if (!modCareerPoolMapVisible(i)) {
+			continue;
+		}
+
+		for (j = 0; j < g_ModAchvNumSeen; j++) {
+			if (g_ModAchvSeenStage[j] == modCareerPoolStage(i)) {
+				found = true;
+			}
+		}
+
+		if (!found) {
+			return;
+		}
+	}
+
+	modAchvAward(MODACHV_PERFECTGAUNTLET);
+}
+
 static bool modCareerEnter(void)
 {
 	const s32 index = modCareerChooseMap();
@@ -2031,6 +2367,7 @@ static bool modCareerEnter(void)
 	const s32 kind = modCareerPoolKind(index);
 
 	g_ModCareerUsed[g_ModCareerNumUsed++] = stage;
+	modAchvPerfectEnter(stage);
 	g_ModCareerBoonApplied = false;
 	g_ModCareerBriefDone = false;
 	g_ModCareerBoonPick = -1; // a boon is for the one mission it was picked for
@@ -2139,6 +2476,9 @@ void modCareerStart(void)
 	g_ModCareerLevel[RAMP_RESPAWN] = 0;
 	modCareerResetStats();
 	modCareerClearAchievements();
+	modAchvStartMission();
+	modAchvClearNew();
+	modAchvPerfectStart();
 	g_ModCareerCarryShield = 0.0f;
 	modCareerResetMods();
 	g_ModCareerLastRamp = -1;
@@ -2158,14 +2498,21 @@ void modCareerStart(void)
 	modGhostDisarmTrial();
 	g_ModOptions.randomendless = 0;
 	g_ModCareerDebugStarted = false;
+	g_ModCareerStartOption = false;
 	g_ModCareerPermOwed = 0;
-	if (g_ModCareerDebugStart9 || g_ModCareerDebugStart20) {
+	// The Starting Mission option (earned with "Proved your worth") starts at
+	// mission 9 exactly as the debug option does: the buffs, modifiers and
+	// permanent boons of the eight missions skipped, no high score, and no
+	// achievements in that run.
+	if (g_ModCareerDebugStart9 || g_ModCareerDebugStart20
+			|| (g_ModCareerStartMission == 1 && modCareerStartMissionUnlocked())) {
 		const s32 startat = g_ModCareerDebugStart20 ? 20 : 9;
 
 		// Debug: start as if missions 1-8 had been cleared: their enemy buffs,
 		// modifiers and permanent boons (the picks before missions 4 and 7 are
 		// the player's, offered one after the other).
 		g_ModCareerDebugStarted = true;
+		g_ModCareerStartOption = !g_ModCareerDebugStart9 && !g_ModCareerDebugStart20;
 		for (g_ModCareerMission = 1; g_ModCareerMission <= startat - 1; g_ModCareerMission++) {
 			modCareerRollRamp();
 			if (g_ModCareerMission % 3 == 2) modCareerRollMod();
@@ -2198,6 +2545,7 @@ void modCareerStop(void)
  */
 static bool modCareerAdvance(void)
 {
+	modAchvClearNew();
 	if (g_ModCareerMission < INT_MAX - 1) {
 		g_ModCareerMission++;
 	}
@@ -2235,10 +2583,11 @@ bool modCareerOnMissionComplete(void)
 		return false;
 	}
 
-	g_ModCareerCarryShield = g_Vars.currentplayer && !g_Vars.currentplayer->isdead ? playerGetShieldFrac() : 0.0f;
+	g_ModCareerCarryShield = g_Vars.currentplayer && !g_Vars.currentplayer->isdead ? playerGetShieldFracRaw() : 0.0f;
 	modCareerBankShots();
 	modCareerBankMap();
 	modCareerBankIntermission();
+	modAchvMissionCleared();
 	modCareerBankAchievements();
 	g_ModCareerMineLayerOffer = g_ModCareerMineLayerHit;
 	g_ModCareerStatMissions = g_ModCareerMission + 1;

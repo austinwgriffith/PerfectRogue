@@ -68,6 +68,8 @@
 #include "game/modoptions.h"
 #include "game/modrules.h"
 #include "game/modrandom.h"
+#include "game/modcareer.h"
+#include "game/activemenu.h"
 #include "system.h"
 #include <string.h>
 #endif
@@ -127,13 +129,53 @@ struct gunfirevis {
 };
 
 static const u8 g_QuickWeapons[] = {
-	WEAPON_GRENADE, WEAPON_NBOMB, WEAPON_TIMEDMINE, WEAPON_PROXIMITYMINE, WEAPON_REMOTEMINE, WEAPON_COMBATKNIFE, WEAPON_PSYCHOSIS_KNIFE
+	WEAPON_GRENADE, WEAPON_NBOMB, WEAPON_TIMEDMINE, WEAPON_PROXIMITYMINE, WEAPON_REMOTEMINE, WEAPON_COMBATKNIFE, WEAPON_PSYCHOSIS_KNIFE,
+	WEAPON_LAPTOPGUN // the Pocket Sentry boon: a sentry thrown, not the Laptop Gun's own ammo
 };
+#define QUICK_POCKET_SENTRY (ARRAYCOUNT(g_QuickWeapons) - 1)
 
 /** The function a quick throw uses: a knife's throw is its secondary (the primary is the slash). */
 static s32 bgunQuickFuncNum(s32 weaponnum)
 {
-	return weaponnum == WEAPON_COMBATKNIFE ? FUNC_SECONDARY : FUNC_PRIMARY;
+	return weaponnum == WEAPON_COMBATKNIFE || weaponnum == WEAPON_LAPTOPGUN ? FUNC_SECONDARY : FUNC_PRIMARY;
+}
+
+/** The weapon whose model and throwing animation a quick throw shows: a Pocket Sentry is thrown like a grenade. */
+static s32 bgunQuickShowId(s32 selection)
+{
+	return g_QuickWeapons[selection];
+}
+
+/**
+ * The Pocket Sentry's throw: no hand or model is drawn. On the first tick the
+ * Laptop Gun's fold sound plays and the sentry is tossed out; its closing
+ * click plays a few frames later, and a short recovery keeps the next quick
+ * throw from starting straight away.
+ */
+#define POCKET_RECOVERY_FRAMES 10
+#define POCKET_CLICK_FRAME 6
+static struct guncmd g_PocketSentryScript[3];
+
+static struct guncmd *bgunQuickScript(s32 selection, struct weaponfunc_throw *func)
+{
+	if (selection != QUICK_POCKET_SENTRY) {
+		return func->base.fire_animation;
+	}
+
+	g_PocketSentryScript[0] = (struct guncmd){ GUNCMD_PLAYSOUND, 0, 0, SFX_04F7 };
+	g_PocketSentryScript[1] = (struct guncmd){ GUNCMD_WAITTIME, 0, 0, 2 };
+	g_PocketSentryScript[2] = (struct guncmd){ GUNCMD_END, 0, 0, 0 };
+	return g_PocketSentryScript;
+}
+
+/** The last frame of the throw, when the hand is done and the quick throw ends. */
+static f32 bgunQuickEndFrame(s32 selection, struct guncmd *script)
+{
+	if (selection == QUICK_POCKET_SENTRY) {
+		return POCKET_RECOVERY_FRAMES;
+	}
+
+	return animGetNumFrames(script->unk02) - 1;
 }
 
 enum quickphase { QUICK_IDLE, QUICK_PRIMING, QUICK_RECOVERY };
@@ -150,6 +192,8 @@ struct quickgrenade {
 	u8 reloadmask;
 	Mtxf holdmatrix;
 	bool haspose;
+	bool cycledown;  // Cycle Quick Grenade is down: a tap cycles on release, a hold opens the picker
+	f32 cyclehold;
 	struct modeldef *models[ARRAYCOUNT(g_QuickWeapons)];
 	struct modeldef *fallbackhands;
 };
@@ -163,6 +207,7 @@ static struct quickgrenade *bgunQuick(void)
 
 void bgunQuickCancel(void)
 {
+	bgunQuick()->cycledown = false;
 	bgunQuick()->phase = QUICK_IDLE;
 	bgunQuick()->reloadmask = 0;
 }
@@ -4843,6 +4888,11 @@ struct defaultobj *bgunCreateThrownProjectile2(struct chrdata *chr, struct gset 
  * 2 = fumbling grenade from right hand (due to nbomb)
  * 3 = fumbling grenade from left hand (actually not possible)
  */
+// Set by bgunQuickThrow around a Pocket Sentry throw: it flies straight at the
+// crosshair (camera ray) instead of the Laptop Gun's ballistic lob, which goes
+// high (a 45 degree lob) whenever the aim point is out of its reach.
+static bool g_BgunPocketThrow = false;
+
 static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, Mtxf *orientation, s32 primetime)
 {
 	struct coord velocity = {0, 0, 0};
@@ -4936,6 +4986,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 		// parallel to the view.
 		const bool quickaim = gset != &hand->gset;
 		const bool knife = WEAPON_IS_KNIFE(gset->weaponnum);
+		const bool pocket = quickaim && g_BgunPocketThrow;
 		struct hand *aimhand = quickaim ? &g_Vars.currentplayer->hands[HAND_RIGHT] : hand;
 		bool haveaim = aimhand->hasdotinfo;
 
@@ -4950,7 +5001,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 			haveaim = true;
 		}
 
-		if (knife) {
+		if (knife || pocket) {
 			// The crosshair is the centre of the screen: cast a ray from the
 			// camera along the view and aim at what it hits (or far away),
 			// whatever the gun is doing, so the knife lands on the centre.
@@ -4970,7 +5021,8 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 			// Leave from the view line itself, just ahead of the camera, so the
 			// knife flies along it and is on the centre at every distance (from
 			// the hand it would only cross the centre at the far end).
-			{
+			// (A Pocket Sentry still leaves from the hand and flies to the point.)
+			if (knife) {
 				struct coord start;
 				start.x = g_Vars.currentplayer->cam_pos.x + look.x * 10.0f;
 				start.y = g_Vars.currentplayer->cam_pos.y + look.y * 10.0f;
@@ -4985,7 +5037,7 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 			haveaim = true;
 		}
 
-		if (haveaim && knife) {
+		if (haveaim && (knife || pocket)) {
 			// Throwing knives: straight at the crosshair, no arc (the physics
 			// are not the point). Powered below, so gravity leaves them alone.
 			sp140.x = aimpos.x - spawnpos.x;
@@ -5042,12 +5094,13 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 		}
 	}
 
-	if (gset->weaponnum == WEAPON_LAPTOPGUN) {
+	// (not for a quick throw: the hand's own weapon isn't what was thrown)
+	if (gset->weaponnum == WEAPON_LAPTOPGUN && gset == &hand->gset) {
 		bgunFreeWeapon(handnum);
 	}
 
-	// Add player movement to velocity (not to a knife: it goes where the crosshair is)
-	if (g_Vars.lvupdate240 > 0 && !WEAPON_IS_KNIFE(gset->weaponnum)) {
+	// Add player movement to velocity (not to a knife or a Pocket Sentry: they go where the crosshair is)
+	if (g_Vars.lvupdate240 > 0 && !WEAPON_IS_KNIFE(gset->weaponnum) && !g_BgunPocketThrow) {
 		velocity.x += (playerprop->pos.x - prevpos->x + extrapos->x) / g_Vars.lvupdate60freal;
 		velocity.y += (playerprop->pos.y - prevpos->y + extrapos->y) / g_Vars.lvupdate60freal;
 		velocity.z += (playerprop->pos.z - prevpos->z + extrapos->z) / g_Vars.lvupdate60freal;
@@ -5084,6 +5137,13 @@ static bool bgunThrowFrom(s32 handnum, struct gset *gset, struct coord *origin, 
 				obj->projectile->nextsteppos = spawnpos;
 			} else {
 				obj->projectile->nextsteppos = muzzlepos;
+			}
+
+			if (g_BgunPocketThrow) {
+				// Pocket Sentry: leaves from the view line at the crosshair, with a
+				// little gravity (lightweight: half the usual), so it arcs down a bit
+				obj->projectile->nextsteppos = spawnpos;
+				obj->projectile->flags |= PROJECTILEFLAG_LIGHTWEIGHT;
 			}
 
 			if (gset->weaponnum == WEAPON_GRENADE && gset->weaponfunc == FUNC_SECONDARY) {
@@ -5722,6 +5782,23 @@ void bgunCalculatePlayerShotSpread(struct coord *gunpos2d, struct coord *gundir2
 			&& player->hands[handnum].burstbullets == 1) {
 		spread *= 0.25f;
 	}
+
+#ifndef PLATFORM_N64
+	// Perfect Random: the first shot of the Mag-Sec 4's 3-round burst is pinpoint
+	if (modRandomIsOn() && bgunGetWeaponNum2(handnum) == WEAPON_MAGSEC4
+			&& player->hands[handnum].gset.weaponfunc == FUNC_SECONDARY
+			&& player->hands[handnum].burstbullets == 1) {
+		spread = 0.0f;
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	// Perfect Random: the Mauler's charge shot (secondary) is pinpoint accurate
+	if (modRandomIsOn() && bgunGetWeaponNum2(handnum) == WEAPON_MAULER
+			&& player->hands[handnum].gset.weaponfunc == FUNC_SECONDARY) {
+		spread = 0.0f;
+	}
+#endif
 
 	// Decrease spread if double crouched
 	if (bmoveGetCrouchPos() == CROUCHPOS_SQUAT) {
@@ -11518,17 +11595,37 @@ static Gfx *bgunQuickRender(Gfx *gdl)
 	struct modelrenderdata rd = {NULL, true, 3};
 	Mtxf base;
 	struct coord pos;
-	s32 id = g_QuickWeapons[quick->selection];
+	s32 id = bgunQuickShowId(quick->selection);
 	struct weapon *weapon = weaponFindById(id);
 	struct weaponfunc_throw *func = weapon->functions[bgunQuickFuncNum(id)];
 
+	if (quick->selection == QUICK_POCKET_SENTRY) return gdl;
 	if (!def || !bgunIsLoaded() || !player->hands[HAND_RIGHT].visible) return gdl;
 	if (!hands) hands = quick->fallbackhands;
 	modelInit(&gun, def, gfxAllocate(def->rwdatalen * sizeof(u32)), false);
 	animInit(&anim);
 	gun.anim = &anim;
-	modelSetAnimation(&gun, func->base.fire_animation->unk02, false, quick->frame, 1, 0);
+	{
+		struct guncmd *script = bgunQuickScript(quick->selection, func);
+		s32 animnum = script->unk02;
+		f32 animframe = quick->frame;
+
+		if (quick->selection == QUICK_POCKET_SENTRY) {
+			const s32 windup = animGetNumFrames(ANIM_GUN_LAPTOP_EQUIP);
+
+			if (animframe >= windup) {
+				animnum = ANIM_GUN_LAPTOP_UNEQUIP;
+				animframe -= windup;
+			}
+		}
+
+		modelSetAnimation(&gun, animnum, false, animframe, 1, 0);
+	}
 	if (id == WEAPON_REMOTEMINE) bgunQuickHide(&gun, MODELPART_REMOTEMINE_DETONATOR);
+	if (id == WEAPON_LAPTOPGUN) {
+		bgunQuickHide(&gun, MODELPART_LAPTOPGUN_MAGAZINE1);
+		bgunQuickHide(&gun, MODELPART_LAPTOPGUN_MAGAZINE2);
+	}
 	bgunQuickPosition(weapon, &pos);
 	mtx4Copy(&player->hands[HAND_RIGHT].cammtx, &base);
 	mtx4SetTranslation(&pos, &base);
@@ -12611,8 +12708,50 @@ bool bgunIsUsingSecondaryFunction(void)
 #ifndef PLATFORM_N64
 static s32 bgunQuickCount(s32 selection)
 {
+	if (selection == QUICK_POCKET_SENTRY) {
+		return modCareerPocketSentries();
+	}
+
 	s32 id = g_QuickWeapons[selection];
 	return invHasSingleWeaponIncAllGuns(id) ? bgunGetAmmoCount(bgunGetAmmoTypeForWeapon(id, FUNC_PRIMARY)) : 0;
+}
+
+s32 bgunQuickNumWeapons(void)
+{
+	return ARRAYCOUNT(g_QuickWeapons);
+}
+
+/** "Name xN" for the grenade picker; count is how many the player has. */
+void bgunQuickGetLabel(s32 index, char *buf, s32 size, s32 *count, bool shortname)
+{
+	// Picker labels, same order as g_QuickWeapons
+	static const char *const pickernames[] = { "Grenade", "N-Bomb", "Timed", "Proxy", "Remote", "Knife", "Psycho", "Sentry" };
+	const char *name = shortname && index < (s32)ARRAYCOUNT(pickernames) ? pickernames[index]
+			: index == QUICK_POCKET_SENTRY ? "Pocket Sentry" : bgunGetName(g_QuickWeapons[index]);
+	s32 have = bgunQuickCount(index);
+
+	if (index == QUICK_POCKET_SENTRY && !modCareerPocketSentryOwned()) {
+		buf[0] = '\0'; // not owned: no slot
+		have = 0;
+	} else {
+		snprintf(buf, size, "%.*s x%d", (int)strcspn(name, "\r\n"), name, have);
+	}
+
+	if (count) {
+		*count = have;
+	}
+}
+
+s32 bgunQuickGetSelection(void)
+{
+	return bgunQuick()->selection;
+}
+
+void bgunQuickSetSelection(s32 index)
+{
+	if (index >= 0 && index < ARRAYCOUNT(g_QuickWeapons) && bgunQuickCount(index) > 0) {
+		bgunQuick()->selection = index;
+	}
 }
 
 static void bgunQuickSelect(bool cycle)
@@ -12631,6 +12770,7 @@ static void bgunQuickThrow(struct weapon *weapon)
 {
 	struct quickgrenade *quick = bgunQuick();
 	struct player *player = g_Vars.currentplayer;
+	const bool pocket = quick->selection == QUICK_POCKET_SENTRY;
 	struct gset gset = { .weaponnum = g_QuickWeapons[quick->selection], .weaponfunc = bgunQuickFuncNum(g_QuickWeapons[quick->selection]) };
 	s32 type = weapon->ammos[0]->type;
 	struct coord pos;
@@ -12644,8 +12784,17 @@ static void bgunQuickThrow(struct weapon *weapon)
 		bgunQuickPosition(weapon, &pos);
 	}
 	mtx4TransformVecInPlace(camGetProjectionMtxF(), &pos);
-	if (!bgunQuickCount(quick->selection)
-			|| !bgunThrowFrom(HAND_LEFT, &gset, &pos, orientation, (s32)quick->age)) return;
+	if (!bgunQuickCount(quick->selection)) return;
+	if (pocket) laptopSetFixedAmmo(MODCAREER_POCKET_SENTRY_AMMO);
+	g_BgunPocketThrow = pocket;
+	const bool thrown = bgunThrowFrom(HAND_LEFT, &gset, &pos, orientation, (s32)quick->age);
+	g_BgunPocketThrow = false;
+	if (pocket) laptopSetFixedAmmo(0);
+	if (!thrown) return;
+	if (pocket) {
+		modCareerUsePocketSentry();
+		return;
+	}
 	if (gset.weaponnum == WEAPON_REMOTEMINE) quick->remoteplaced = true;
 	if (player->ammoheldarr[type] > 0) {
 		player->ammoheldarr[type]--;
@@ -12664,13 +12813,39 @@ void bgunQuickTick(bool allow, u32 buttons, u32 pressed)
 {
 	struct quickgrenade *quick = bgunQuick();
 	struct player *player = g_Vars.currentplayer;
+	modRandomDebugTopUpThrowables();
 	if (!allow || player->isdead || player->gunctrl.passivemode || g_Vars.tickmode != TICKMODE_NORMAL
 			|| player->pausemode != PAUSEMODE_UNPAUSED || !bgunIsLoaded()) {
 		bgunQuickCancel();
 		return;
 	}
 	if (quick->phase == QUICK_IDLE) {
-		bgunQuickSelect((pressed & BUTTON_CYCLE_GRENADE) != 0);
+		// A tap of Cycle Quick Grenade cycles (on release); holding it opens the
+		// grenade picker, which works like the weapon radial menu.
+		if (buttons & BUTTON_CYCLE_GRENADE) {
+			if (pressed & BUTTON_CYCLE_GRENADE) {
+				quick->cycledown = true;
+				quick->cyclehold = 0;
+			}
+
+			if (quick->cycledown) {
+				quick->cyclehold += g_Vars.lvupdate60freal;
+
+				if (quick->cyclehold >= 15.0f) {
+					quick->cycledown = false;
+					amOpenGrenades();
+					return;
+				}
+			}
+
+			bgunQuickSelect(false);
+		} else if (quick->cycledown) {
+			quick->cycledown = false;
+			bgunQuickSelect(true);
+		} else {
+			bgunQuickSelect(false);
+		}
+
 		struct hand *primary = &player->hands[HAND_RIGHT];
 		if (primary->state == HANDSTATE_ATTACK && weaponHasFlag(primary->gset.weaponnum, WEAPONFLAG_THROWABLE)) {
 			return;
@@ -12693,8 +12868,8 @@ void bgunQuickTick(bool allow, u32 buttons, u32 pressed)
 				player->hands[h].modenext = HANDMODE_NONE;
 			}
 		}
-		s32 id = g_QuickWeapons[quick->selection];
-		if (!quick->models[quick->selection]) {
+		s32 id = bgunQuickShowId(quick->selection);
+		if (!quick->models[quick->selection] && quick->selection != QUICK_POCKET_SENTRY) {
 			quick->models[quick->selection] = bgunQuickLoad(weaponGetFileNum(id));
 		}
 		if (!player->gunctrl.handmodeldef && !quick->fallbackhands) {
@@ -12708,14 +12883,17 @@ void bgunQuickTick(bool allow, u32 buttons, u32 pressed)
 		quick->haspose = false;
 	}
 
-	struct weapon *weapon = weaponFindById(g_QuickWeapons[quick->selection]);
-	struct weaponfunc_throw *func = weapon->functions[bgunQuickFuncNum(g_QuickWeapons[quick->selection])];
-	struct guncmd *script = func->base.fire_animation;
+	struct weapon *weapon = weaponFindById(bgunQuickShowId(quick->selection));
+	struct weaponfunc_throw *func = weapon->functions[bgunQuickFuncNum(bgunQuickShowId(quick->selection))];
+	struct guncmd *script = bgunQuickScript(quick->selection, func);
 	f32 previous = quick->frame;
-	f32 end = animGetNumFrames(script->unk02) - 1;
+	f32 end = bgunQuickEndFrame(quick->selection, script);
 	quick->frame += g_Vars.lvupdate60freal;
 	quick->age += g_Vars.lvupdate60freal;
 	if (quick->phase == QUICK_RECOVERY) {
+		if (quick->selection == QUICK_POCKET_SENTRY && previous < POCKET_CLICK_FRAME && quick->frame >= POCKET_CLICK_FRAME) {
+			sndStart(var80095200, SFX_04F8, NULL, -1, -1, -1, -1, -1);
+		}
 		if (quick->frame >= end) {
 			u8 reload = quick->reloadmask;
 			bgunQuickCancel();
@@ -12736,7 +12914,7 @@ void bgunQuickTick(bool allow, u32 buttons, u32 pressed)
 			quick->pinned = true;
 			break;
 		case GUNCMD_PLAYSOUND:
-			if (previous < cmd->unk02) sndStart(var80095200, cmd->unk04, NULL, -1, -1, -1, -1, -1);
+			if (previous < cmd->unk02 || (previous == 0 && cmd->unk02 == 0)) sndStart(var80095200, cmd->unk04, NULL, -1, -1, -1, -1, -1);
 			break;
 		case GUNCMD_WAITFORZRELEASED:
 			if (quick->released || expired) {
@@ -13769,8 +13947,8 @@ Gfx *bgunDrawHud(Gfx *gdl)
 		s32 selection = bgunQuick()->selection;
 		s32 count = bgunQuickCount(selection);
 		char label[80];
-		const char *name = bgunGetName(g_QuickWeapons[selection]);
-		snprintf(label, sizeof(label), "%.*s x%d\n", (int)strcspn(name, "\r\n"), name, count);
+		bgunQuickGetLabel(selection, label, sizeof(label) - 2, NULL, false);
+		strcat(label, "\n");
 		textMeasure(&textheight, &textwidth, label, g_CharsHandelGothicXs, g_FontHandelGothicXs, 0);
 		bool align = playercount == 1 || (playercount == 2 && optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL);
 		if (align) {

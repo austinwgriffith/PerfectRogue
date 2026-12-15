@@ -9,6 +9,7 @@
 #include "guardvoice.h"
 #include "lib/snd.h"
 #include "game/file.h"
+#include "game/modrandom.h"
 #ifdef PD_GRAVITY
 #include "gravity.h" // MOD: gravity
 #endif
@@ -507,7 +508,7 @@ static void ragdollScream(struct ragdoll *rd)
 
 	// Women: Cassandra's screams as she dies in Attack Ship, an MP3. The
 	// game plays one MP3 at a time, so not over a voice line (no scream)
-	if (CHRRACE(chr) == RACE_HUMAN && !g_HeadsAndBodies[chr->bodynum].ismale && sndIsPlayingMp3()) {
+	if (CHRRACE(chr) == RACE_HUMAN && modRandomVoiceIsFemale(chr->bodynum, chr->headnum) && sndIsPlayingMp3()) {
 		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d would scream (%.1f s in the air) but a voice line is playing", RD_RDCHRNUM(rd), rd->screamair);
 		return;
 	}
@@ -519,7 +520,8 @@ static void ragdollScream(struct ragdoll *rd)
 	psStopSound(prop, PSTYPE_CHRCHOKE, 0);
 
 	if (CHRRACE(chr) == RACE_HUMAN) {
-		if (g_HeadsAndBodies[chr->bodynum].ismale) {
+		// MOD: a female face has the female scream whatever body it stands on
+		if (!modRandomVoiceIsFemale(chr->bodynum, chr->headnum)) {
 			if (rngRandom() % RD_SCREAM_WAVCHANCE == 0 && rdWavAvailable(RDWAV_SCREAM)) {
 				// At the body and following it, as loud as the game's scream there
 				rdWavPlay(RDWAV_SCREAM, prop, SFX_M1_SCREAM);

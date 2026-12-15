@@ -3781,6 +3781,155 @@ static struct cmmesh *cmHeadBankMesh(s32 headnum)
 	return slot >= 0 ? &g_CmBankMeshes[slot] : NULL;
 }
 
+// Only stock, unnamed human outfits with a separate head socket.
+// Keep order stable: these offsets are used by packed stage characters.
+// -1 reserves retired slots so later uniforms retain their IDs.
+static const s16 fitBodies[] = {
+    BODY_AREA51GUARD, BODY_OVERALL, BODY_DDSHOCK, -1, BODY_STRIPES,
+    BODY_OFFICEWORKER, BODY_OFFICEWORKER2, BODY_DD_LABTECH, BODY_DD_SECGUARD,
+    BODY_DD_GUARD, BODY_DD_SHOCK_INF, BODY_BIOTECH, BODY_FBIGUY, BODY_CIAGUY,
+    BODY_A51TROOPER, BODY_A51AIRMAN, -1, BODY_STEWARD, BODY_NSA_LACKEY,
+    BODY_PRES_SECURITY, BODY_G5_GUARD, BODY_PELAGIC_GUARD, BODY_G5_SWAT_GUARD,
+    BODY_ALASKAN_GUARD, BODY_DDSNIPER, BODY_PILOTAF1, -1, BODY_CISOLDIER
+};
+_Static_assert(GUARD_FIT_FIRST + ARRAYCOUNT(fitBodies) <= NUM_HEADSANDBODIES, "guard rows");
+
+s32 guardFitBase(s32 body)
+{
+    u32 i = (u32)body - GUARD_FIT_FIRST;
+    return i < ARRAYCOUNT(fitBodies) && fitBodies[i] >= 0 ? fitBodies[i] : body;
+}
+
+s32 guardFitVariant(s32 body)
+{
+    for (s32 i = 0; i < ARRAYCOUNT(fitBodies); i++) {
+        if (body >= 0 && fitBodies[i] == body) return GUARD_FIT_FIRST + i;
+    }
+    return -1;
+}
+
+static void fitInitRows(void)
+{
+    for (s32 i = 0; i < ARRAYCOUNT(fitBodies); i++) {
+        if (fitBodies[i] < 0) continue;
+        struct headorbody *row = &g_HeadsAndBodies[GUARD_FIT_FIRST + i];
+        int base = (i == 5 || i == 7 || i == 18 || i == 19 || i == 25) ? BODY_DARK_AF1 :
+            (i == 14 || i == 21) ? BODY_DARK_LEATHER :
+            (i == 12 || i == 13) ? BODY_DARK_TRENCH : BODY_DARK_COMBAT;
+        *row = g_HeadsAndBodies[base];
+        row->modeldef = NULL;
+        row->ismale = false;
+    }
+}
+
+
+// Preserve the female bind pose. Mark clothing in the model's own vertex
+// stream so duplicate vertices at UV boundaries share one fabric projection.
+// flags store a five-bit fitBodies index and panel group. The UV pair
+// carries one RGB555 skin tone and either a torso offset or a joint index.
+_Static_assert(ARRAYCOUNT(fitBodies) <= 32, "uniform slot field");
+struct uniformctx {
+    struct modeldef *modeldef;
+    int slot;
+};
+static void fitDl(struct uniformctx *ctx, struct modelnode *node, Gfx *dl, Vtx *vs, int nv)
+{
+    float off[3];
+    cmNodeRest(node, off);
+    int part = -1;
+    struct modelnode *joint = cmFindNodeByAnyMtx(ctx->modeldef->rootnode, cmNearestMtx(node), 0);
+    for (int n = 0; n < 8192; n++, dl++) {
+        s8 op = (s8)dl->dma.cmd;
+        if (op == (s8)G_ENDDL || op == (s8)G_DL) break;
+        if (op == (s8)G_MTX) {
+            int idx = (UNSEGADDR(dl->words.w1) & 0xffffff) / sizeof(Mtxf);
+            struct modelnode *m = cmFindNodeByAnyMtx(ctx->modeldef->rootnode, idx, 0);
+            if (m) { joint = m; cmNodeRest(m, off); }
+        }
+        if (op != (s8)G_VTX) continue;
+        if (!joint) continue;
+        part = (joint->type & 0xff) == MODELNODETYPE_CHRINFO
+            ? joint->rodata->chrinfo.animpart : joint->rodata->position.part;
+        int start = (UNSEGADDR(dl->words.w1) & 0xffffff) / sizeof(Vtx);
+        int count = (dl->bytes[GFX_W0_BYTE(1)] >> 4) + 1;
+        for (int j = start; j < start + count && j < nv; j++) {
+            Vtx *p = vs + j;
+
+            if (part < 0 || part > 14) continue;
+            // A shared point can occur in multiple display lists.
+            // Use the same tag as the renderer so this also handles
+            // shared vertices in alternate levels of detail.
+            if (p->flags >= 128 && p->flags < 224 && p->t >= -29100 && p->t <= -28500) continue;
+            int slot = ctx->slot;
+            // Raise the security skirt's hem while keeping hip and knee anchors fixed.
+            if ((slot == 18 || slot == 19) && (part == 9 || part == 10)) {
+                int d = abs(p->x);
+                if (d > 80 && d < 440) {
+                    float lift = d <= 279 ? (d - 80) / 199.f : (440 - d) / 161.f;
+                    p->x += (p->x < 0 ? 1 : -1) * (int)lroundf(87.f * lift);
+                }
+            }
+            bool coat = slot == 12 || slot == 13;
+            bool open = slot == 8 || slot == 9 || slot == 14 || slot == 18 || slot == 19 || slot == 20 || slot == 21;
+            // Taper the flared trench at the knees, keeping the leg vertices.
+            if (coat && (part == 11 || part == 12)) {
+                if (abs(p->y)>80 || abs(p->z)>95 || (abs(p->x)>230 && abs(p->x)<335)) {
+                    p->y = lroundf(.76f * p->y);
+                    p->z = lroundf(.83f * p->z);
+                    if (abs(p->x)>230) p->x = p->x>0 ? 162 : -162;
+                }
+            }
+            if (open && slot != 14 && slot != 21 && part == 1 && p->y+off[1]>420 && abs(p->x)<75) {
+                // Flatten the raised combat collar around the neck joint.
+                p->x = lroundf(.79f*p->x);
+                p->z = lroundf(.77f*p->z);
+                p->y = lroundf(424-off[1]+.32f*(p->y+off[1]-420));
+            }
+            // The neck shares the collar map, never the pelvis material.
+            int panel = part == 1 || part == 2 ? 0 :
+                    part >= 3 && part <= 8 ? 32 : 64;
+            p->flags = 128 + panel + slot;
+            p->s = (24 << 10) | (17 << 5) | 13;
+            p->t = -29000 + (panel ? part : (int)lroundf(off[1]));
+        }
+    }
+}
+
+static void fitWalk(struct uniformctx *ctx, struct modelnode *node, s32 depth)
+{
+	for (; node && depth < 64; node = node->next) {
+		struct modelnode *child;
+
+		if ((node->type & 0xff) == MODELNODETYPE_DL) {
+			struct modelrodata_dl *rodata = &node->rodata->dl;
+
+			if (rodata->opagdl && rodata->vertices) {
+				Gfx *gdl = (Gfx *)((uintptr_t) rodata->colours + ((uintptr_t) UNSEGADDR(rodata->opagdl) & 0xffffff));
+				fitDl(ctx, node, gdl, rodata->vertices, rodata->numvertices);
+
+				if (rodata->xlugdl) {
+					gdl = (Gfx *)((uintptr_t) rodata->colours + ((uintptr_t) UNSEGADDR(rodata->xlugdl) & 0xffffff));
+					fitDl(ctx, node, gdl, rodata->vertices, rodata->numvertices);
+				}
+			}
+		}
+
+		child = cmNodeChild(node, false);
+
+		if (child) {
+			fitWalk(ctx, child, depth + 1);
+		}
+	}
+}
+
+static void fitGuard(struct modeldef *def, int slot)
+{
+    struct uniformctx ctx = {0};
+    ctx.modeldef = def;
+    ctx.slot = slot;
+    fitWalk(&ctx, def->rootnode, 0);
+}
+
 void customModelOnBodyLoaded(s32 bodynum, struct modeldef *modeldef)
 {
 	s32 i;
@@ -3788,6 +3937,8 @@ void customModelOnBodyLoaded(s32 bodynum, struct modeldef *modeldef)
 	if (!modeldef || bodynum < 0 || bodynum >= ARRAYCOUNT(g_HeadsAndBodies)) {
 		return;
 	}
+
+	if (guardFitBase(bodynum) != bodynum && modeldef->skel == &g_SkelChr) fitGuard(modeldef, bodynum - GUARD_FIT_FIRST);
 
 	if (sysArgCheck("--custommodel-dump") && bodynum < ARRAYCOUNT(g_CmDumped) && !g_CmDumped[bodynum]
 			&& modeldef->skel == &g_SkelChr) {
@@ -4114,13 +4265,16 @@ void customModelShotTick(void)
 {
 	static const f32 turns[] = { 0.0f, 0.6f, 1.5707964f, 3.1415927f };
 	const char *prefix = sysArgGetString("--custommodel-shot");
+	bool preview = sysArgCheck("--custommodel-preview");
+	s32 shotstart = preview ? 45 : CMSHOT_START;
+	s32 shotgap = preview ? 12 : CMSHOT_GAP;
 	struct player *player = g_Vars.currentplayer;
 	s32 frame = g_Vars.lvframenum;
 	s32 shot;
 
 	customModelDumpHeadsTick();
 
-	if (!prefix || !player || !player->prop) {
+	if ((!prefix && !preview) || !player || !player->prop) {
 		return;
 	}
 
@@ -4139,7 +4293,7 @@ void customModelShotTick(void)
 
 	frame = frame - g_CmShotStart + 30;
 
-	if (frame < CMSHOT_START - 30) {
+	if (frame < shotstart - 30) {
 		return;
 	}
 
@@ -4150,7 +4304,7 @@ void customModelShotTick(void)
 		for (i = 0; i < g_NumChrSlots; i++) {
 			struct chrdata *chr = &g_ChrSlots[i];
 
-			if (chr->chrnum >= 0 && chr->prop && chr->model && cmIsCustomBody(chr->bodynum)) {
+			if (chr->chrnum >= 0 && chr->prop && chr->prop != player->prop && chr->prop->type == PROPTYPE_CHR && chr->model && cmIsCustomBody(chr->bodynum)) {
 				f32 dx = chr->prop->pos.x - player->prop->pos.x;
 				f32 dz = chr->prop->pos.z - player->prop->pos.z;
 
@@ -4162,7 +4316,7 @@ void customModelShotTick(void)
 		}
 
 		if (g_CmShotChr == NULL) {
-			if (frame > CMSHOT_START + 200) {
+			if (frame > shotstart + 200) {
 				sysLogPrintf(LOG_WARNING, "customModel: shot: no chr with a custom body");
 				exit(1);
 			}
@@ -4174,9 +4328,9 @@ void customModelShotTick(void)
 				g_HeadsAndBodies[BODY_DARK_COMBAT].scale * 0.10000001f);
 	}
 
-	shot = (frame - CMSHOT_START) / CMSHOT_GAP;
+	shot = (frame - shotstart) / shotgap;
 
-	if (shot >= (s32) ARRAYCOUNT(turns)) {
+	if (prefix && shot >= (s32) ARRAYCOUNT(turns)) {
 		sysLogPrintf(LOG_NOTE, "customModel: shot: done");
 		exit(0);
 	}
@@ -4203,7 +4357,7 @@ void customModelShotTick(void)
 		}
 
 		face = atan2f(player->prop->pos.x - pos.x, player->prop->pos.z - pos.z);
-		face += turns[shot < 0 ? 0 : shot];
+		face += turns[!prefix || shot < 0 ? 0 : shot];
 
 		if (face >= 6.2831855f) {
 			face -= 6.2831855f;
@@ -4212,7 +4366,7 @@ void customModelShotTick(void)
 		chrStop(chr);
 		chrMoveToCheckedPos(chr, &pos, player->prop->rooms, face);
 
-		if (shot >= 0 && frame == CMSHOT_START + shot * CMSHOT_GAP + CMSHOT_GAP - 5) {
+		if (prefix && shot >= 0 && frame == shotstart + shot * shotgap + shotgap - 5) {
 			char path[512];
 			snprintf(path, sizeof(path), "%s-%d.bmp", prefix, shot);
 			gfx_request_screenshot(path);
@@ -4967,7 +5121,7 @@ static struct cmskinmodel *cmSkinOf(struct modeldef *modeldef, s32 palettebody)
 }
 
 struct cmtintedtexture {
-	const struct cmtex *source;
+	const void *source;
 	u32 tint;
 	struct cmtintedtexture *next;
 	u8 pixels[];
@@ -4977,6 +5131,7 @@ static struct cmtintedtexture *g_CmTintedTextures;
 
 void customModelStageReset(void)
 {
+	fitInitRows();
 	// Modeldefs and pooled textures are freed with the stage, and their
 	// addresses come round again
 	memset(g_CmSkinCache, 0, sizeof(g_CmSkinCache));
@@ -5079,8 +5234,90 @@ static u8 *cmTintSkinPalette(const struct tex *tex, u16 mask, const f32 *ratio)
 	return copy;
 }
 
+// Stock fitted uniforms share hand and neck atlases. Isolate the skin
+// palette entries, including highlights that are nearly neutral. Never
+// infer exposed skin from the colour of a uniform (e.g. brown FBI suits).
+static u8 *cmFitSkinTexture(const struct tex *tex, const f32 *target)
+{
+    if (!tex || tex->srcmod || tex->hasloddata
+            || tex->lutmodeindex != (G_TT_RGBA16 >> G_MDSFT_TEXTLUT)) return NULL;
+
+    static const f32 neck[] = {.64f, .50f, .43f};
+    static const f32 hand[] = {.57f, .46f, .38f};
+    static const f32 forearm[] = {.73f, .65f, .58f};
+    static const f32 trooper[] = {.75f, .57f, .50f};
+    static const f32 g5[] = {.87f, .58f, .45f};
+    const f32 *base = neck;
+    u16 mask = 0xffff;
+    bool indexed8 = false;
+    switch (tex->texturenum) {
+    case 0x346: case 0x347: case 0x348: case 0x349: case 0x34a: case 0x34b: {
+        int slot = cmSkinPaletteSlot(BODY_DD_GUARD, tex);
+        if (slot < 0) return NULL;
+        mask = g_CmSkinPalettes[slot].skinmask;
+        base = hand;
+        break;
+    }
+    case 0x513: mask = 0xfffe; base = hand; break;
+    case 0x35e: base = forearm; break;
+    case 0x519: mask = 0x0150; base = trooper; break; // exposed edge below the sleeve
+    case 0x51a: base = trooper; break;
+    case 0x307: base = g5; break;
+    case 0x429: case 0x42e: case 0x52f: break;
+    case 0x342: case 0x4ce: mask = 0xe000; break;
+    case 0x35f: mask = 0x5650; break;
+    case 0x360: mask = 0x0156; break;
+    case 0x4c5: mask = 0x3fc0; break;
+    case 0x4f5: mask = 0x3fff; break;
+    case 0x5c9: mask = 0x0320; break;
+    case 0x42d: case 0x4b8: case 0x4f7: case 0x50a: case 0x53f:
+        indexed8 = true;
+        break;
+    default: return NULL;
+    }
+    if (tex->depth != (indexed8 ? G_IM_SIZ_8b : G_IM_SIZ_4b)) return NULL;
+
+    u32 tint = 0;
+    for (int c = 0; c < 3; c++) tint = (tint << 8) | (u32)(target[c]*255 + .5f);
+    for (struct cmtintedtexture *e = g_CmTintedTextures; e; e = e->next)
+        if (e->source == tex->data && e->tint == tint) return e->pixels;
+
+    int bytes = 0, w = tex->width, h = tex->height;
+    for (int lod = 0; lod < (tex->numlods ? tex->numlods : 1); lod++) {
+        int stride = indexed8 ? ALIGN8(w) : ALIGN16(w)/2;
+        bytes += ALIGN8(stride*h);
+        w = (w+1)/2;
+        h = (h+1)/2;
+    }
+    int count = tex->unk0a + 1;
+    struct cmtintedtexture *entry = calloc(1, sizeof(*entry) + bytes + 2*count + 16);
+    if (!entry) return NULL;
+    entry->source = tex->data;
+    entry->tint = tint;
+    memcpy(entry->pixels, tex->data, bytes + 2*count);
+    for (int i = 0; i < count; i++) {
+        u8 *p = entry->pixels + bytes + 2*i;
+        u16 old = p[0] << 8 | p[1], result = old & 1;
+        if (indexed8) {
+            // Mixed collar textures also contain neutral shirt and tie shades.
+            int r = old >> 11, g = (old >> 6) & 31, b = (old >> 1) & 31;
+            if (r <= g || g < b || r-b < 2) continue;
+        } else if (i >= 16 || !(mask & (1u << i))) continue;
+        for (int c = 0; c < 3; c++) {
+            int shift = 11 - 5*c;
+            float value = ((old >> shift) & 31) * target[c] / base[c];
+            result |= (u16)fminf(31, value + .5f) << shift;
+        }
+        p[0] = result >> 8;
+        p[1] = result;
+    }
+    entry->next = g_CmTintedTextures;
+    g_CmTintedTextures = entry;
+    return entry->pixels;
+}
+
 static void cmTintSkinTextures(struct model *model, s32 bodynum, bool haspalettes,
-		const struct cmskinmodel *body, const f32 *ratio, const f32 *maskedratio)
+		const struct cmskinmodel *body, const f32 *ratio, const f32 *maskedratio, const f32 *fitTone)
 {
 	u8 *textures[ARRAYCOUNT(g_CmSkinPalettes)] = { 0 };
 	s32 i;
@@ -5126,7 +5363,9 @@ static void cmTintSkinTextures(struct model *model, s32 bodynum, bool haspalette
 			custom = body->hasmaskedtextures ? cmFindCustomTexture(data) : NULL;
 			if (custom && custom->skinmask) {
 				pixels = cmTintMaskedTexture(custom, maskedratio);
-			} else if (haspalettes) {
+			} else if (fitTone) {
+                pixels = cmFitSkinTexture(cmFindTexByData(data), fitTone);
+            } else if (haspalettes) {
 				tex = cmFindTexByData(data);
 				slot = cmSkinPaletteSlot(bodynum, tex);
 				if (slot < 0) {
@@ -5172,6 +5411,10 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 	f32 ratio[3], maskedratio[3], target[3];
 	static const f32 bakedskin[3] = { .80f * .74f, .60f * .74f, .47f * .74f };
 	s32 i, k;
+	int slot = bodynum - GUARD_FIT_FIRST;
+    bool fitted = guardFitBase(bodynum) != bodynum;
+
+	bodynum = guardFitBase(bodynum);
 	bool hasPalettes = bodynum == BODY_DARK_LEATHER || bodynum == BODY_STEWARDESS
 		|| bodynum == BODY_FEM_GUARD || bodynum == BODY_DD_GUARD || bodynum == BODY_DD_SECGUARD;
 
@@ -5179,21 +5422,48 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 		return;
 	}
 
-	body = cmSkinOf(bodydef, hasPalettes ? bodynum : -1);
-
-	if (!body->skinfound && !body->hasmaskedtextures) {
-		return;
-	}
+	// Both scans use the same rotating cache. Copy the head tone before
+	// looking up the body, since the next lookup can evict the previous row.
 	if (!modHeadsSkinTone(headnum, target)) {
 		head = cmSkinOf(headdef, -1);
-		if (!head->skinfound) {
-			return;
-		}
+		if (!head->skinfound) return;
 		memcpy(target, head->skin, sizeof(target));
 	}
 
-	for (k = 0; k < 3; k++) {
-		ratio[k] = target[k] / (body->skin[k] > 0.02f ? body->skin[k] : 0.02f);
+	body = cmSkinOf(bodydef, hasPalettes ? bodynum : -1);
+	if (!fitted && !body->skinfound && !body->hasmaskedtextures) return;
+
+	if (fitted) {
+
+        // Keep necklines, exposed limbs and hosiery local
+        // to this actor even when two guards share their model definition.
+        int rgb = 0;
+        for (k=0; k<3; k++) rgb = (rgb<<5) | (int)lroundf(fminf(1,fmaxf(0,target[k]))*31);
+        for (i=0; i<body->numnodes; i++) {
+            struct modelnode *node = body->nodes[i];
+            union modelrwdata *rw = modelGetNodeRwData(model,node);
+            int n = node->rodata->dl.numvertices;
+            if (!rw || !rw->dl.vertices) continue;
+            Vtx *src = rw->dl.vertices;
+            for (int j=0; j<n; j++) {
+                // The shader decides which areas are exposed. Never change
+                // the colour data or UVs on an untagged vertex.
+                if (src[j].flags < 128 || src[j].flags >= 224 || (src[j].flags & 31) != slot
+                        || src[j].t < -29100 || src[j].t > -28500) continue;
+                if (src == node->rodata->dl.vertices) {
+                    Vtx *copy = mempAlloc(ALIGN16(n*sizeof(Vtx)), MEMPOOL_STAGE);
+                    if (!copy) return;
+                    memcpy(copy,src,n*sizeof(Vtx));
+                    rw->dl.vertices = src = copy;
+                }
+                src[j].s = rgb;
+            }
+        }
+        return;
+    }
+
+    for (k = 0; k < 3; k++) {
+        ratio[k] = target[k] / (body->skin[k] > 0.02f ? body->skin[k] : 0.02f);
 		ratio[k] = ratio[k] < 0.45f ? 0.45f : ratio[k] > 2.2f ? 2.2f : ratio[k];
 		maskedratio[k] = target[k] / bakedskin[k];
 		// Masked textures have a known bake reference. Use the full target
@@ -5207,7 +5477,7 @@ void customModelTintSkin(struct model *model, s32 bodynum, s32 headnum, struct m
 	}
 
 	if (hasPalettes || body->hasmaskedtextures) {
-		cmTintSkinTextures(model, bodynum, hasPalettes, body, ratio, maskedratio);
+		cmTintSkinTextures(model, bodynum, hasPalettes, body, ratio, maskedratio, NULL);
 	}
 
 	for (i = 0; i < body->numnodes; i++) {

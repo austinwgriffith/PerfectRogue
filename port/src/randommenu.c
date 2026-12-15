@@ -766,6 +766,18 @@ static char *menutextGauntletBest(struct menuitem *item)
 	return text;
 }
 
+/** Starting Mission: shown once "Proved your worth" is earned. Mission 9 starts as the debug option does. */
+static MenuItemHandlerResult menuhandlerGauntletStartMission(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	static const char *const names[] = { "Mission 1", "Mission 9" };
+	if (operation == MENUOP_CHECKHIDDEN) return !modCareerStartMissionUnlocked();
+	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = ARRAYCOUNT(names);
+	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)names[data->dropdown.value];
+	else if (operation == MENUOP_SET) g_ModCareerStartMission = data->dropdown.value;
+	else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = g_ModCareerStartMission == 1 ? 1 : 0;
+	return 0;
+}
+
 static struct menuitem g_GauntletItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Start Gauntlet", 0, menuhandlerGauntletStart },
@@ -774,6 +786,7 @@ static struct menuitem g_GauntletItems[] = {
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT,
 		(uintptr_t)&menutextGauntletBest, 0, NULL },
 	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Difficulty", 0, menuhandlerCombatMissionDifficulty },
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Starting Mission", 0, menuhandlerGauntletStartMission },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Maps", 0, (void *)&g_GauntletMissionDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
@@ -918,7 +931,7 @@ static struct menuitem g_GauntletPermItems[] = {
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Kept for the rest of the run.\n", 0, NULL },
 	PERMSLOT(0), PERMSLOT(1), PERMSLOT(2), PERMSLOT(3), PERMSLOT(4), PERMSLOT(5), PERMSLOT(6),
-	PERMSLOT(7), PERMSLOT(8), PERMSLOT(9),
+	PERMSLOT(7), PERMSLOT(8), PERMSLOT(9), PERMSLOT(10),
 	{ MENUITEMTYPE_END },
 };
 
@@ -1115,6 +1128,7 @@ static struct menuitem g_GauntletInterItems[] = {
 	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
 	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
 	SUMMARYLINE, SUMMARYLINE,
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, // achievements earned (hidden when empty)
 	{ MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Continue", 0, menuhandlerGauntletInter },
@@ -1965,6 +1979,21 @@ GUARD_MODEL_DIALOG(g_KoTargetModels, MOD_MODEL_KO_TARGET, "KO Target Models");
 
 #include "appearance_presets.inc"
 
+static MenuItemHandlerResult guardGenderRatio(s32 op, struct menuitem *item, union handlerdata *data)
+{
+    static char labels[101][16];
+    if (op == MENUOP_GETOPTIONCOUNT) data->dropdown.value = 101;
+    else if (op == MENUOP_GETSELECTEDINDEX) data->dropdown.value = g_FemaleGuardPercent;
+    else if (op == MENUOP_SET) g_FemaleGuardPercent = data->dropdown.value;
+    else if (op == MENUOP_GETOPTIONTEXT) {
+        unsigned i = data->dropdown.value;
+        if (i > 100) return 0;
+        snprintf(labels[i], sizeof(labels[i]), "%u%% F / %u%% M", i, 100-i);
+        return (intptr_t)labels[i];
+    }
+    return 0;
+}
+
 static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_DROPDOWN, -1, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Preset", 0, menuhandlerRandomGuardModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Stage guards\n", 0, (void *)&g_StageGuardModels},
@@ -1975,6 +2004,8 @@ static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Co-op Partners\n", 0, (void *)&g_PartnerModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Kill target\n", 0, (void *)&g_KillTargetModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"KO target\n", 0, (void *)&g_KoTargetModels},
+	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
+    {MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Gender ratio", 0, guardGenderRatio},
 	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
     APPEARANCE_ACTIONS(AP_MODELS),
 	{MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL},
@@ -2139,7 +2170,7 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"All Super Shotguns", 0, menuhandlerRandomDebugShotguns },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
-		(uintptr_t)"Max grenades", 0, menuhandlerRandomDebugMaxGrenades },
+		(uintptr_t)"Unlimited throwables", 0, menuhandlerRandomDebugMaxGrenades },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"All guns. infinite ammo", 0, menuhandlerRandomDebugAllGuns },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
@@ -2684,9 +2715,24 @@ static struct menudialogdef g_PerfectRandomCreditsDialog = {
 	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
 };
 
+/** The Achievements page: a grid of framed icons; hover (or move the cursor) for the name and what it takes. */
+static struct menuitem g_AchievementsItems[] = {
+	{ MENUITEMTYPE_ACHIEVEMENTS, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT, L_OPTIONS_213, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_AchievementsDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Achievements", g_AchievementsItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
 static struct menuitem g_PerfectRandomMenuItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
 		(uintptr_t)"Gauntlet", 0, (void *)&g_GauntletMenuDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
+		(uintptr_t)"Achievements", 0, (void *)&g_AchievementsDialog },
 	{
 		MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,

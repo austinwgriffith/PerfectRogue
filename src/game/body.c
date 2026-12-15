@@ -517,52 +517,16 @@ bool bodyInitSpecialChr(struct chrdata *chr, s32 bodynum)
 // setupCreateProps(): a mod's guards that never appear show up here.
 struct bodyspawnstats g_BodySpawnStats;
 
-struct bodyfemalelook {
-	s16 body;
-	s16 head;
-};
-
-// The same matched Joanna rigs used for Perfect Dark style guards elsewhere.
-static const struct bodyfemalelook g_BodyFemaleGuardLooks[] = {
-	{ BODY_DARK_COMBAT, HEAD_DARK_COMBAT },
-	{ BODY_DARK_TRENCH, HEAD_DARK_COMBAT },
-	{ BODY_DARK_FROCK, HEAD_DARK_FROCK },
-	{ BODY_DARK_RIPPED, HEAD_DARK_FROCK },
-	{ BODY_DARK_AF1, HEAD_DARK_COMBAT },
-	{ BODY_DARK_LEATHER, HEAD_DARK_COMBAT },
-	{ BODY_DARK_NEGOTIATOR, HEAD_DARK_COMBAT },
-	{ BODY_DARKWET, HEAD_DARKAQUA },
-	{ BODY_DARKAQUALUNG, HEAD_DARKAQUA },
-	{ BODY_DARKSNOW, HEAD_DARK_SNOW },
-	{ BODY_DARKLAB, HEAD_DARK_COMBAT },
-};
 #endif
 
-/** Return a compatible female guard body for an ordinary male human rig. */
 s32 bodyFemaleGuardLook(s32 key, s32 bodynum, s32 *headnum)
 {
 #ifndef PLATFORM_N64
-	s32 look;
-	if (modRandomIsOn()) return -1; // respect the selected guard model
-
-	if (bodynum < 0 || bodynum >= NUM_HEADSANDBODIES
-			|| g_HeadsAndBodies[bodynum].filenum <= 0
-			|| !g_HeadsAndBodies[bodynum].ismale
-			|| bodyGetRace(bodynum) != RACE_HUMAN
-			|| g_HeadsAndBodies[bodynum].unk00_01) {
-		return -1;
-	}
-
-	look = key % ARRAYCOUNT(g_BodyFemaleGuardLooks);
-	if (look < 0) {
-		look += ARRAYCOUNT(g_BodyFemaleGuardLooks);
-	}
-
-	*headnum = g_BodyFemaleGuardLooks[look].head;
-	return g_BodyFemaleGuardLooks[look].body;
-#else
-	return -1;
+    // Randomized guards already rolled once when their pool was resolved.
+    if (!modRandomIsOn() && !customModelForcing() && guardFitVariant(bodynum) >= 0)
+        return modGuardVariant(bodynum, rngRandom() ^ (u32)key, headnum);
 #endif
+    return -1;
 }
 
 void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
@@ -596,7 +560,7 @@ void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
 
 		if (body >= 0) {
 			customModelPackBody(packed, body);
-			packed->headnum = headnum;
+			packed->headnum = modHeadsPack(headnum);
 		}
 	}
 #endif
@@ -662,7 +626,7 @@ void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex)
 	if (!g_HeadsAndBodies[bodynum].unk00_01) {
 		if (customModelForcing()) {
 			headnum = customModelForcedHead(bodyChooseHead(bodynum));
-		} else if (modRandomIsOn() && modHeadsUnpack(packed->headnum) != packed->headnum) {
+		} else if ((modRandomIsOn() || guardFitBase(bodynum) != bodynum) && modHeadsUnpack(packed->headnum) != packed->headnum) {
 			headnum = modHeadsUnpack(packed->headnum);
 		} else if (packed->headnum >= 0) {
 			headnum = packed->headnum;

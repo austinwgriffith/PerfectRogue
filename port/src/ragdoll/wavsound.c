@@ -61,8 +61,9 @@ struct rdwavvoice {
 #define GUARDVOICE_VARIANTS 8
 
 enum guardvoicecategory {
-	GUARD_ATTACK, GUARD_DAMAGE, GUARD_GRENADE, GUARD_SIGHT, GUARD_GREETING,
+	GUARD_ATTACK, GUARD_DAMAGE, GUARD_THROW, GUARD_GRENADE, GUARD_SIGHT, GUARD_GREETING,
 	GUARD_SEARCH, GUARD_QUESTION, GUARD_SURPRISE, GUARD_ACKNOWLEDGE, GUARD_TAUNT,
+	GUARD_FLANK, GUARD_RETREAT,
 	GUARD_CATEGORY_COUNT,
 };
 
@@ -73,6 +74,7 @@ static const struct {
 } g_GuardVoiceCategories[GUARD_CATEGORY_COUNT] = {
 	[GUARD_ATTACK]      = { "attack%d.wav",      "rpg_attack%d.wav",    GUARDVOICE_VARIANTS },
 	[GUARD_DAMAGE]      = { "damage%d.wav",      "rpg_damaged%d.wav",   GUARDVOICE_VARIANTS },
+	[GUARD_THROW]       = { "throw%d.wav",       "rpg_throw%d.wav",     GUARDVOICE_VARIANTS },
 	[GUARD_GRENADE]     = { "grenade.wav",       "rpg_fire.wav",        1 },
 	[GUARD_SIGHT]       = { "sight%d.wav",       "bright_hello%d.wav",  GUARDVOICE_VARIANTS },
 	[GUARD_GREETING]    = { "greeting%d.wav",    "bright_hey%d.wav",    GUARDVOICE_VARIANTS },
@@ -81,6 +83,8 @@ static const struct {
 	[GUARD_SURPRISE]    = { "surprise%d.wav",    "bright_gasp%d.wav",   GUARDVOICE_VARIANTS },
 	[GUARD_ACKNOWLEDGE] = { "acknowledge%d.wav", "bright_okay%d.wav",   GUARDVOICE_VARIANTS },
 	[GUARD_TAUNT]       = { "taunt%d.wav",       "bright_laugh%d.wav",  GUARDVOICE_VARIANTS },
+	[GUARD_FLANK]       = { "flank%d.wav",       "rpg_flank%d.wav",     GUARDVOICE_VARIANTS },
+	[GUARD_RETREAT]     = { "retreat%d.wav",     "rpg_retreat%d.wav",   GUARDVOICE_VARIANTS },
 };
 
 struct guardvoicepack {
@@ -488,6 +492,16 @@ bool guardVoiceTryReaction(struct chrdata *chr)
 
 bool guardVoiceTryQuip(struct chrdata *chr, s32 quip, s32 probability, s32 gap)
 {
+	return guardVoiceTryQuipEx(chr, quip, probability, gap, false);
+}
+
+/**
+ * force: a line the mod's own code asks for (a retreat, say): it skips the
+ * chatter gap, the chr's sound gap and the probability roll, and returns false
+ * when the pack has no clip so the caller can play the stock line.
+ */
+bool guardVoiceTryQuipEx(struct chrdata *chr, s32 quip, s32 probability, s32 gap, bool force)
+{
 	struct guardvoicepack *pack = guardVoiceForChr(chr, false);
 	if (!pack) return false;
 
@@ -501,8 +515,15 @@ bool guardVoiceTryQuip(struct chrdata *chr, s32 quip, s32 probability, s32 gap)
 		first = GUARD_SIGHT; break;
 	case QUIP_SHOTUNALERT: case QUIP_INJURED1: case QUIP_INJURED2: case QUIP_DIE:
 		first = GUARD_DAMAGE; count = 1; break;
-	case QUIP_GRENADE1: case QUIP_GRENADE2: case QUIP_GOFORALARM:
+	case QUIP_GRENADE2:
+		// the thrower: throw1-8.wav, or the single grenade.wav
+		first = GUARD_THROW; count = 2; break;
+	case QUIP_GRENADE1: case QUIP_GOFORALARM:
 		first = GUARD_GRENADE; count = 1; break;
+	case QUIP_FLANK:
+		first = GUARD_FLANK; count = 1; break;
+	case QUIP_RETREAT1: case QUIP_RETREAT2:
+		first = GUARD_RETREAT; count = 1; break;
 	case QUIP_SURPRISED: case QUIP_WARNFRIENDS: case QUIP_INSPECTBODY:
 		first = GUARD_SURPRISE; count = 1; break;
 	case QUIP_GUNJAMMED: case QUIP_LOSTGUN: case QUIP_GOTOCOVER1: case QUIP_GOTOCOVER2:
@@ -511,9 +532,9 @@ bool guardVoiceTryQuip(struct chrdata *chr, s32 quip, s32 probability, s32 gap)
 		first = GUARD_TAUNT; count = 1; break;
 	}
 	if (!guardVoiceFindClip(pack, first, count, 0)) return false;
-	if (g_Vars.lvframe60 < g_GuardChatterNext60
+	if (!force && (g_Vars.lvframe60 < g_GuardChatterNext60
 			|| (chr->soundgap && chr->soundtimer < chr->soundgap * TICKS(60))
-			|| rngRandom() % 256 >= probability) return true;
+			|| rngRandom() % 256 >= probability)) return true;
 	if (guardVoicePlay(chr, pack, first, count, false)) {
 		chr->soundtimer = 0;
 		chr->soundgap = gap;

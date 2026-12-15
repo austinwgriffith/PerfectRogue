@@ -298,6 +298,17 @@ s32 amGetFirstBuddyIndex(void)
 
 void amApply(s32 slot)
 {
+#ifndef PLATFORM_N64
+	if (g_AmMenus[g_AmIndex].grenades) {
+		if (slot > 4) {
+			slot--;
+		}
+
+		bgunQuickSetSelection(slot);
+		return;
+	}
+#endif
+
 	s32 numinvitems;
 	s32 invindex;
 	bool pass;
@@ -422,6 +433,37 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 	s32 modulo;
 	struct weaponfunc *prifunc;
 	struct weaponfunc *secfunc;
+
+#ifndef PLATFORM_N64
+	if (g_AmMenus[g_AmIndex].grenades) {
+		s32 have = 0;
+
+		strcpy(label, "");
+
+		if (slot == 4) {
+			strcpy(label, "Thrown");
+			return;
+		}
+
+		if (slot > 4) {
+			slot--;
+		}
+
+		if (slot < bgunQuickNumWeapons()) {
+			bgunQuickGetLabel(slot, label, 28, &have, true);
+
+			if (slot == bgunQuickGetSelection()) {
+				*flags |= AMSLOTFLAG_CURRENT;
+			}
+
+			if (have <= 0) {
+				*flags |= AMSLOTFLAG_NOAMMO;
+			}
+		}
+
+		return;
+	}
+#endif
 
 	switch (g_AmMenus[g_AmIndex].screenindex) {
 	case 0: // Weapon screen
@@ -770,6 +812,9 @@ void amOpen(void)
 {
 	if (g_Vars.currentplayer->gunctrl.passivemode == false) {
 		g_AmIndex = g_Vars.currentplayernum;
+#ifndef PLATFORM_N64
+		g_AmMenus[g_AmIndex].grenades = false;
+#endif
 		g_Vars.currentplayer->activemenumode = AMMODE_VIEW;
 		g_PlayersWithControl[g_Vars.currentplayernum] = false;
 		g_AmMenus[g_AmIndex].screenindex = 0;
@@ -783,6 +828,19 @@ void amOpen(void)
 		g_AmMenus[g_AmIndex].allbots = false;
 	}
 }
+
+#ifndef PLATFORM_N64
+/** The grenade picker: the radial menu with one slot per quick grenade. */
+void amOpenGrenades(void)
+{
+	if (g_Vars.currentplayer->gunctrl.passivemode == false) {
+		amOpen();
+		g_AmMenus[g_AmIndex].grenades = true;
+		amChangeScreen(0); // measures the slots again, now with the grenade labels
+		g_AmMenus[g_AmIndex].xradius = g_AmMenus[g_AmIndex].slotwidth + 5;
+	}
+}
+#endif
 
 void amClose(void)
 {

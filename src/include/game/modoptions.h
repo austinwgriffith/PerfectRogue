@@ -4,6 +4,8 @@
 #include "prcompat.h"
 #include <ultra64.h>
 #include "types.h"
+extern s32 g_FemaleGuardPercent;
+s32 modGuardVariant(s32 body, u32 roll, s32 *head);
 extern s32 g_RandomGuardModels[4]; // default, reinforcement, punishment, returning
 #define MOD_RANDOM_MODEL_POOL_SIZE 576
 enum {
