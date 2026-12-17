@@ -3,6 +3,7 @@
 // Each row of four outfits contains front, back and limb detail panels.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <vector>
 #include <zlib.h>
@@ -172,7 +173,10 @@ void chunk(Bytes& out,const char* tag,const Bytes& data){
     out.insert(out.end(),data.begin(),data.end());
     word(out,crc32(0,out.data()+start,4+data.size()));
 }
-int main(){
+#include "alternate.inc"
+int main(int argc,char** argv){
+    bool alternate=argc==2 && !std::strcmp(argv[1],"--alternate");
+    if(argc!=1 && !alternate)return 2;
     constexpr int W=768,H=864;
     Bytes pixels;
     auto put=[&](double v){pixels.push_back(byte(std::clamp(v,0.,1.)*255+.5));};
@@ -224,9 +228,10 @@ int main(){
             double skin=0;
             for(int a=0;a<3;++a)for(int b=0;b<3;++b){
                 vec3 pos((i%64+(a+.5)/3)*6-192,512-(j%96+(b+.5)/3)*6,side?-90:90);
-                vec3 base=paint(id,pos,0);
+                auto top=alternate?alternateTop:paint;
+                vec3 base=top(id,pos,0);
                 c+=base/9;
-                skin+=(paint(id,pos,1).x-base.x)/9;
+                skin+=(top(id,pos,1).x-base.x)/9;
             }
             c*=1+noise;
             put(c.x);put(c.y);put(c.z);put(1-skin/1.6);
@@ -239,7 +244,7 @@ int main(){
     Bytes compressed(n);
     if(compress2(compressed.data(),&n,pixels.data(),pixels.size(),9)!=Z_OK)return 1;
     compressed.resize(n);chunk(png,"IDAT",compressed);chunk(png,"IEND",{});
-    FILE* file=fopen("uniforms.png","wb");
+    FILE* file=fopen(alternate?"alternate.png":"uniforms.png","wb");
     if(!file)return 1;
     fwrite(png.data(),1,png.size(),file);
     return fclose(file);

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include "guardwardrobe.h"
 #include <cstdlib>
 #include <cstring>
 #include <cassert>
@@ -1328,7 +1329,7 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
             const int style = v->flags & 31;
             const int joint = v->flags < 160 ? 1 : (v->t + 29000) & 15;
             const float axial = joint & 1 ? v->x : -v->x;
-            const bool trench = style == 12 || style == 13;
+            const bool trench = !g_AlternateFemaleGuards && (style == 12 || style == 13);
             if (joint >= 9) {
                 const float knee = trench ? 460.f : 440.f;
                 d->clothPos[0] = axial + (joint >= 13 ? 824.f : joint >= 11 ? knee : 0.f);
@@ -1340,7 +1341,7 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
             d->clothPos[2] = v->z;
             // Reconstruct signed distance across the FBI coat before the
             // triangles spanning both legs interpolate their coordinates.
-            if (style == 12 && joint >= 9 && joint <= 12)
+            if (style == 12 && trench && joint >= 9 && joint <= 12)
                 d->clothPos[1] = (joint & 1 ? 1.f : -1.f) * (v->y + 81.f);
             // AF1 has red glove and shoulder accents in its vertex colours.
             // Preserve their shading without tinting the tank, shirt or skin.
@@ -1366,7 +1367,10 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
                 (joint >= 3 && joint <= 8 && (style == 14 || style == 18 || style == 21)) ||
                 (joint >= 9 && joint <= 12 && (style == 5 || style == 7 || style == 14 ||
                     style == 18 || style == 19 || style == 25));
-            if (!mixed && !(rsp.geometry_mode & G_LIGHTING)) {
+            if (g_AlternateFemaleGuards && !(rsp.geometry_mode & G_LIGHTING)) {
+                int shade = std::max<int>(d->color.r, std::max<int>(d->color.g, d->color.b));
+                d->color.r = d->color.g = d->color.b = 255 - (255 - shade) / 6;
+            } else if (!mixed && !(rsp.geometry_mode & G_LIGHTING)) {
                 int shade = std::max<int>(d->color.r, std::max<int>(d->color.g, d->color.b));
                 d->color.r = d->color.g = d->color.b = 255 - (255 - shade) / 4;
             }
@@ -1727,6 +1731,20 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
                     v -= 337.f;
                 }
                 material = ((v1->cloth & 31)*16 + (lower ? 0 : 3))*32768 + ((int)material & 32767);
+            } else if (v1->cloth == 192 + 14 && !g_AlternateFemaleGuards) {
+                // The trooper's hip and thigh share a panel tag but use
+                // different axes. Keep the belt off the outer shorts seams.
+                auto part = [](const LoadedVertex* corner) {
+                    return (int(corner->clothPos[3]) >> 15) & 15;
+                };
+                if (!part(v1) || !part(v2) || !part(v3)) {
+                    int joint = part(v_arr[i]);
+                    if (joint == 9 || joint == 10) {
+                        u = joint == 9 ? 84.f + pos[1] : -78.f - pos[1];
+                        v = -87.f - pos[0];
+                    }
+                    material = (14 * 16) * 32768 + ((int)material & 32767);
+                }
             }
             buf_vbo[buf_vbo_len++] = u;
             buf_vbo[buf_vbo_len++] = v;

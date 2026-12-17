@@ -1,6 +1,10 @@
 # Guard uniform artwork
 
-The renderer uses `uniforms.png` directly. CMake embeds it when building the game.
+The renderer uses `uniforms.png` by default. Set `Use alternate female guards=1`
+in the `[Mod]` section of `pd.ini` and restart to use `alternate.png` with the
+alternate body templates and clothing. Set the value to 0 to restore the
+default wardrobe. Both sets use the same body IDs and gender ratio.
+CMake embeds both atlases, and the renderer uploads only the selected one.
 Each active slot from `fitBodies` occupies 192 × 96 pixels in a grid four slots
 wide. Slots 3, 16 and 26 are unused. Each slot has three 64 × 96 panels.
 The 768 x 864 atlas ends with two rows of paired front and rear waist maps.
@@ -26,6 +30,12 @@ compiler and zlib, run the following commands.
 ```sh
 g++ -O2 -std=c++17 paint.cpp -lz -o paint
 ./paint
+./paint --alternate
 ```
 
-The painter runs offline. A normal game build uses the checked-in PNG alone.
+The first invocation regenerates only the default PNG. The second regenerates
+only the alternate PNG. The alternate torso patterns are in `alternate.inc`.
+Sleeves, skirts, shorts and boots use `port/fast3d/alternate_guard.inc`.
+Keep its skirt slots and hem height aligned with `alternateSkirt` and the
+hem adjustment in `src/game/modcustommodel.c`. A normal game build uses
+the PNG files without running the painter.

@@ -300,6 +300,22 @@ s32 configLoad(const char *fname)
 		} else if (token[0]) {
 			// probably a key=value pair; append key name to section name
 			snprintf(keyBuf, sizeof(keyBuf) - 1, "%s.%s", curSec, token);
+			// Allow spaces in registered labels, including the wardrobe switch.
+			char *eq = strchr(line, '=');
+			if (eq && eq > line && (size_t)(eq - lineBuf) <= CONFIG_MAX_SECNAME) {
+				char label[CONFIG_MAX_SECNAME + 1], full[sizeof(keyBuf)];
+				memcpy(label, lineBuf, eq - lineBuf);
+				label[eq - lineBuf] = '\0';
+				char *name = strTrim(label);
+				while (*name == ' ') ++name;
+				if (strchr(name, ' ')) {
+					snprintf(full, sizeof(full), "%s.%s", curSec, name);
+					if (configFindEntry(full)) {
+						strcpy(keyBuf, full);
+						line = eq;
+					}
+				}
+			}
 			// eat =
 			line = strParseToken(line, token, NULL);
 			if (token[0] != '=' || token[1] != '\0') {

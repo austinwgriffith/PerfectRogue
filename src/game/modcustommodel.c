@@ -31,6 +31,7 @@ static s32 g_CmHitTestShot = -1;
 #include "game/modeldef.h"
 #include "lib/dma.h"
 #include "game/modcustommodel.h"
+#include "guardwardrobe.h"
 #include "game/propobj.h"
 #include "lib/model.h"
 #include "game/modheads.h"
@@ -3808,6 +3809,12 @@ s32 guardFitVariant(s32 body)
     return -1;
 }
 
+static bool alternateSkirt(int slot)
+{
+    return slot == 5 || slot == 6 || slot == 7 || slot == 8 || slot == 12 ||
+        slot == 13 || slot == 15 || slot == 17 || slot == 18 || slot == 19 || slot == 25;
+}
+
 static void fitInitRows(void)
 {
     for (s32 i = 0; i < ARRAYCOUNT(fitBodies); i++) {
@@ -3816,6 +3823,8 @@ static void fitInitRows(void)
         int base = (i == 5 || i == 7 || i == 18 || i == 19 || i == 25) ? BODY_DARK_AF1 :
             (i == 14 || i == 21) ? BODY_DARK_LEATHER :
             (i == 12 || i == 13) ? BODY_DARK_TRENCH : BODY_DARK_COMBAT;
+        if (g_AlternateFemaleGuards)
+            base = alternateSkirt(i) ? BODY_DARK_AF1 : BODY_DARK_LEATHER;
         *row = g_HeadsAndBodies[base];
         row->modeldef = NULL;
         row->ismale = false;
@@ -3862,14 +3871,16 @@ static void fitDl(struct uniformctx *ctx, struct modelnode *node, Gfx *dl, Vtx *
             if (p->flags >= 128 && p->flags < 224 && p->t >= -29100 && p->t <= -28500) continue;
             int slot = ctx->slot;
             // Raise the security skirt's hem while keeping hip and knee anchors fixed.
-            if ((slot == 18 || slot == 19) && (part == 9 || part == 10)) {
+            if ((g_AlternateFemaleGuards ? alternateSkirt(slot) : (slot == 18 || slot == 19))
+                    && (part == 9 || part == 10)) {
                 int d = abs(p->x);
                 if (d > 80 && d < 440) {
                     float lift = d <= 279 ? (d - 80) / 199.f : (440 - d) / 161.f;
-                    p->x += (p->x < 0 ? 1 : -1) * (int)lroundf(87.f * lift);
+                    float shorten = g_AlternateFemaleGuards ? 136.f : 87.f;
+                    p->x += (p->x < 0 ? 1 : -1) * (int)lroundf(shorten * lift);
                 }
             }
-            bool coat = slot == 12 || slot == 13;
+            bool coat = !g_AlternateFemaleGuards && (slot == 12 || slot == 13);
             bool open = slot == 8 || slot == 9 || slot == 14 || slot == 18 || slot == 19 || slot == 20 || slot == 21;
             // Taper the flared trench at the knees, keeping the leg vertices.
             if (coat && (part == 11 || part == 12)) {
@@ -3879,7 +3890,7 @@ static void fitDl(struct uniformctx *ctx, struct modelnode *node, Gfx *dl, Vtx *
                     if (abs(p->x)>230) p->x = p->x>0 ? 162 : -162;
                 }
             }
-            if (open && slot != 14 && slot != 21 && part == 1 && p->y+off[1]>420 && abs(p->x)<75) {
+            if (!g_AlternateFemaleGuards && open && slot != 14 && slot != 21 && part == 1 && p->y+off[1]>420 && abs(p->x)<75) {
                 // Flatten the raised combat collar around the neck joint.
                 p->x = lroundf(.79f*p->x);
                 p->z = lroundf(.77f*p->z);

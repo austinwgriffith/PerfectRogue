@@ -306,6 +306,9 @@ int main(int argc, const char **argv)
 	return 0;
 }
 
+#include "guardwardrobe.h"
+int32_t g_AlternateFemaleGuards = 0;
+
 PD_CONSTRUCTOR static void gameConfigInit(void)
 {
 	configRegisterInt("Game.MemorySize", &g_OsMemSizeMb, 4, 2048);
@@ -344,6 +347,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.RandomRespawnPercent", &g_ModOptions.randomrespawnpercent, 0, 100);
 	configRegisterInt("Mod.RandomMaxGuards", &g_ModOptions.randommaxguards, MODALARM_GUARDS_MIN, MODALARM_GUARDS_MAX);
 	configRegisterInt("Mod.FemaleGuardPercent", &g_FemaleGuardPercent, 0, 100);
+	configRegisterInt("Mod.Use alternate female guards", &g_AlternateFemaleGuards, 0, 1);
 	configRegisterInt("Mod.RandomGuardModel", &g_RandomGuardModels[0], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomReinforcementModel", &g_RandomGuardModels[1], 0, modRandomModelMax() - 1);
 	configRegisterInt("Mod.RandomPunishmentModel", &g_RandomGuardModels[2], 0, modRandomModelMax() - 1);

@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include "guardwardrobe.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -546,6 +547,7 @@ bool coat=id==12||id==13;
 bool securitySkirt=id==18||id==19;
 bool skirt=id==5||id==25||securitySkirt;
 float skirtHem=securitySkirt?192.:279.;
+const float trooperHem=315.;
 bool shock=id==2||id==10;
 float x=vCloth.x,y=vCloth.y,z=vCloth.z,w=abs(x);
 vec3 ink=vec3(.065,.067,.09), silver=vec3(.66,.69,.72), gold=vec3(.75,.58,.23);
@@ -569,6 +571,12 @@ if(panel<32){
     fabricWeight=clamp(1.-exposed,0.,1.);
     clothColor=art.rgb+tone*exposed;
 }
+)uniform");
+        if (g_AlternateFemaleGuards) {
+            append_line(fs_buf, &fs_len,
+#include "alternate_guard.inc"
+            );
+        } else append_line(fs_buf, &fs_len, R"uniform(
 else if(panel<64){
     float sleeveDist=max(x,0.);
     float cuff=joint==7?sleeveDist-440.:joint==5?sleeveDist-216.:sleeveDist;
@@ -586,7 +594,7 @@ else if(panel<64){
     }
     if(id==22 && skinCode<5. && cuff<141.) clothColor=dye*(1.14+.24*cos(.12*cuff));
     if(id==22 && ((skinCode<5.&&cuff>176.)||(skinCode>=5.&&cuff<60.))) clothColor=vec3(.41,.41,.42);
-    if(id==14) clothColor=dye*(cuff>84.?.78:1.06);
+    if(id==14) clothColor=vec3(.647,.62,.505)*(cuff>84.?.78:1.06);
     if(id==4) clothColor=vec3(.056,.053,.079)+vec3(.026,.026,.052)*exp(-pow(abs(y)/21.,2.));
     if(id==9){
         clothColor=vec3(.135,.135,.195)*(1.+.19*cos(.158*(cuff+.33*y)));
@@ -693,9 +701,9 @@ if(panel==64){
         else clothColor=(id==25||id==19)?ink*1.32:mix(ink,tone,.46);
     }
     if(id==14 && skinCode>=9.){
-        clothColor=vec3(.53,.468,.32);
-        if(w>105.)clothColor*=.78;
-        if(w>119.)clothColor=tone*(.96+.06*clamp(z/60.,-1.,1.));
+        clothColor=vec3(.47,.445,.365);
+        if(w>trooperHem-14.)clothColor*=.78;
+        if(w>trooperHem)clothColor=tone*(.96+.06*clamp(z/60.,-1.,1.));
         if(w>755.)clothColor=ink*1.56;
     }
     if(joint>=9 && (id==4||id==9)){
@@ -734,7 +742,7 @@ if(panel==64 && joint>=13 && id!=11){
 // Use the third panel for fabric relief on sleeves, legs and coat hems.
 bool sleeve=panel==32 && joint<7 && id!=18 && id!=21 && (id!=14 || w<96.);
 bool leg=panel==64 && joint>=9 && joint<=12 && w<735.
-    && !(skirt && w>skirtHem) && !(id==7 && w>280.) && !(id==14 && w>119.);
+    && !(skirt && w>skirtHem) && !(id==7 && w>280.) && !(id==14 && w>trooperHem);
 bool leather=(panel==32 && joint>=7 && id!=18 && id!=21 && id!=14) || (panel==64 && joint>12);
 if(sleeve || leg || leather){
     // Fold a cylindrical unwrap at the inner and outer seams. Both
@@ -746,6 +754,7 @@ if(sleeve || leg || leather){
     vec2 uv=vec2(across,along*96.);
     uv=clamp(uv,vec2(.5),vec2(63.5,95.5));
     vec3 relief=SAMPLE_TEX(uUniforms,(origin+vec2(128.,0.)+uv)/atlasSize).rgb*2.;
+    if(id==14 && leg)relief.g=mix(1.,relief.g,.55*smoothstep(0.,155.,w));
     clothColor*=leg?relief.g:leather?relief.b:relief.r;
 }
 // The hip joint and the torso-to-hip triangles share a bind-space origin.
@@ -782,17 +791,19 @@ if(id==19 && joint==0){
 // Lift the uniform's diffuse midtones before the normal stage lighting
 // and fog. Leave bare legs, hosiery, and the skin tint untouched.
 if(joint>=9 && ((skirt && w>skirtHem && w<=804.) ||
-    (id==7 && w>280. && w<=806.) || (id==14 && w>119. && w<=755.))) fabricWeight=0.;
+    (id==7 && w>280. && w<=806.) || (id==14 && w>trooperHem && w<=755.))) fabricWeight=0.;
+)uniform");
+        append_line(fs_buf, &fs_len, R"uniform(
 float lift=.21;
 // Keep the darker workwear and tactical fabrics close to their original
 // midtones while retaining the detail recovered from vertex shading.
-if(id==0 || id==10) lift=joint>=9 && joint<=12?-.08:.05;
-if(id==1) lift=-.06;
-if(id==2 || id==6 || id==15) lift=.055;
+if(id==0 || id==10) lift=joint>=9 && joint<=12?-.28:-.20;
+if(id==1) lift=-.28;
+if(id==2 || id==6 || id==15) lift=-.20;
 if(id==20) lift=.06;
 if(id==8) lift=panel==0?.68:panel==32?.33:.04;
 if(id==19) lift=.58;
-if(id==24) lift=.19;
+if(id==24) lift=-.10;
 if(id==25) lift=.57;
 if(id==12 || id==13) lift=panel==0?.22:.04;
 if(id==14 && panel==0) lift=.36;
@@ -1438,8 +1449,12 @@ static void upload_guard_uniforms() {
     static const unsigned char png[] = {
 #include "guard_uniforms.inc"
     };
+    static const unsigned char alternate[] = {
+#include "alternate_uniforms.inc"
+    };
     int width, height;
-    unsigned char *pixels = stbi_load_from_memory(png, sizeof(png), &width, &height, nullptr, 4);
+    unsigned char *pixels = stbi_load_from_memory(g_AlternateFemaleGuards ? alternate : png,
+        g_AlternateFemaleGuards ? sizeof(alternate) : sizeof(png), &width, &height, nullptr, 4);
     if (!pixels || width != 768 || height != 864) sysFatalError("Invalid uniform atlas");
     GLuint texture;
     glGenTextures(1, &texture);

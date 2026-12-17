@@ -70,11 +70,10 @@ vec3 fieldTop(int id,double x,double y,double z,vec3 tone){
         return mix(c,black,smoothstep(402,412,y));
     }
     if(id==14){
-        // Cropped khaki field shirt, turned collar and twin pocket flaps.
-        double hem=136+.06*w;
-        if(y<hem)return tone*(.97-.09*wash(y-hem,8));
-        vec3 c(.74,.68,.51);
-        double light=.98+.06*sin(x*.04)+crease(y-hem-7,4);
+        // Tuck the khaki field shirt into the belt on the hip panel.
+        vec3 c(.60,.575,.466);
+        double light=.98+.06*sin(x*.04)+crease(y-76-.07*w,6)
+            +.48*crease(y-99-.29*w,10)*wash(w-85,41);
         if(!front)return c*(light+crease(y-342+.2*w,8));
         double opening=w-.44*(y-273);
         if(opening<0)return tone;
@@ -175,7 +174,11 @@ vec3 waist(int id,double x,double y,bool front){
         return c;
     }
     if(id==9)c=vec3(.11,.11,.156)*(1+crease(y+50-.22*w,6));
-    if(id==14)c=vec3(.53,.468,.32)*(1+crease(w-8,5)*wash(y,43)+crease(y+58-.59*w,6)*smoothstep(48,85,w));
+    if(id==14){
+        if(y>63+.02*w)return fieldTop(id,x,y,front?90:-90,0)*1.12;
+        // The hip panel receives more vertex light than the trouser legs.
+        c=vec3(.428,.405,.332)*(1+crease(w-8,5)*wash(y,43)+crease(y+58-.59*w,6)*smoothstep(48,85,w));
+    }
     if(id==24)c=vec3(.26,.21,.291)*(1+crease(y+44-.19*w,8));
     if(id==20||id==22){
         // G5's front and rear join in a broad gusset under the pelvis.

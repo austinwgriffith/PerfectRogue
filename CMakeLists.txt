@@ -471,6 +471,14 @@ add_custom_command(OUTPUT "${GUARD_INCLUDE}"
   DEPENDS "${GUARD_ART}" "${CMAKE_SOURCE_DIR}/tools/guardtextures/embed.cmake"
   VERBATIM)
 target_sources(pd PRIVATE "${GUARD_INCLUDE}")
+set(ALT_GUARD_ART "${CMAKE_SOURCE_DIR}/tools/guardtextures/alternate.png")
+set(ALT_GUARD_INCLUDE "${CMAKE_BINARY_DIR}/port/include/alternate_uniforms.inc")
+add_custom_command(OUTPUT "${ALT_GUARD_INCLUDE}"
+  COMMAND "${CMAKE_COMMAND}" "-DINPUT=${ALT_GUARD_ART}" "-DOUTPUT=${ALT_GUARD_INCLUDE}"
+          -P "${CMAKE_SOURCE_DIR}/tools/guardtextures/embed.cmake"
+  DEPENDS "${ALT_GUARD_ART}" "${CMAKE_SOURCE_DIR}/tools/guardtextures/embed.cmake"
+  VERBATIM)
+target_sources(pd PRIVATE "${ALT_GUARD_INCLUDE}")
 add_dependencies(pd pd_headers)
 target_link_libraries(pd ${LIBS})
 if(PD_PHYSICS)
