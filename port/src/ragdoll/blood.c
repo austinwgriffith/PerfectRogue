@@ -133,6 +133,24 @@ static bool rdBleeds(struct ragdoll *rd)
 	return race != RACE_ROBOT && race != RACE_DRCAROLL;
 }
 
+/**
+ * Perfect Rogue: whether this file makes the chr's pools (under its wounds, once it rests), so
+ * splat.c's own corpse pools (gore: splatCorpsePool) stay off for it. Only a ragdoll that
+ * bleeds here, and not a Combat Simulator body with Max Bodies on Vanilla (rdBloodTick leaves
+ * those to the game). Every other corpse, the distant NPCs' included (they never ragdoll),
+ * keeps Perfect Rogue's pools; so does a ragdoll with Wound Blood off.
+ */
+s32 ragdollBloodPoolsChr(struct chrdata *chr)
+{
+	struct ragdoll *rd = chr ? ragdollFindByChr(chr) : NULL;
+
+	if (rd == NULL || rd->knockedout || !rdBleeds(rd)) {
+		return false;
+	}
+
+	return !(g_Vars.normmplayerisrunning && ragdollBodiesVanilla());
+}
+
 // As the game's own splats: a Skedar's (and Mr. Blonde's) smoke
 static bool rdBloodSkedar(struct ragdoll *rd)
 {

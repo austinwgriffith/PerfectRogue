@@ -161,7 +161,12 @@ void splatTickChr(struct prop *prop)
 
 			if (thudframe != -1.0f && modelGetCurAnimFrame(chr->model) < thudframe) {
 				osSyncPrintf("SPLAT : Not Dead Enough %s%s%f", "", "", modelGetCurAnimFrame(chr->model));
-			} else if (chr->tickssincesplat > TICKS(30)) {
+			} else if (chr->tickssincesplat > TICKS(30)
+#ifdef PD_PHYSICS
+					// (CE v3's Wound Blood pools a ragdoll under its wounds itself: blood.c)
+					&& !ragdollBloodPoolsChr(chr)
+#endif
+					) {
 				splatCorpsePool(prop, chr, isskedar, attacker);
 			}
 		} else {

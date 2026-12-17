@@ -124,6 +124,7 @@ s32 ragdollBodyBlocksShot(struct chrdata *shooter, struct prop *targetprop, stru
 // MOD: gore - where on a ragdolled body a HITPART_* is (the middle of its limb), for the corpse's blood
 // pools (splat.c); 0 if the chr is not a ragdoll
 s32 ragdollGetHitpartPos(struct chrdata *chr, s32 hitpart, struct coord *out);
+s32 ragdollBloodPoolsChr(struct chrdata *chr); // blood.c: CE's Wound Blood pools this body (splat.c's own don't)
 
 // The ragdoll has come to rest (chrTickDie then switches to ACT_DEAD)
 s32 ragdollIsChrSettled(struct chrdata *chr);
