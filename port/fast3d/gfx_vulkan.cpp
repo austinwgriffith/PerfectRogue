@@ -59,6 +59,8 @@
 #include "gfx_rendering_api.h"
 #include "gfx_pc.h"
 #include "gfx_vulkan.h"
+#include "gfx_cloth_glsl.h" // Perfect Rogue: the uniforms' shading and the yellow blade (as gfx_opengl.cpp's)
+#include "guardwardrobe.h"  // (g_AlternateFemaleGuards)
 
 extern "C" {
 #include "system.h"
@@ -73,6 +75,9 @@ extern bool gfx_decal_cut;         // gfx_pc.cpp: decals cut to the level's tria
 extern bool gfx_xlu_depth_scope;   // gfx_opengl.cpp: the level's translucent surfaces (G_XLUDEPTH_EXT)
 extern float gfx_decal_raw_z[];    // gfx_pc.cpp: each decal vertex's depth before its pull
 extern "C" int32_t g_DecalClamp;   // port/src/video.c
+extern "C" unsigned char *gfx_uniforms_atlas_decode(int *width, int *height); // gfx_opengl.cpp
+extern "C" void gfx_uniforms_atlas_free(unsigned char *pixels);
+extern "C" int gfx_screenshot_write(const uint8_t *pixels, uint32_t w, uint32_t h, const char *path, uint32_t maxw); // gfx_opengl.cpp
 
 // Everything here has internal linkage: the OpenGL renderer has types of its own under some of
 // the same names (struct ShaderProgram, std::map instantiations of it)
@@ -93,13 +98,13 @@ namespace {
     X(vkCreateSemaphore) X(vkDestroySemaphore) \
     X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) \
     X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBuffer) X(vkDestroyBuffer) \
-    X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) \
+    X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) \
     X(vkCreateSampler) X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreatePipelineLayout) \
     X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) \
     X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdDraw) \
     X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias) X(vkCmdPushConstants) X(vkCmdPipelineBarrier) \
-    X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdClearAttachments) \
+    X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdClearAttachments) \
     X(vkCmdSetStencilReference) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
     X(vkQueuePresentKHR)
@@ -956,6 +961,10 @@ VkShaderModule vk_compile(const char *src, bool fragment, const char *what) {
     return m;
 }
 
+// Perfect Rogue: the guard uniforms' atlas (made by vk_uniforms_ready, with the textures below)
+extern int32_t vk_uniforms_slot, vk_uniforms_smp;
+bool vk_uniforms_ready(void);
+
 #define VK_PC_BLOCK \
     "layout(push_constant) uniform PC { int frame_count; float noise_scale; ivec2 tex; ivec2 smp; int flags; " \
     "float depth_cut; } pc;"
@@ -964,7 +973,7 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
     struct CCFeatures cc = { 0 };
     gfx_cc_get_features(shader_id0, shader_id1, &cc);
 
-    static char vs_buf[8192], fs_buf[32768];
+    static char vs_buf[8192], fs_buf[65536]; // (Perfect Rogue: the uniforms' shading is ~17 KB)
     size_t vs_len = 0, fs_len = 0;
     VkProgram prg;
     int loc = 0, vloc = 0;
@@ -984,6 +993,12 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
         vloc++;
     };
 
+    // Perfect Rogue: the guard uniforms' fabric (its vertices carry aCloth after the position, as
+    // gfx_pc.cpp writes them) and the Psychosis knife's yellow blade
+    const bool cloth_attr = (shader_id1 & SHADER_OPT_FIT_CLOTH) != 0;
+    const bool cloth = cloth_attr && cc.used_textures[0] && vk_uniforms_ready();
+    const bool yellow_blade = (shader_id1 & SHADER_OPT_YELLOW_BLADE) != 0;
+
     // Both stages
     append_line(vs_buf, &vs_len, "#version 450");
     append_line(vs_buf, &vs_len, VK_PC_BLOCK);
@@ -999,6 +1014,15 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
     append_line(fs_buf, &fs_len, "#define WRAP(x, low, high) mod((x)-(low), (high)-(low)) + (low)");
 
     attrib("vec4", "VtxPos", 4, 0);
+    if (cloth_attr) {
+        attrib("vec4", "Cloth", 4, 0);
+        if (cloth) {
+            varying("vec3", "Cloth");
+            varying("vec2", "Fabric");
+            fs_len += sprintf(fs_buf + fs_len, "#define SAMPLE_UNIFORMS(uv) texture(sampler2D(uTex[%d], uSmp[%d]), uv)\n",
+                              vk_uniforms_slot, vk_uniforms_smp);
+        }
+    }
     char name[32];
     for (int i = 0; i < 2; i++) {
         if (cc.used_textures[i]) {
@@ -1050,6 +1074,9 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
     }
     for (int i = 0; i < cc.num_inputs; i++) {
         vs_len += sprintf(vs_buf + vs_len, "    vInput%d = aInput%d;\n", i + 1, i + 1);
+    }
+    if (cloth) {
+        append_line(vs_buf, &vs_len, "    " GFX_CLOTH_GLSL_VS);
     }
     append_line(vs_buf, &vs_len, "    gl_Position = aVtxPos;");
     if (!vk_have_clip_control) {
@@ -1104,6 +1131,12 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
         }
     }
 
+    if (cloth) {
+        append_line(fs_buf, &fs_len, GFX_CLOTH_GLSL_1);
+        append_line(fs_buf, &fs_len, g_AlternateFemaleGuards ? GFX_CLOTH_GLSL_2_ALT : GFX_CLOTH_GLSL_2);
+        append_line(fs_buf, &fs_len, GFX_CLOTH_GLSL_3);
+    }
+
     // (from 0: a first cycle that adds COMBINED, as Clocktown's pool water does, reads it before
     // anything was put there - OpenGL drivers give 0, a Vulkan driver anything, and it was lost)
     append_line(fs_buf, &fs_len, cc.opt_alpha ? "    vec4 texel = vec4(0.0);" : "    vec3 texel = vec3(0.0);");
@@ -1125,6 +1158,12 @@ struct ShaderProgram *gfx_vk_create_and_load_new_shader(uint64_t shader_id0, uin
     }
     append_line(fs_buf, &fs_len, "    texel = WRAP(texel, -0.51, 1.51);");
     append_line(fs_buf, &fs_len, "    texel = clamp(texel, 0.0, 1.0);");
+    if (cloth) {
+        append_line(fs_buf, &fs_len, GFX_CLOTH_GLSL_AF1);
+    }
+    if (yellow_blade) {
+        append_line(fs_buf, &fs_len, GFX_YELLOW_BLADE_GLSL);
+    }
     if (cc.opt_fog) {
         append_line(fs_buf, &fs_len, cc.opt_alpha ? "    texel = vec4(mix(texel.rgb, vFog.rgb, vFog.a), texel.a);"
                                                   : "    texel = mix(texel, vFog.rgb, vFog.a);");
@@ -1562,12 +1601,17 @@ void gfx_vk_select_texture(int tile, uint32_t texture_id, bool linear_filter) {
 
 // (a new image every time: the upload runs before the frame's drawing, so an image that was
 // drawn with earlier this frame must not change under those draws)
+bool vk_upload_image(VkImg &img, const uint8_t *rgba32_buf, uint32_t width, uint32_t height, bool gen_mipmaps);
+
 void gfx_vk_upload_texture(const uint8_t *rgba32_buf, uint32_t width, uint32_t height, bool gen_mipmaps) {
     const VkBinding &b = vk_bound[vk_active_tile];
     if (vk_broken || b.kind != VK_BIND_TEXTURE || b.id >= vk_textures.size() || width == 0 || height == 0) {
         return;
     }
-    VkTex &t = vk_textures[b.id];
+    vk_upload_image(vk_textures[b.id].img, rgba32_buf, width, height, gen_mipmaps);
+}
+
+bool vk_upload_image(VkImg &img, const uint8_t *rgba32_buf, uint32_t width, uint32_t height, bool gen_mipmaps) {
     uint32_t mips = 1;
     if (gen_mipmaps) {
         for (uint32_t d = std::max(width, height); d > 1; d >>= 1) {
@@ -1575,29 +1619,29 @@ void gfx_vk_upload_texture(const uint8_t *rgba32_buf, uint32_t width, uint32_t h
         }
     }
     const VkCommandBuffer cb = vk_upload_cmd();
-    vk_image_destroy(t.img);
-    if (!vk_image_create(t.img, width, height, mips, VK_TEX_FORMAT,
+    vk_image_destroy(img);
+    if (!vk_image_create(img, width, height, mips, VK_TEX_FORMAT,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, true)) {
-        return;
+        return false;
     }
     VkBuffer sbuf;
     VkDeviceSize soff;
     uint8_t *sptr;
     const VkDeviceSize bytes = (VkDeviceSize)width * height * 4;
     if (!vk_ring_alloc(vk_slots[vk_slot].staging, bytes, 16, VK_STAGING_CHUNK, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &sbuf, &soff, &sptr)) {
-        return;
+        return false;
     }
     memcpy(sptr, rgba32_buf, bytes);
 
-    vk_barrier(cb, t.img.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vk_barrier(cb, img.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy region = {};
     region.bufferOffset = soff;
     region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     region.imageExtent = { width, height, 1 };
-    vkCmdCopyBufferToImage(cb, sbuf, t.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vkCmdCopyBufferToImage(cb, sbuf, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     int32_t mw = (int32_t)width, mh = (int32_t)height;
     for (uint32_t m = 1; m < mips; m++) {
-        vk_barrier(cb, t.img.image, VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vk_barrier(cb, img.image, VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkImageBlit blit = {};
         blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, 1 };
         blit.srcOffsets[1] = { mw, mh, 1 };
@@ -1605,13 +1649,35 @@ void gfx_vk_upload_texture(const uint8_t *rgba32_buf, uint32_t width, uint32_t h
         mh = std::max(mh / 2, 1);
         blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1 };
         blit.dstOffsets[1] = { mw, mh, 1 };
-        vkCmdBlitImage(cb, t.img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        vkCmdBlitImage(cb, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     }
     if (mips > 1) {
-        vk_barrier(cb, t.img.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        vk_barrier(cb, img.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
-    vk_barrier(cb, t.img.image, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    t.img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vk_barrier(cb, img.image, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return true;
+}
+
+// Perfect Rogue: the guard uniforms' atlas (gfx_opengl.cpp decodes it), made the first time a
+// shader needs it; its texture and sampler numbers are written into those shaders
+int32_t vk_uniforms_slot = -1, vk_uniforms_smp = 0;
+VkImg vk_uniforms_img;
+
+bool vk_uniforms_ready(void) {
+    if (vk_uniforms_slot < 0 && !vk_broken) {
+        int w = 0, h = 0;
+        unsigned char *pixels = gfx_uniforms_atlas_decode(&w, &h);
+        vk_uniforms_slot = 0;
+        if (vk_upload_image(vk_uniforms_img, pixels, (uint32_t)w, (uint32_t)h, false) && vk_uniforms_img.slot > 0) {
+            vk_uniforms_slot = vk_uniforms_img.slot;
+            vk_uniforms_smp = vk_get_sampler(true, 0, 0, 0, 1); // (linear, repeating: as the OpenGL renderer's)
+        } else {
+            sysLogPrintf(LOG_WARNING, "Vulkan: the guard uniforms' atlas could not be made: plain uniforms");
+        }
+        gfx_uniforms_atlas_free(pixels);
+    }
+    return vk_uniforms_slot > 0;
 }
 
 int vk_wrap(uint32_t cm) {
@@ -2864,7 +2930,52 @@ void gfx_vk_end_frame(void) {
 void gfx_vk_finish_render(void) {
 }
 
+// Perfect Rogue: screenshots (the level generator's load tests and room tours, gfx_pc.cpp's
+// gfx_request_screenshot): framebuffer fb_id's picture copied to a buffer the CPU reads, the GPU
+// waited for, and written as a BMP by gfx_opengl.cpp's writer (the rows are in OpenGL's order)
+int vk_screenshot(int fb_id, const char *path, uint32_t maxw) {
+    if (vk_broken || fb_id < 0 || fb_id >= (int)vk_fbs.size()) {
+        return 0;
+    }
+    VkFb &fb = vk_fbs[fb_id];
+    VkImg &img = vk_fb_picture(fb_id, fb.cur);
+    const uint32_t w = img.width, h = img.height;
+    if (!img.image || img.layout == VK_IMAGE_LAYOUT_UNDEFINED || w == 0 || h == 0 || w > 8192 || h > 8192) {
+        return 0;
+    }
+    VkBuf buf;
+    if (!vk_buffer_create(buf, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+        sysLogPrintf(LOG_WARNING, "Vulkan: no memory for a %ux%u screenshot", w, h);
+        return 0;
+    }
+    const VkImageLayout was = img.layout;
+    vk_image_to(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region = {};
+    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.imageExtent = { w, h, 1 };
+    vkCmdCopyImageToBuffer(vk_cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf.buf, 1, &region);
+    vk_image_to(img, was);
+    vk_wait_idle(); // (the frame so far submitted: what comes after it is recorded anew)
+
+    const bool bgr = img.format == VK_FORMAT_B8G8R8A8_UNORM || img.format == VK_FORMAT_B8G8R8A8_SRGB;
+    std::vector<uint8_t> rgb((size_t)w * h * 3);
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+        const uint8_t *q = buf.mapped + i * 4;
+        rgb[i * 3 + 0] = bgr ? q[2] : q[0];
+        rgb[i * 3 + 1] = q[1];
+        rgb[i * 3 + 2] = bgr ? q[0] : q[2];
+    }
+    vkUnmapMemory(vk_dev, buf.mem);
+    vkDestroyBuffer(vk_dev, buf.buf, NULL);
+    vkFreeMemory(vk_dev, buf.mem, NULL);
+    return gfx_screenshot_write(rgb.data(), w, h, path, maxw);
+}
+
 } // namespace
+
+extern "C" int gfx_vk_screenshot(int fb_id, const char *path, uint32_t maxw) {
+    return vk_screenshot(fb_id, path, maxw);
+}
 
 // ---------------------------------------------------------------------------------------------
 // What the window (gfx_sdl2.cpp) and the rest call (gfx_vulkan.h)
@@ -2971,6 +3082,7 @@ extern "C" void gfx_vk_set_swap_interval(int interval) {}
 extern "C" int gfx_vk_get_swap_interval(void) { return 0; }
 extern "C" void gfx_vk_present_mode_changed(void) {}
 extern "C" void gfx_vk_set_prop_mask(int mode) {}
+extern "C" int gfx_vk_screenshot(int fb_id, const char *path, uint32_t maxw) { return 0; }
 struct GfxRenderingAPI gfx_vulkan_api = {};
 
 #endif

@@ -1671,10 +1671,9 @@ static void gfx_sp_tri1_impl(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_id
     struct LoadedVertex* v3 = &rsp.loaded_vertices[vtx3_idx];
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
     // Guard triangles can share the blade base. Only tint complete blade faces.
-    // (Perfect Rogue, CE v3: the guard uniforms' shading and the yellow blade are in the OpenGL
-    // renderer's shaders only so far; on Vulkan those triangles draw as the game's own)
-    const bool pr_shaders = gfx_rapi == &gfx_opengl_api;
-    const bool yellow_blade = pr_shaders && (rsp.extra_geometry_mode & (G_KNIFE_TIP_HELD_EXT | G_KNIFE_TIP_WORLD_EXT))
+    // (Perfect Rogue: both renderers' shaders have the guard uniforms' shading and the yellow
+    // blade, from gfx_cloth_glsl.h)
+    const bool yellow_blade = (rsp.extra_geometry_mode & (G_KNIFE_TIP_HELD_EXT | G_KNIFE_TIP_WORLD_EXT))
         && v1->yellow_blade && v2->yellow_blade && v3->yellow_blade;
 
     if ((rsp.extra_geometry_mode & G_NO_CLIPPING_EXT) == 0) {
@@ -1840,7 +1839,7 @@ static void gfx_sp_tri1_impl(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_id
     }
 
     uint64_t cc_options = yellow_blade ? SHADER_OPT_YELLOW_BLADE : 0;
-    const bool cloth = pr_shaders && v1->cloth && v2->cloth && v3->cloth;
+    const bool cloth = v1->cloth && v2->cloth && v3->cloth;
     // Bridge faces cross local joint spaces. Give all three corners
     // one material to avoid interpolating unrelated section IDs.
     const bool bridge = cloth && (v1->cloth != v2->cloth || v1->cloth != v3->cloth);
@@ -3643,6 +3642,7 @@ uint32_t num_dls = 0;
 // MOD: screenshots for the level generator's load test (port/src/levelgenloadtest.c).
 // gfx_request_screenshot() asks for the next frame the game draws to be saved as a BMP.
 extern "C" int gfx_opengl_screenshot(int fb_id, uint32_t winw, uint32_t winh, const char *path, uint32_t maxw);
+extern "C" int gfx_vk_screenshot(int fb_id, const char *path, uint32_t maxw); // gfx_vulkan.cpp
 static char gfx_screenshot_path[512];
 static uint32_t gfx_screenshot_maxw = 0; // 0: the whole picture
 
@@ -3759,13 +3759,12 @@ extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
                 fb = game_framebuffer;
             }
         }
-        // (Perfect Rogue, CE v3: an OpenGL readback; the tours and load tests run with
-        // Video.Renderer=0 until Vulkan has one of its own)
+        // (on Vulkan, the window is framebuffer 0 of its own: the same numbers)
         if (gfx_rapi == &gfx_opengl_api) {
             gfx_opengl_screenshot(fb, gfx_current_window_dimensions.width, gfx_current_window_dimensions.height,
                                   gfx_screenshot_path, gfx_screenshot_maxw);
-        } else {
-            sysLogPrintf(LOG_WARNING, "GFX: no screenshot on the Vulkan renderer yet (%s): set Video.Renderer=0", gfx_screenshot_path);
+        } else if (!gfx_vk_screenshot(fb, gfx_screenshot_path, gfx_screenshot_maxw)) {
+            sysLogPrintf(LOG_WARNING, "GFX: the screenshot %s could not be taken", gfx_screenshot_path);
         }
         gfx_screenshot_path[0] = 0;
     }

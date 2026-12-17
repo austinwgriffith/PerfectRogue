@@ -95,7 +95,7 @@ else if(panel==32){
 if(panel>=32 && fabricWeight>0.){
     float along=panel==32?fract(w/224.):clamp(w/824.,0.,1.);
     vec2 uv=clamp(vec2(atan(y,max(abs(z),.01))*19.95+32.,along*96.),vec2(.5),vec2(63.5,95.5));
-    vec3 folds=SAMPLE_TEX(uUniforms,(origin+vec2(128.,0.)+uv)/atlasSize).rgb*2.;
+    vec3 folds=SAMPLE_UNIFORMS((origin+vec2(128.,0.)+uv)/atlasSize).rgb*2.;
     if(panel==32)clothColor*=folds.r;
     else if(joint>=9)clothColor*=w>745.?folds.b:folds.g;
 }
