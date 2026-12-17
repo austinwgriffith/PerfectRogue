@@ -2189,6 +2189,74 @@ const char *modloaderGetGameTitle(s32 index)
 	return index >= 0 && index < g_NumModGames ? g_ModGames[index] : "";
 }
 
+/**
+ * Perfect Rogue: folders of mods/ that only their own launchers use (--moddir: the port's
+ * replacement folders, files/ and textures/), never loaded at every start as data folder mods.
+ * Mods.LauncherOnly in pd.ini, names split by commas; the folder --moddir names this run is
+ * skipped too (it's loaded as the moddir already).
+ */
+static char g_ModLauncherOnly[512] = "mod_cspack,mod_mario,mod_ravine2";
+
+PD_CONSTRUCTOR static void modloaderLauncherOnlyConfigInit(void)
+{
+	configRegisterString("Mods.LauncherOnly", g_ModLauncherOnly, sizeof(g_ModLauncherOnly));
+}
+
+static bool modloaderIsLauncherOnly(const char *name)
+{
+	const char *moddir = sysArgGetString("--moddir");
+	const char *p = g_ModLauncherOnly;
+	const size_t len = strlen(name);
+
+	// the folders Perfect Rogue writes and reads itself: the level generator's files
+	// (levelgenstage.c) and the GoldenEye conversion (gelevels.c)
+	if (strcasecmp(name, "levelgen") == 0 || strcasecmp(name, "goldeneye") == 0) {
+		return true;
+	}
+
+	if (moddir && moddir[0]) {
+		const char *base = moddir + strlen(moddir);
+
+		while (base > moddir && (base[-1] == '/' || base[-1] == '\\')) {
+			base--; // (a trailing slash)
+		}
+
+		const char *end = base;
+
+		while (base > moddir && base[-1] != '/' && base[-1] != '\\') {
+			base--;
+		}
+
+		if ((size_t)(end - base) == len && strncasecmp(base, name, len) == 0) {
+			return true;
+		}
+	}
+
+	while (*p) {
+		while (*p == ',' || *p == ' ') {
+			p++;
+		}
+
+		const char *start = p;
+
+		while (*p && *p != ',') {
+			p++;
+		}
+
+		const char *end = p;
+
+		while (end > start && end[-1] == ' ') {
+			end--;
+		}
+
+		if ((size_t)(end - start) == len && len && strncasecmp(start, name, len) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 // the mods in a folder (folders with a mod.ini, ROM patches, folders with a patch or a project):
 // their names (allocated), how many, or -1 when the folder can't be opened
 static s32 modloaderListMods(const char *dir, char **names)
@@ -2205,6 +2273,11 @@ static s32 modloaderListMods(const char *dir, char **names)
 	while ((ent = readdir(d)) != NULL && numnames < MODS_MAX) {
 		if (ent->d_name[0] == '.' || ent->d_name[0] == '_') {
 			continue; // hidden, or parked with a leading underscore
+		}
+
+		if (modloaderIsLauncherOnly(ent->d_name)) {
+			sysLogPrintf(LOG_NOTE, "MODS: %s is for its own launcher only (Mods.LauncherOnly / --moddir): not loaded here", ent->d_name);
+			continue; // (Perfect Rogue)
 		}
 
 		char sub[FS_MAXPATH + 1];

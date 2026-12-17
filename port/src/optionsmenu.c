@@ -1387,6 +1387,9 @@ static MenuItemHandlerResult menuhandlerDecalLimit(s32 operation, struct menuite
 	case MENUOP_GETSLIDERLABEL:
 		if (data->slider.value <= 0) {
 			snprintf(data->slider.label, 64, "%s", modjpnText("Disable Decals"));
+		} else if (data->slider.value == ARRAYCOUNT(g_DecalLimitCounts) - 1) {
+			// (Perfect Rogue: the top is no limit but the level's memory: wallhitreset.c's gore pool)
+			snprintf(data->slider.label, 64, "Unlimited");
 		} else if (data->slider.value < ARRAYCOUNT(g_DecalLimitCounts)) {
 			sprintf(data->slider.label, "%d", g_DecalLimitCounts[data->slider.value]);
 		}

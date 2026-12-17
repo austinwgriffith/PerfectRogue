@@ -231,7 +231,7 @@ s32 ragdollShotPassesTri(const void *key, s32 sub, const f32 *a, const f32 *b, c
 	f32 e1[3], e2[3], n[3];
 	s32 i;
 
-	if (!pdphysIsReady() || g_Vars.stagenum >= STAGE_TITLE) {
+	if (!pdphysIsReady() || !STAGE_IS_LEVEL(g_Vars.stagenum)) {
 		return false;
 	}
 

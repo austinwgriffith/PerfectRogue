@@ -22,6 +22,7 @@
 #endif
 #include "platform.h"
 #include "system.h"
+s32 levelgenIsStage(s32 stagenum); // levelgenstage.c (Perfect Rogue)
 #endif
 
 struct texture *g_Textures;
@@ -2429,7 +2430,10 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 #ifdef PD_MODS
 			// MOD: mods - a texture changed or added by the ROM patch of the level being played
 			// (Perfect Rogue: the empty-slot test is in the game's own branch below)
-			s32 modtexlen = modloaderTextureLoad(g_TexNumToLoad, alignedcompbuffer, 4096);
+			// (Perfect Rogue: on a generated level its own textures, LGTEX_FIRST.., win over a mod's
+			// of the same number: CE's mods number theirs from the ROM's last up)
+			s32 modtexlen = levelgenIsStage(g_Vars.stagenum) && modTextureIsOwn(tablenum)
+					? 0 : modloaderTextureLoad(g_TexNumToLoad, alignedcompbuffer, 4096);
 #endif
 
 #ifndef PLATFORM_N64

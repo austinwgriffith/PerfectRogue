@@ -15,14 +15,17 @@
  * a row works because nothing about the stage is cached between loads.
  */
 
-#define LEVELGEN_STAGENUM 0x15 // free in stock Perfect Dark (nothing else uses it)
+// (was 0x15, free in stock Perfect Dark; CE v3's mods use 0x15 for the All in One Mod's first
+// stage and for custom levels past their list. 0x80-0x9f is used by neither: CE's mods stop at
+// 0x7f, Perfect Rogue's custom levels start at 0xa0)
+#define LEVELGEN_STAGENUM 0x9f
 
 #define LEVELGEN_SIZE_SMALL  0
 #define LEVELGEN_SIZE_MEDIUM 1
 #define LEVELGEN_SIZE_LARGE  2
 
 // Gives the stage its number, file slots and g_Stages row. Writes a default
-// level so a --boot-stage 0x15 works. Call after gelevelsInit().
+// level so a --boot-stage 0x9f works. Call after gelevelsInit().
 void levelgenStageInit(void);
 
 s32 levelgenIsStage(s32 stagenum);

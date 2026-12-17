@@ -23,7 +23,7 @@
 #include "platform.h"
 #include "config.h"
 #include "system.h"
-void gfx_texture_cache_clear(void); // port/fast3d/gfx_pc.cpp
+void videoResetTextureCache(void); // video.c (CE v3: through the render thread when it is on)
 
 #define HDTEXT_NUM_FONTS 5
 #define HDTEXT_FONT_CHARS 135
@@ -193,7 +193,7 @@ void hdtextpackSetEnabled(s32 enabled)
 
 	if (enabled != g_Enabled) {
 		g_Enabled = enabled;
-		gfx_texture_cache_clear(); // the glyphs already uploaded are the other kind
+		videoResetTextureCache(); // the glyphs already uploaded are the other kind
 	}
 }
 

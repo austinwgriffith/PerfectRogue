@@ -259,7 +259,7 @@ s32 nameBannerRadarPush(void)
 	s32 rx, ry, push;
 
 	if (!nameBannerSideSplit() || g_Vars.currentplayer == NULL || g_Vars.currentplayerstats == NULL
-			|| g_Vars.stagenum >= STAGE_TITLE || !g_CharsHandelGothicSm || !g_CharsHandelGothicXs) {
+			|| !STAGE_IS_LEVEL(g_Vars.stagenum) || !g_CharsHandelGothicSm || !g_CharsHandelGothicXs) {
 		return 0;
 	}
 
@@ -288,7 +288,7 @@ s32 nameBannerLeftAmmoLimit(void)
 	s32 lineh, y;
 
 	if (nameBannerSideSplit() || g_Vars.currentplayer == NULL || g_Vars.currentplayerstats == NULL
-			|| g_Vars.stagenum >= STAGE_TITLE || !g_CharsHandelGothicSm || !g_CharsHandelGothicXs) {
+			|| !STAGE_IS_LEVEL(g_Vars.stagenum) || !g_CharsHandelGothicSm || !g_CharsHandelGothicXs) {
 		return 0x7fff;
 	}
 
@@ -334,7 +334,7 @@ static Gfx *nameBannerDraw(Gfx *gdl, bool want)
 		return gdl;
 	}
 
-	if (!enabled || g_Vars.stagenum >= STAGE_TITLE || !g_CharsHandelGothicSm || !g_FontHandelGothicSm) {
+	if (!enabled || !STAGE_IS_LEVEL(g_Vars.stagenum) || !g_CharsHandelGothicSm || !g_FontHandelGothicSm) {
 		want = false;
 	}
 

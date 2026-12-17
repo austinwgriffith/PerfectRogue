@@ -155,7 +155,7 @@ int main(int argc, const char **argv)
 	patchInit(); // MOD: light patches - by joshuarwood (perfect_dark PR #722)
 	gelevelsInit(); // MOD: GoldenEye levels (mods/goldeneye, tools/geconvert)
 	customLevelsInit();
-	levelgenStageInit(); // MOD: level generator stage 0x15 (levelgenstage.c)
+	levelgenStageInit(); // MOD: level generator stage (LEVELGEN_STAGENUM, levelgenstage.c)
 
 	bool auditspawnfacing = sysArgCheck("--audit-spawn-facing");
 	if (auditspawnfacing && !sysArgGetString("--boot-stage")) {

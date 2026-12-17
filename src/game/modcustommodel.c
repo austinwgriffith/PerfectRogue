@@ -41,7 +41,7 @@ static s32 g_CmHitTestShot = -1;
 // stb_image, built into the port (port/src/hdtext.c)
 extern unsigned char *stbi_load_from_memory(const unsigned char *buffer, int len, int *x, int *y, int *comp, int req_comp);
 extern void stbi_image_free(void *retval_from_stbi_load);
-extern void gfx_texture_cache_delete(const u8 *orig_addr);
+extern void videoFreeCachedTexture(const void *texptr); // video.c (CE v3: through the render thread when it is on)
 
 #define CM_MAXBODIES   CUSTOMMODEL_MAX
 #define CM_MAXJOINTS   64
@@ -5152,7 +5152,7 @@ void customModelStageReset(void)
 	while (g_CmTintedTextures) {
 		struct cmtintedtexture *texture = g_CmTintedTextures;
 		g_CmTintedTextures = texture->next;
-		gfx_texture_cache_delete(texture->pixels);
+		videoFreeCachedTexture(texture->pixels);
 		free(texture);
 	}
 }
