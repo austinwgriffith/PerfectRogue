@@ -95,7 +95,7 @@ void optionsMenuInit();
  * framebuffer copies and settings) is queued for the renderer, in order, or run there
  * while the main thread waits. Off (0), the game runs as it always has.
  */
-s32 g_VideoRenderThread = 1; // (on by default)
+s32 g_VideoRenderThread = 0; // (Perfect Rogue: off by default for now - custom models and the HD text pack still touch the renderer from the game thread; CE v3 has it on)
 
 #include <SDL.h>
 #include "perflog.h"
