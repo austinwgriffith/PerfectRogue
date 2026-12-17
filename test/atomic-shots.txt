@@ -1,0 +1,8 @@
+-1500 0 -400 270 0 at_street_w
+1500 0 400 90 0 at_street_e
+-1650 400 -900 270 -5 at_bedroom_w
+-2350 0 -600 0 0 at_kitchen_w
+-2100 0 900 0 0 at_yard_w
+0 0 -1650 270 0 at_lane_n
+-2150 400 450 0 -20 at_balcony_w
+0 0 -1150 0 -10 at_island

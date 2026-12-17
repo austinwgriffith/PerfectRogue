@@ -1,0 +1,8 @@
+builder.exe
+preview/
+original/
+backup-tmp/
+history/
+draft.tmp
+request.json
+node.exe

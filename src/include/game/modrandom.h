@@ -98,6 +98,13 @@ bool modRandomExplosiveTint(struct chrdata *chr, s32 *colour); // Explosive Exit
 void modRandomOnSurrender(struct chrdata *chr); // a guard that gives up stays given up
 bool modRandomSurrenderBacksUp(struct chrdata *chr); // a disarmed guard that surrenders at once
 void modRandomOnDisarmed(struct chrdata *chr, bool shotgun); // handle a lost weapon
+// A guard's thrown grenade: it holds this fuse until its first impact, then burns MODRANDOM_GRENADE_LAND_240
+// (1/240 s: 2 s) on the ground. The two sounds are stock game sounds (swap the ids to taste).
+#define MODRANDOM_GRENADE_HOLD      0x40000000
+#define MODRANDOM_GRENADE_HOLD_MIN  0x20000000
+#define MODRANDOM_GRENADE_LAND_240  480
+#define MODRANDOM_SFX_GRENADE_PIN   SFX_RELOAD_DEFAULT
+#define MODRANDOM_SFX_GRENADE_LAND  SFX_HIT_METALOBJ_8089
 void modRandomOnNpcKill(struct chrdata *killer, struct chrdata *victim); // an NPC killed an enemy NPC: maybe a taunt
 void modRandomOnNpcShot(struct chrdata *chr); // a guard was hit: a chance to retreat to a post near the objective
 bool modRandomChrExplosionImmune(struct chrdata *chr); // the terrorist event's

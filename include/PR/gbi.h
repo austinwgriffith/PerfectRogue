@@ -998,6 +998,10 @@ typedef struct {
 	/*0x0a*/ s16 t;
 } Vtx;
 
+// Bind-space waist offsets for fitted uniform panels.
+#define FIT_CLOTH_LOW  0xd6
+#define FIT_CLOTH_HIGH 0xd8
+
 typedef union {
     u32 word;
     u8 bytes[4];

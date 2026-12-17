@@ -4684,6 +4684,19 @@ void weaponTick(struct prop *prop)
 			}
 		} else {
 			// Normal grenade
+#ifndef PLATFORM_N64
+			// MOD: a guard's grenade (thrown with the hold timer) waits for its first
+			// impact, then lies there for MODRANDOM_GRENADE_LAND_240 before it blows
+			if (modRandomIsOn() && weapon->timer240 > MODRANDOM_GRENADE_HOLD_MIN) {
+				bool landed = !(obj->hidden & OBJHFLAG_PROJECTILE) || obj->projectile->bouncecount > 0
+						|| weapon->timer240 < MODRANDOM_GRENADE_HOLD - 6 * 240; // (a 6 s cap in the air)
+
+				if (landed) {
+					weapon->timer240 = MODRANDOM_GRENADE_LAND_240;
+					psCreate(NULL, prop, MODRANDOM_SFX_GRENADE_LAND, -1, -1, 0, 0, PSTYPE_GENERAL, NULL, -1, NULL, -1, -1, -1, -1);
+				}
+			}
+#endif
 			weapon->timer240 -= g_Vars.lvupdate240;
 
 			if (weapon->timer240 < 0) {

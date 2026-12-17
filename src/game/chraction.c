@@ -12664,6 +12664,12 @@ void chrTickThrowGrenade(struct chrdata *chr)
 			|| (frame >= 1 && weaponprop && modelGetAnimNum(model) == ANIM_THROWGRENADE_NOPIN)
 			|| (frame >= 1 && weaponprop && modelGetAnimNum(model) == ANIM_THROWGRENADE_CROUCHING)) {
 		obj = weaponprop->obj;
+#ifndef PLATFORM_N64
+		// MOD: the pin comes out as the grenade shows up in the hand (once)
+		if ((obj->hidden & OBJHFLAG_GONE) && modRandomIsOn() && chr->prop) {
+			psCreate(NULL, chr->prop, MODRANDOM_SFX_GRENADE_PIN, -1, -1, 0, 0, PSTYPE_GENERAL, NULL, -1, NULL, -1, -1, -1, -1);
+		}
+#endif
 		obj->hidden &= ~OBJHFLAG_GONE;
 	}
 
@@ -12675,6 +12681,12 @@ void chrTickThrowGrenade(struct chrdata *chr)
 		objSetDropped(weaponprop, DROPTYPE_THROWGRENADE);
 		chr->hidden |= CHRHFLAG_DROPPINGITEM;
 		weapon->timer240 = TICKS(240);
+#ifndef PLATFORM_N64
+		// MOD: the fuse starts when the grenade lands (weaponTick)
+		if (modRandomIsOn()) {
+			weapon->timer240 = MODRANDOM_GRENADE_HOLD;
+		}
+#endif
 	}
 
 	frame2 = modelGetCurAnimFrame(model);

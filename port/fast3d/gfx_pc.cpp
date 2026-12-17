@@ -1338,6 +1338,10 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
             }
             d->clothPos[1] = v->y + (v->flags < 160 ? v->t + 29000 : 0);
             d->clothPos[2] = v->z;
+            // Reconstruct signed distance across the FBI coat before the
+            // triangles spanning both legs interpolate their coordinates.
+            if (style == 12 && joint >= 9 && joint <= 12)
+                d->clothPos[1] = (joint & 1 ? 1.f : -1.f) * (v->y + 81.f);
             // AF1 has red glove and shoulder accents in its vertex colours.
             // Preserve their shading without tinting the tank, shirt or skin.
             if ((style == 18 || style == 19) && !(rsp.geometry_mode & G_LIGHTING)) {
@@ -1352,6 +1356,19 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* verti
                 d->color.r = 213 + d->color.r / 7;
                 d->color.g = 213 + d->color.g / 7;
                 d->color.b = 213 + d->color.b / 7;
+            }
+            // The template has shadows and colour accents for its original
+            // clothes. Keep a little of the modelling on fully clothed parts.
+            // Mixed skin panels retain the original shade and use the atlas mask.
+            const bool mixed = (joint == 1 && (style == 5 || style == 8 || style == 9 ||
+                style == 12 || style == 13 || style == 14 || style == 18 || style == 19 ||
+                style == 20 || style == 21 || style == 25)) ||
+                (joint >= 3 && joint <= 8 && (style == 14 || style == 18 || style == 21)) ||
+                (joint >= 9 && joint <= 12 && (style == 5 || style == 7 || style == 14 ||
+                    style == 18 || style == 19 || style == 25));
+            if (!mixed && !(rsp.geometry_mode & G_LIGHTING)) {
+                int shade = std::max<int>(d->color.r, std::max<int>(d->color.g, d->color.b));
+                d->color.r = d->color.g = d->color.b = 255 - (255 - shade) / 4;
             }
             // 5 style bits + 4 joint bits + 15 RGB bits fit exactly in a float.
             d->clothPos[3] = (style * 16 + joint) * 32768 + (v->s & 32767);

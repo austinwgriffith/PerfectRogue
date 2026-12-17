@@ -1,0 +1,82 @@
+<!doctype html><meta charset="utf-8"><title>Perfect Rogue • Map Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151d;color:#e5edf7;font:14px Segoe UI,sans-serif;display:grid;grid-template:64px 1fr 40px / 1fr 300px;height:100vh;min-width:890px}
+header,footer{grid-column:span 2;display:flex;align-items:center;padding:0 20px;gap:8px;background:#171f2b}
+header{border-bottom:1px solid #303d50}strong{font-size:17px;margin-right:auto}strong b,small,footer{color:#75e8ce}
+button,input,select,textarea{background:#222e3e;border:1px solid #38485d;border-radius:6px;padding:8px 10px;color:inherit;font:inherit;min-width:0}
+button{cursor:pointer;font-weight:500}button:hover{border-color:#7eead3}.on{background:#76e4c8;color:#0a2330;font-weight:600}
+aside{padding:0 18px 20px;overflow:auto;background:#171f2b;border-left:1px solid #303d50}
+section{display:grid;grid-template-columns:1fr 1fr;gap:8px}section>*{min-width:0}label{display:grid;gap:4px;color:#b3c3d8;font-size:13px}input,select,textarea{width:100%;color:white}textarea{resize:vertical}
+h3{font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:#86a3bd;margin:21px 0 10px}
+main{position:relative;min-height:0;min-width:0}canvas{width:100%;height:100%;position:absolute;touch-action:none}
+nav,#help{position:absolute;left:16px;padding:6px;background:#101722eb;border:1px solid #304056;border-radius:9px}nav{top:16px}#help{bottom:12px;pointer-events:none;color:#ccdae9;padding:10px}
+footer{font:13px Consolas,monospace}#state{margin-left:auto;color:#ffcd84}.wide{grid-column:span 2}p{color:#a9bad0;font-size:13px;line-height:1.5}#msg{overflow:auto;max-height:38px}
+details{margin-top:16px;color:#91aec7}summary{cursor:pointer}#edges section{grid-template-columns:1fr 1fr 1fr}#edges select{padding:6px 2px}canvas[hidden]{display:none}nav{max-width:95%;display:flex;flex-wrap:wrap;gap:5px}#engine-walk{color:#84f2da}#lighting input{height:36px}#geoTitle{scroll-margin:14px}#dimensions{color:#78e6ce;font-variant-numeric:tabular-nums}button:disabled{opacity:.45;cursor:default}aside p{line-height:1.45;color:#afbed0}#swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;max-height:210px;overflow:auto;margin:8px 0}#swatches button{padding:3px;min-width:0}#swatches canvas{position:static;width:100%;height:auto;display:block}#brushName{display:block;margin:7px 0}#swatches button[hidden]{display:none}#jump{position:sticky;top:0;z-index:3;background:#1f3341}aside h3{scroll-margin-top:48px}#geoTitle{scroll-margin-top:48px}</style>
+<header><strong><b>◈</b> &nbsp;PERFECT ROGUE &nbsp; / &nbsp; Map Studio</strong>
+<button id="undo">Undo</button><button id="redo">Redo</button><button id="open">Open</button><input hidden type=file id="file" accept=".json"><button id="importTiles">Native maps</button><input hidden type="file" id="tiles"><button id="download">Download</button><button id="save" class="on">Save draft</button></header>
+<main><canvas id="view"></canvas><canvas id="scene" hidden></canvas><nav><button id="plan" class="on">Floor plan</button> <button id="walk">Walk 3D</button> <button id="fly">Fly 3D</button> <button id="geometry">Geometry</button> <button id="fit">Fit</button> <button id="post">Place</button> <button id="floor">Level 1</button> <button id="engine-walk" title="Explore in the game without NPCs or objectives">Engine Walk</button> <button class="on" id="engine-play" title="Start a Perfect Rogue mission with NPCs and objectives">Engine Play</button></nav><div id="help"></div></main>
+<aside><select id="jump" aria-label="Jump to tool"><option value="">Jump to tool…</option></select><h3>Inspection</h3><section><select class="wide" id="overlay"><option>Floor plan</option><option>Portal connections</option><option>Collision outlines</option><option>Navigation markers</option><option>Geometry density</option></select><button class="wide" id="audit">Check exported walls &amp; openings</button><button class="wide" id="probe">Capture engine views</button></section><div id="shots"></div><p id="results"></p><h3>Layout</h3><section><label>Material set<select id="style"><option>Grid</option><option>Pipes</option><option>Facility</option><option>Chicago</option><option>Meridian</option><option>Labs</option><option>Villa</option><option>Bunker</option></select></label><label>Opening width<select id="width"></select></label>
+<label class="wide">Sky &amp; fog<select id="sky"><option>Default</option><option>Daylight</option><option>City night</option><option>Deep blue</option><option>Coastal haze</option><option>Red sunset</option><option>Ocean fog</option></select></label><button id="add">+ Room</button><button id="blank">New map</button><button class="wide" id="quickLift">+ Lift beside stacked rooms</button><button id="blowdown" class="wide on">Load Blowdown</button><button id="nightline" class="wide">Load Nightline</button><button id="velvet3" class="wide">Load Velvet Vice III</button><button id="velvet2" class="wide">Load Velvet Vice II</button><button id="velvet" class="wide">Load Velvet Vice</button><button id="lastcall" class="wide">Load Last Call</button><button id="relay" class="wide">Load Relay</button><button id="workshop" class="wide">Load three-story workshop</button><button id="demo" class="wide">Load two-storey arena</button></section><h3>Place on plan</h3><label>Spawn rules<select id="spawnRules"><option>Perfect Rogue defaults</option><option>Use placed mission markers</option></select></label><p>Switches use rotation 0°, 90°, 180°, 270° for groups 1–4. Checkpoints trigger in room and placement order. Extraction follows the mission objectives.</p><section><select class="wide" id="model"></select><select id="turn"></select><button id="place">Place</button></section>
+<h3>Room groups</h3><section><button id="copyRooms">Copy rooms</button><button id="pasteRooms">Paste rooms</button><input class="wide" id="prefabName" placeholder="Prefab name"><button id="storePrefab">Store</button><button id="loadPrefab">Insert</button><select class="wide" id="prefabs"></select></section><p>Ctrl-click rooms to group them. Drag together or paste beside the selected room.</p><h3>Selected room</h3><select id="rooms"></select><section id="fields" style="margin-top:8px"></section><div id="edges"></div><details><summary>Building tips</summary><p>Stack copy duplicates a room on the other level. Add a lift beside stacked rooms, or put an 8 m or longer ramp between opposite landings. The arrow points uphill.</p><p>Window N/S joins north and south rooms across a one-metre gap. Keep an alternate walking route. Glass decks span both levels.</p><p>Openings are centered by default. Select a room to adjust each connection. Use Place to add or remove a prop at its center.</p></details>
+<h3 id="geoTitle">Geometry</h3>
+<section>
+<select id="pick" class="wide"></select>
+<label>Snap<select id="snap"><option value="5">5 cm</option><option value="10">10 cm</option><option value="25" selected>25 cm</option><option value="50">50 cm</option><option value="100">1 m</option></select></label>
+<label>Top surface<select id="slope"><option value="0">Flat</option><option value="1">Rise east</option><option value="2">Rise west</option><option value="3">Rise south</option><option value="4">Rise north</option></select></label>
+<label>Base (m)<input id="bottom" type="number" min="0" value="0" step=".05"></label>
+<label>Top (m)<input type="number" id="rise" value="1.1" min="0" step=".05"></label>
+<button id="apply" class="wide">Apply heights &amp; slope</button>
+<button id="solid">Polygon</button><button id="box">Box</button>
+<button id="oval">Ellipse</button><button id="editShape">Edit</button>
+<button id="finish">Finish</button><button id="cancel">Cancel</button>
+<button id="copyShape">Duplicate</button><button id="rotateShape">Rotate 90°</button>
+<label class="wide">Ladder on box<select id="ladder"><option>None</option><option>West</option><option>East</option><option>North</option><option>South</option></select></label><button id="removeShape" class="wide">Delete solid</button>
+</section><p id="dimensions"></p><p>Top 0 extends to the ceiling. Draw polygons corner by corner or click two opposite corners for a box or ellipse. In Edit, drag a corner or the whole shape. Shift-click an edge to add a corner or a vertex to remove it.</p>
+<h3 id="paintTitle">Surface painter</h3>
+<input id="searchTex" placeholder="Search materials"><div id="swatches"></div><small id="brushName">Select a finish</small>
+<section>
+<select id="face" class="wide"><option>Floor</option><option>Ceiling</option><option>West wall</option><option>East wall</option><option>North wall</option><option>South wall</option><option>Selected solid • Top</option><option>Selected solid • Sides</option><option>Selected solid • Bottom</option></select>
+<label>Repeat (cm)<input id="repeatTex" type="number" min="25" max="400" value="200"></label><label>Rotate<select id="angleTex"><option>0°</option><option>90°</option><option>180°</option><option>270°</option></select></label>
+<label>U offset (cm)<input id="uTex" type="number" value="0"></label><label>V offset (cm)<input id="vTex" type="number" value="0"></label>
+<button id="paint">Apply</button><button id="unpaint">Clear</button><button id="brush3" class="wide">Paint in Fly 3D</button></section><p>Click a face to paint. Shift-click to sample. Right-drag to look.</p>
+<h3>Lighting &amp; surfaces</h3><section><label>Fixture color<input type="color" id="bulb" value="#ffffff"></label><label>Power %<input type="number" id="watts" value="100" min="0" max="200"></label><label>Radius (cm)<input type="number" id="rangeLight" value="0" min="0" max="1500"></label><button id="relight">Apply to all lights</button></section><section id="lighting"></section><section><button id="lamp">Fixtures</button><button id="resetLight">Reset</button></section><p>Click to place or remove ceiling fixtures. Automatic lighting uses ambient -1 and radius 0.</p>
+<h3>Design with Codex</h3><textarea rows="3" id="note" placeholder="Add a hotel lobby east of this room…"></textarea>
+<button class="wide" style="width:100%" id="ai">Preview AI edit</button><p id="aiStatus">Optional OpenAI API connection. Changes open as an unsaved draft.</p><button id="request" style="width:100%;margin-top:6px">Prepare request</button><p>Save your draft first. Then tell Claude (or Codex) in this project to apply your Map Studio request. Saved edits reload here automatically.</p>
+<h3>Studio maps</h3>
+<section><input class="wide" id="title" placeholder="Map name" maxlength="24"><select class="wide" id="slot"></select>
+<button id="publish" class="wide on">Publish to game menu</button><button id="reopen">Open map</button><button id="retire">Archive</button><select id="archives" class="wide"></select><button id="recover" class="wide">Open archived version</button></section>
+<p>Close the game before publishing. Start PerfectRogue-Studio.exe to play published maps.</p><h3>Game export</h3><label>Engine Play visible bodies<select id="corpseLimit"><option value="30">30 (recommended)</option><option value="16">16</option><option value="50">50</option><option value="-1">Use game setting</option></select></label><p>This limit applies to Engine Play previews. Older bodies remain in the level.</p><label style="display:flex;align-items:center;margin-bottom:10px"><input type="checkbox" id="restart" style="width:auto">Restart previews on save</label><section><button id="build" class="wide">Build &amp; verify</button></section><details><summary>Legacy Grid 5 export</summary><section><button id="install">Install Grid 5</button><button id="restore">Restore</button></section><p>Close the game before installing or restoring. The first install backs up Grid 5.</p></details></aside>
+<footer><span id="msg"></span><span id="state"></span></footer>
+<style>
+#native{color:inherit;background:#10151d;border:1px solid #38485d;border-radius:12px;width:min(1260px,96vw);padding:20px}
+#native::backdrop{background:#030913d9}
+#native .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+#native select{width:auto;max-width:220px}
+#nativeWorkspace:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:16px}
+#nativeMap{position:static;display:block;background:#0d1119;height:auto;cursor:crosshair}
+#nativeFields{overflow:auto;max-height:43vh;padding-right:8px}
+#nativeFields input{font-variant-numeric:tabular-nums}
+#native #nativeRow{width:100%;max-width:none;margin:8px 0}
+#nativeStatus{color:#75e8ce}
+</style>
+<dialog id="native">
+<div class="bar"><strong>Native maps</strong><button id="bundle">Export current draft ZIP</button><button id="shells">Recover tiles only</button><button id="nativeClose">Back to editor</button></div>
+<div class="bar"><select id="installed"></select><button id="nativeLoad" class="on">Load installed</button><button id="nativeFiles">Add files or ZIP</button><input id="nativeInput" hidden type="file" multiple><button id="nativeClear">Clear files</button></div>
+<p>Choose a Studio ZIP or add the .seg, _tilesZ and _padsZ files together, then add Ump_setup…Z from the parent folder. Only preview maps from trusted sources.</p>
+<p id="nativeStatus"></p>
+<div id="nativeWorkspace" hidden>
+<div><div class="bar"><select id="nativeRoom"></select><select id="projection"><option>Plan</option><option>Front</option><option>Side</option><option>Isometric</option></select><button id="nativeUndo">Undo</button><button id="nativeRedo">Redo</button><button id="nativePlan">Convert to rooms</button><button id="nativeProject">Open Studio source</button></div>
+<canvas id="nativeMap" width="1000" height="565"></canvas>
+<p>Click to select. Drag points in Plan, Front or Side. Coordinates are centimetres. Teal shows collision, gold shows portals and blue shows pads. Room centres position the visual mesh only.</p>
+<div class="bar"><button id="nativeWalk">Engine Walk</button><button id="nativePlay">Engine Play</button><button id="nativeExport" class="on">Export edited ZIP</button></div>
+</div>
+<div>
+<div class="bar"><select id="nativeType"></select><button id="nativePrev">Previous</button><button id="nativeNext">Next</button></div>
+<select id="nativeRow"></select>
+<label style="display:flex;margin:8px 0"><input id="weld" style="width:auto" type="checkbox" checked>Link coincident mesh, collision and portal points</label><section id="nativeFields"></section>
+<p id="nativeInfo"></p>
+<section><label>Y plane (cm)<input id="planeY" type="number" value="0"></label><label>Move by (cm)<input id="planeMove" type="number" value="25"></label><button id="applyPlane" class="wide">Move plane across map</button></section>
+<p>Moves matching vertices, collision, bounds, portal corners and fixtures across rooms, plus pads at that height or 1 cm above it.</p>
+</div></div></dialog>
+<script src="detail.js"></script><script src="layout.js"></script><script src="arena.js"></script><script src="app.js"></script>
+<script src="walk.js"></script><script src="tools.js"></script><script src="io.js"></script><script src="native-ui.js"></script>
