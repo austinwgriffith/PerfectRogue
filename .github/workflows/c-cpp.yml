@@ -7,6 +7,11 @@ name: C/C++ CI
 # stripped executables were flagged by antivirus heuristics); the unstripped
 # ones (for reading crash logs with addr2line) are a separate "-symbols"
 # download (Windows and Linux).
+# MOD: vulkan renderer - glslang is built first (tools/build_glslang.sh, into deps/);
+# without it a build has the OpenGL renderer only (as the 32-bit Linux build does).
+# MOD: ci package - each build is packaged as make_release.sh's game folder is
+# (tools/ci_package.sh): one exe (the NTSC build shows the PAL and JPN versions'
+# languages itself), its DLLs, the data and mods folders and the guides.
 # MOD: manual builds - the builds only run when started by hand (Actions tab,
 # "Run workflow"), not on every push. Running it on the default branch also
 # updates the ci-dev-build release, unless "publish" is unticked.
@@ -35,36 +40,31 @@ jobs:
         with:
           msystem: MINGW32
           update: true
+          suppress-deprecation-warnings: msystem-mingw32
           install: >-
             git
             make
             mingw-w64-i686-toolchain
             mingw-w64-i686-python
-            mingw-w64-i686-SDL2
             mingw-w64-i686-zlib
             mingw-w64-i686-cmake
+      # MOD: ci runners - MSYS2 dropped its 32-bit SDL2 package: SDL's own MinGW
+      # build (pinned to a release) goes into /mingw32 instead
+      - name: Install SDL2 (i686)
+        run: |
+          curl -sSfL --retry 3 -o /tmp/sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
+          tar xzf /tmp/sdl2.tar.gz -C /tmp
+          cp -r /tmp/SDL2-2.32.10/i686-w64-mingw32/. /mingw32/
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.i686.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
-      - name: Build pd.pal.i686.exe
-        run: cmake -G"Unix Makefiles" -Bbuild_pal -DROMID=pal-final . && cmake --build build_pal -j
-      - name: Build pd.jpn.i686.exe
-        run: cmake -G"Unix Makefiles" -Bbuild_jpn -DROMID=jpn-final . && cmake --build build_jpn -j
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.i686.exe bin/
-          cp build_pal/pd.pal.i686.exe bin/
-          cp build_jpn/pd.jpn.i686.exe bin/
-          cp /mingw32/bin/{SDL2.dll,zlib1.dll,libgcc_s_dw2-1.dll,libwinpthread-1.dll} bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          mkdir -p symbols
-          cp bin/pd.i686.exe bin/pd.pal.i686.exe bin/pd.jpn.i686.exe symbols/
-          strip --strip-debug bin/pd.i686.exe bin/pd.pal.i686.exe bin/pd.jpn.i686.exe
+          bash tools/ci_package.sh build/pd.i686.exe bin symbols
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"
@@ -93,23 +93,9 @@ jobs:
         uses: actions/checkout@v4
       - name: Build pd.i686
         run: cmake -G"Unix Makefiles" -Bbuild -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 . && cmake --build build -j
-      - name: Build pd.pal.i686
-        run: cmake -G"Unix Makefiles" -Bbuild_pal -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DROMID=pal-final . && cmake --build build_pal -j
-      - name: Build pd.jpn.i686
-        run: cmake -G"Unix Makefiles" -Bbuild_jpn -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DROMID=jpn-final . && cmake --build build_jpn -j
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.i686 bin/
-          cp build_pal/pd.pal.i686 bin/
-          cp build_jpn/pd.jpn.i686 bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          mkdir -p symbols
-          cp bin/pd.i686 bin/pd.pal.i686 bin/pd.jpn.i686 symbols/
-          strip --strip-all bin/pd.i686 bin/pd.pal.i686 bin/pd.jpn.i686
+          bash tools/ci_package.sh build/pd.i686 bin symbols
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"
@@ -142,31 +128,25 @@ jobs:
             make
             mingw-w64-x86_64-toolchain
             mingw-w64-x86_64-python
-            mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-zlib
             mingw-w64-x86_64-cmake
+      # MOD: ci runners - MSYS2's SDL2 is now sdl2-compat (SDL2 on top of SDL3): the
+      # real SDL2, SDL's own MinGW build, goes into /mingw64 as for the 32-bit build
+      - name: Install SDL2 (x86_64)
+        run: |
+          curl -sSfL --retry 3 -o /tmp/sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
+          tar xzf /tmp/sdl2.tar.gz -C /tmp
+          cp -r /tmp/SDL2-2.32.10/x86_64-w64-mingw32/. /mingw64/
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
-      - name: Build pd.pal.x86_64.exe
-        run: cmake -G"Unix Makefiles" -Bbuild_pal -DROMID=pal-final . && cmake --build build_pal -j
-      - name: Build pd.jpn.x86_64.exe
-        run: cmake -G"Unix Makefiles" -Bbuild_jpn -DROMID=jpn-final . && cmake --build build_jpn -j
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.x86_64.exe bin/
-          cp build_pal/pd.pal.x86_64.exe bin/
-          cp build_jpn/pd.jpn.x86_64.exe bin/
-          cp /mingw64/bin/{SDL2.dll,zlib1.dll,libwinpthread-1.dll,libgcc_s_seh-1.dll} bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          mkdir -p symbols
-          cp bin/pd.x86_64.exe bin/pd.pal.x86_64.exe bin/pd.jpn.x86_64.exe symbols/
-          strip --strip-debug bin/pd.x86_64.exe bin/pd.pal.x86_64.exe bin/pd.jpn.x86_64.exe
+          bash tools/ci_package.sh build/pd.x86_64.exe bin symbols
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"
@@ -184,7 +164,9 @@ jobs:
           retention-days: 0
 
   build-x86_64-linux:
-    runs-on: ubuntu-latest
+    # MOD: ci runners - pinned: ubuntu-latest is now 26.04 (GCC 15), which the
+    # game's code isn't ready for; macos-14 was retired (macos-15)
+    runs-on: ubuntu-24.04
     steps:
       - name: Install dependencies
         run: |
@@ -193,25 +175,14 @@ jobs:
           sudo apt-get install git gcc g++ gcc-multilib g++-multilib make libsdl2-dev zlib1g-dev libsdl2-2.0-0 cmake
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
-      - name: Build pd.pal.x86_64
-        run: cmake -G"Unix Makefiles" -Bbuild_pal -DROMID=pal-final . && cmake --build build_pal -j
-      - name: Build pd.jpn.x86_64
-        run: cmake -G"Unix Makefiles" -Bbuild_jpn -DROMID=jpn-final . && cmake --build build_jpn -j
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.x86_64 bin/
-          cp build_pal/pd.pal.x86_64 bin/
-          cp build_jpn/pd.jpn.x86_64 bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          mkdir -p symbols
-          cp bin/pd.x86_64 bin/pd.pal.x86_64 bin/pd.jpn.x86_64 symbols/
-          strip --strip-all bin/pd.x86_64 bin/pd.pal.x86_64 bin/pd.jpn.x86_64
+          bash tools/ci_package.sh build/pd.x86_64 bin symbols
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"
@@ -229,7 +200,7 @@ jobs:
           retention-days: 0
 
   build-x86_64-osx:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Install dependencies
         run: |
@@ -239,30 +210,17 @@ jobs:
           sudo cp -vr /Volumes/SDL2/SDL2.framework /Library/Frameworks
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=x86_64 .
           cmake --build build --target pd -j4 --clean-first
-      - name: Build pd.pal.x86_64
-        run: |
-          cmake -G"Unix Makefiles" -Bbuild_pal -DCMAKE_OSX_ARCHITECTURES=x86_64 -DROMID=pal-final .
-          cmake --build build_pal --target pd -j4 --clean-first
-      - name: Build pd.jpn.x86_64
-        run: |
-          cmake -G"Unix Makefiles" -Bbuild_jpn -DCMAKE_OSX_ARCHITECTURES=x86_64 -DROMID=jpn-final .
-          cmake --build build_jpn --target pd -j4 --clean-first
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.x86_64 bin/
-          cp build_pal/pd.pal.x86_64 bin/
-          cp build_jpn/pd.jpn.x86_64 bin/
+          bash tools/ci_package.sh build/pd.x86_64 bin
           cp -vr /Library/Frameworks/SDL2.framework bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          strip -S bin/pd.x86_64 bin/pd.pal.x86_64 bin/pd.jpn.x86_64
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"
@@ -274,7 +232,7 @@ jobs:
           retention-days: 0
 
   build-arm64-osx:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Install dependencies
         run: |
@@ -284,30 +242,17 @@ jobs:
           sudo cp -vr /Volumes/SDL2/SDL2.framework /Library/Frameworks
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.arm64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=arm64 .
           cmake --build build --target pd -j4 --clean-first
-      - name: Build pd.pal.arm64
-        run: |
-          cmake -G"Unix Makefiles" -Bbuild_pal -DCMAKE_OSX_ARCHITECTURES=arm64 -DROMID=pal-final .
-          cmake --build build_pal --target pd -j4 --clean-first
-      - name: Build pd.jpn.arm64
-        run: |
-          cmake -G"Unix Makefiles" -Bbuild_jpn -DCMAKE_OSX_ARCHITECTURES=arm64 -DROMID=jpn-final .
-          cmake --build build_jpn --target pd -j4 --clean-first
       - name: Prepare artifact for packaging
         run: |
-          mkdir -p bin/data
-          cp build/pd.arm64 bin/
-          cp build_pal/pd.pal.arm64 bin/
-          cp build_jpn/pd.jpn.arm64 bin/
+          bash tools/ci_package.sh build/pd.arm64 bin
           cp -vr /Library/Frameworks/SDL2.framework bin/
-          touch bin/data/put_your_rom_here.txt
-          cmake -DDEST=bin/data -P cmake/CopyReleaseData.cmake
-          cmake -DDEST=bin -P cmake/CopyReleaseFonts.cmake
-          cp PLAYER_GUIDE.txt CHANGELOG.txt bin/
-          strip -S bin/pd.arm64 bin/pd.pal.arm64 bin/pd.jpn.arm64
       - name: Add gamecontrollerdb.txt
         shell: bash
         run: curl -sSfL --retry 3 -o bin/gamecontrollerdb.txt "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_COMMIT}/gamecontrollerdb.txt"

@@ -7,6 +7,7 @@
 #include "game/chraction.h"
 #include "game/playerreset.h"
 #include "game/body.h"
+#include "game/chr.h"
 #include "game/setuputils.h"
 #include "bss.h"
 #include "lib/memp.h"
@@ -86,6 +87,15 @@ void stageAllocateBgChrs(void)
 	g_SquadronListSize = squadronListSizeFor(g_NumChrSlots);
 	g_TeamList = mempAlloc(ALIGN16(g_TeamListSize * sizeof(s16)), MEMPOOL_STAGE);
 	g_SquadronList = mempAlloc(ALIGN16(g_SquadronListSize * sizeof(s16)), MEMPOOL_STAGE);
+#ifndef PLATFORM_N64
+	{
+		// MOD: chr lists (CE v3) - its TEAMLIST_LEN / SQUADRONLIST_LEN (chraction.c) are ours
+		extern s32 g_TeamListLen;
+		extern s32 g_SquadronListLen;
+		g_TeamListLen = g_TeamListSize;
+		g_SquadronListLen = g_SquadronListSize;
+	}
+#endif
 
 	if (!g_StageSetup.ailists) {
 		return;

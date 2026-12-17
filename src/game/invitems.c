@@ -6234,7 +6234,11 @@ struct weapon invitem_tester = {
 
 struct weapon invitem_psychosisknife;
 
+#ifdef PD_MODS
+struct weapon *g_Weapons[0x80] = { // MOD: mods - and another game's weapons after the game's (modweapons.c)
+#else
 struct weapon *g_Weapons[] = {
+#endif
 	&invitem_nothing,
 	&invitem_unarmed,
 	&invitem_falcon2,

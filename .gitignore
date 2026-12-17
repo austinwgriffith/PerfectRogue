@@ -40,3 +40,4 @@ heads.txt
 models.txt
 *.obj
 *.mtl
+deps/

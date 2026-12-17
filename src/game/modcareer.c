@@ -31,7 +31,7 @@
 #ifndef PLATFORM_N64
 #include "game/mplayer/setup.h"
 #include "game/game_1531a0.h"
-#include "modloader.h"
+#include "prmodloader.h"
 #include "gelevels.h"
 #include "arenatabs.h"
 #include "config.h"

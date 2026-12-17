@@ -18,6 +18,7 @@
 #include "bss.h"
 #include "data.h"
 #include "types.h"
+#include "modweapons.h" // MOD: mods - another game's weapons
 
 struct weapon *weaponFindById(s32 itemid)
 {
@@ -198,7 +199,7 @@ f32 currentPlayerGetGunZoomFov(void)
 	s32 index = -1;
 	struct weapon *weapon;
 
-	switch (bgunGetWeaponNum2(0)) {
+	switch (WEAPONKIND(bgunGetWeaponNum2(0))) {
 	case WEAPON_SNIPERRIFLE:
 		index = 0;
 		break;
@@ -228,7 +229,7 @@ void currentPlayerZoomOut(f32 fovpersec)
 {
 	s32 index = -1;
 
-	switch (bgunGetWeaponNum2(0)) {
+	switch (WEAPONKIND(bgunGetWeaponNum2(0))) {
 	case WEAPON_SNIPERRIFLE:
 		index = 0;
 		break;
@@ -246,6 +247,13 @@ void currentPlayerZoomOut(f32 fovpersec)
 		if (bgunGetWeaponNum2(0) == WEAPON_FARSIGHT) {
 			amount *= 0.5f;
 		}
+
+#ifdef PD_MODS
+		// MOD: mods - GoldenEye's sniper rifle zooms at GoldenEye's speed: its code steps the zoom
+		// by the same 10% of the stick a frame, not a 60th, at a quarter of it (GoldenEye runs
+		// at about 25 frames a second: 1.6 times the game's speed)
+		amount *= modweaponsZoomSpeed(bgunGetWeaponNum2(0));
+#endif
 
 		g_Vars.currentplayer->gunzoomfovs[index] *= 1.0f + amount * 0.1f;
 
@@ -259,7 +267,7 @@ void currentPlayerZoomIn(f32 fovpersec)
 {
 	s32 index = -1;
 
-	switch (bgunGetWeaponNum2(0)) {
+	switch (WEAPONKIND(bgunGetWeaponNum2(0))) {
 	case WEAPON_SNIPERRIFLE:
 		index = 0;
 		break;
@@ -277,6 +285,13 @@ void currentPlayerZoomIn(f32 fovpersec)
 		if (bgunGetWeaponNum2(0) == WEAPON_FARSIGHT) {
 			amount *= 0.5f;
 		}
+
+#ifdef PD_MODS
+		// MOD: mods - GoldenEye's sniper rifle zooms at GoldenEye's speed: its code steps the zoom
+		// by the same 10% of the stick a frame, not a 60th, at a quarter of it (GoldenEye runs
+		// at about 25 frames a second: 1.6 times the game's speed)
+		amount *= modweaponsZoomSpeed(bgunGetWeaponNum2(0));
+#endif
 
 		g_Vars.currentplayer->gunzoomfovs[index] /= 1 + amount * 0.1f;
 
@@ -293,13 +308,6 @@ bool weaponHasFlag(s32 itemid, u32 flag)
 	if (!weapon) {
 		return false;
 	}
-
-#ifndef PLATFORM_N64
-	// always dual-wieldable if cheat is enabled
-	if (cheatIsActive(CHEAT_DUALWIELDALLGUNS) && (flag == WEAPONFLAG_DUALWIELD)) {
-		return true;
-	}
-#endif
 
 	return (weapon->flags & flag) != 0;
 }
@@ -436,7 +444,7 @@ void gsetPopulateFromCurrentPlayer(s32 handnum, struct gset *gset)
 		gset->unk063a = g_Vars.currentplayer->hands[handnum].matmot1 * 10.0f;
 	}
 
-	if (gset->weaponnum == WEAPON_LASER) {
+	if (WEAPONKIND(gset->weaponnum) == WEAPON_LASER) {
 		gset->unk063a = g_Vars.currentplayer->hands[handnum].burstbullets & 0xff;
 	}
 }
@@ -639,7 +647,14 @@ u32 currentPlayerGetSight(void)
 		return SIGHT_CLASSIC;
 	}
 
-	switch (g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponnum) {
+#ifdef PD_MODS
+	// MOD: mods - another game's weapons: the classic sight
+	if (modweaponHasBehaviour(g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponnum, MWB_CLASSICSIGHT)) {
+		return SIGHT_CLASSIC;
+	}
+#endif
+
+	switch (WEAPONKIND(g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponnum)) {
 	case WEAPON_HORIZONSCANNER:
 		return SIGHT_NONE;
 	case WEAPON_NONE:

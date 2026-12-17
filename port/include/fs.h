@@ -26,4 +26,8 @@ void fsSetModDir(const char *); // MOD: light patches - by joshuarwood (perfect_
 s32 fsCreateDir(const char *path);
 s32 fsReplaceFile(const char *src, const char *dst);
 
+// MOD: save folders - "$S/saves/<folder>/<name>" (the folders made when missing); a file still
+// at its old place ("$S/<oldname>", NULL: none) is moved there first. The eeprom stays in $S.
+const char *fsSavePath(const char *folder, const char *name, const char *oldname);
+
 #endif

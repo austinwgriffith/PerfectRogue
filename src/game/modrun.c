@@ -45,7 +45,7 @@
 #include "platform.h"
 #ifndef PLATFORM_N64
 #include "gebean.h"
-#include "modloader.h"
+#include "prmodloader.h"
 #endif
 #include "math.h"
 #include "langpack.h"

@@ -27,7 +27,7 @@
 #define GELEVELS_SRCMOD 0xb0   // struct tex's srcmod for GoldenEye's textures (heads use 0xc0+)
 
 #define CUSTOMLEVELS_FIRST_ID 0xa0
-#define CUSTOMLEVELS_MAX_STAGES (STAGE_TABLE_ROWS - 61 - GELEVELS_MAX_STAGES)
+#define CUSTOMLEVELS_MAX_STAGES (PR_STAGE_ROWS - GELEVELS_MAX_STAGES)
 
 void gelevelsInit(void);
 void customLevelsInit(void);

@@ -43,7 +43,7 @@
 #include "gestan.h"
 #include "gexplus.h"
 #include "geroom.h"
-#include "modloader.h"
+#include "prmodloader.h"
 #include "game/propobj.h"
 // (Dabs: net/net.h - no netplay here, see prcompat.h)
 #include <stdlib.h>

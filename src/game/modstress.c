@@ -316,7 +316,7 @@ static struct {
 
 static void modBenchRestore(void)
 {
-	g_UnlimitedDecals = g_Bn.origdecals;
+	g_DecalLimit = g_Bn.origdecals;
 	g_BenchStockBlood = 0;
 	videoSetFramerateLimit(g_Bn.origfps);
 	g_ModOptions.randommaxguards = g_Bn.origmaxguards;
@@ -435,17 +435,17 @@ void modBenchTick(void)
 			}
 
 			g_Bn.dt = malloc(sizeof(u32) * BENCH_MAXFRAMES);
-			g_Bn.origdecals = g_UnlimitedDecals;
+			g_Bn.origdecals = g_DecalLimit;
 			g_Bn.origfps = videoGetFramerateLimit();
 			g_Bn.origmaxguards = g_ModOptions.randommaxguards;
 			g_Bn.origspawncount = g_ModOptions.randomspawncount;
 
 			if (g_BenchDecals >= 0) {
-				g_UnlimitedDecals = g_BenchDecals == 1 ? 1 : 0; // takes hold when the mission loads
+				g_DecalLimit = g_BenchDecals == 1 ? DECALS_MAX : DECALS_VANILLA; // takes hold when the mission loads (CE v3: the top is unlimited)
 				g_BenchStockBlood = g_BenchDecals == 2 ? 1 : 0;
 			}
 
-			g_Bn.unlimited = g_BenchDecals == 2 ? 2 : (g_BenchDecals >= 0 ? g_BenchDecals : g_UnlimitedDecals);
+			g_Bn.unlimited = g_BenchDecals == 2 ? 2 : (g_BenchDecals >= 0 ? g_BenchDecals : g_DecalLimit == DECALS_MAX);
 			sysLogPrintf(LOG_NOTE, "SELFTEST START bench %d fighters (%d a side), stage 0x%02x, %d seconds, decals mode %d",
 					g_Bn.perside * 2, g_Bn.perside, g_BenchStage, g_BenchSeconds, g_Bn.unlimited);
 			videoSetFramerateLimit(5000);

@@ -1,52 +1,68 @@
 #ifndef _IN_HDTEXT_H
 #define _IN_HDTEXT_H
 
+// MOD: hd text - the game's text drawn from a font file at the screen's resolution
+// (port/src/hdtext.c; built with PD_HDTEXT, setting Video.HDText). The game still lays the
+// text out with its own fonts' widths: each word takes the same room it always did.
+
+#ifdef PD_HDTEXT
+
 #include <PR/ultratypes.h>
+#include <PR/gbi.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+struct fontchar;
+struct font;
 
-/**
- * HD text: a texture pack's pictures of the game's font glyphs.
- *
- * The game draws text one glyph at a time from 16 texel wide bitmaps. A pack
- * such as PD Plus HD ships a larger picture for each, one file per character
- * (named by its index in hex) in a folder named after the font:
- *
- *   texture-packs/<pack>/.../fonthandelgothicsm/00.png
- *   texture-packs/<pack>/.../fonthandelgothicsm/outlines/00.png
- *
- * The renderer is told which glyph it is about to draw (gDPSetFontGlyphEXT,
- * from textSetFontGlyph() in game_1531a0.c) and swaps the picture in on its way
- * to the GPU. The game's layout, kerning and widths are untouched; only the
- * ink changes. A glyph the pack has no file for is drawn the game's own way.
- *
- * Settings (pd.ini, [Mod]): HDText=1 turns it on; HDTextPack names a folder
- * under texture-packs/ (empty: the first one that has font folders).
- */
+// a string starts being drawn (textRender, textRenderProjected): its glyphs' words are
+// laid out from it; xscale is the game's horizontal scale for it (var8007fad0); jpn: the
+// string is in the Japanese version's encoding (its text code: modjpntext.c, or the JPN build)
+void hdtextBeginString(const char *text, struct fontchar *chars, struct font *font, s32 xscale, s32 jpn);
+void hdtextEndString(void);
 
-#define HDTEXT_GLYPH_SET            0x80000000u
-#define HDTEXT_GLYPH_IS_OUTLINE(g)  (((g) >> 24) & 0x7f)
-#define HDTEXT_GLYPH_FONT(g)        (((g) >> 16) & 0xff)
-#define HDTEXT_GLYPH_INDEX(g)       ((g) & 0xffff)
+// the code unit the next glyph is drawn for (before the game's mapping of it)
+void hdtextSetCursor(const char *at);
 
-/** The "HD Text" option (Video menu). Turning it off or on redraws the text. */
+// the strings drawn now are lined up by their right end (the briefing's objective numbers): a
+// word that needs more room than the game's letters take ("1:") gets it on its left
+void hdtextSetAlignRight(s32 on);
+
+// the strings drawn now are a highlighted item's glow, under the same text drawn after: laid
+// out as that text is (no room kept for outlines)
+void hdtextSetGlowPass(s32 on);
+
+// the Japanese version's highlighted item: its border, the text drawn four times a unit off
+// diagonally (pass 1: right and up, 2 to 4 the others; 0: done). Drawn as one outline of the
+// text where the four would be, the other passes nothing
+void hdtextSetBorderPass(s32 pass);
+
+// draws the glyph the game would draw with its ink's left at inkx and its line at liney, cut
+// to the rows cliptop..clipbottom (game units; offx/offy: quarter-unit offsets), or returns
+// NULL for the game's own glyph
+// (outline: textRender's two colours, the outline in the primitive colour)
+Gfx *hdtextDrawGlyph(Gfx *gdl, struct fontchar *ch, s32 inkx, s32 liney, s32 offx, s32 offy, s32 cliptop, s32 clipbottom, s32 outline);
+
+// a letter the game draws stretched (text0f154f38: the credits) with its cell's left at relx
+// (the game's units, from fx) on the line at fy, widthscale and heightscale its stretch; or NULL
+// for the game's own letter (the caller's texture state is changed when drawn)
+Gfx *hdtextDrawScaledGlyph(Gfx *gdl, struct fontchar *chars, struct font *font, u8 c, struct fontchar *ch,
+		s32 relx, f32 fx, f32 fy, f32 widthscale, f32 heightscale);
+
+#define HDTEXT_NOCLIP_TOP    -0x10000
+#define HDTEXT_NOCLIP_BOTTOM 0x10000
+
 s32 hdtextGetEnabled(void);
-void hdtextSetEnabled(s32 enabled);
+void hdtextSetEnabled(s32 on);
 
-/** Whether a pack with font pictures is selected and the setting is on. */
-s32 hdtextHaveGlyphs(void);
+// the fonts to pick from (Handel Gothic first, then those supplied, then any other in
+// data/fonts) and the one picked
+s32 hdtextGetFontCount(void);
+const char *hdtextGetFontLabel(s32 index);
+s32 hdtextGetFontIndex(void);
+void hdtextSetFontIndex(s32 index);
 
-/**
- * The picture for one glyph named by gDPSetFontGlyphEXT, as RGBA32 in the
- * game's row order, or NULL when the pack has none. Owned by hdtext: do not
- * free it.
- */
-u8 *hdtextLoadGlyph(u32 glyph, s32 *outWidth, s32 *outHeight);
+// Handel Gothic picked but not in data/fonts: true once after it's picked (the menu says why)
+s32 hdtextTakeHandelNotice(void);
 
-#ifdef __cplusplus
-}
 #endif
 
 #endif

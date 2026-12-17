@@ -3,6 +3,10 @@
 #include "game/modrandom.h"
 #include "game/modcustommodel.h"
 #include "game/modoptions.h"
+#ifndef PLATFORM_N64
+#include <stdlib.h> // MOD: prop pool - realloc
+#endif
+#include "perflog.h" // MOD: frame-time log
 #include "constants.h"
 #include "prcompat.h"
 #include "../lib/naudio/n_sndp.h"
@@ -55,6 +59,10 @@
 #include <stdlib.h> // MOD: bounds fix - qsort
 #include "system.h" // MOD: room prop list limit - sysLogPrintf
 #include "game/modaiperf.h" // MOD: AI cost log
+#endif
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: item respawn time
+#include "sndlimiter.h" // MOD: sound limiter
 #endif
 
 s16 *g_RoomPropListChunkIndexes;
@@ -321,6 +329,18 @@ struct prop *propAllocate(void)
 		return prop;
 	}
 
+#ifndef PLATFORM_N64
+	{
+		// MOD: prop pool - say when it runs out (the caller frees the oldest dropped weapon, or skips)
+		static s32 lastframe = -1000;
+
+		if (g_Vars.lvframenum - lastframe >= 60 || g_Vars.lvframenum < lastframe) {
+			lastframe = g_Vars.lvframenum;
+			sysLogPrintf(LOG_WARNING, "PROPS: all %d props in use", g_Vars.maxprops);
+		}
+	}
+#endif
+
 	return NULL;
 }
 
@@ -559,6 +579,24 @@ Gfx *propRender(Gfx *gdl, struct prop *prop, bool xlupass)
  * terminal in the pre-bg pass and the screen in the post-bg pass, likely to
  * avoid Z-fighting issues.
  */
+#ifndef PLATFORM_N64
+// MOD: frame-time log - timed
+Gfx * propsRenderPerfInner(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomnumsbyprop);
+
+Gfx * propsRender(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomnumsbyprop)
+{
+	Gfx * result;
+
+	PERF_BEGIN(PERF_RENDERPROPS);
+	result = propsRenderPerfInner(gdl, renderroomnum, renderpass, roomnumsbyprop);
+	PERF_END(PERF_RENDERPROPS);
+
+	return result;
+}
+
+#define propsRender propsRenderPerfInner
+#endif
+
 Gfx *propsRender(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomnumsbyprop)
 {
 	struct prop **ptr;
@@ -618,6 +656,9 @@ Gfx *propsRender(Gfx *gdl, RoomNum renderroomnum, s32 renderpass, RoomNum *roomn
 
 	return gdl;
 }
+#ifndef PLATFORM_N64
+#undef propsRender
+#endif
 
 void weaponPlayWhooshSound(s32 weaponnum, struct prop *prop)
 {
@@ -629,7 +670,7 @@ void weaponPlayWhooshSound(s32 weaponnum, struct prop *prop)
 		speed = 2.78f;
 	} else if (weaponnum == WEAPON_REAPER) {
 		// empty
-	} else if (weaponnum == WEAPON_COMBATKNIFE) {
+	} else if (WEAPONKIND(weaponnum) == WEAPON_COMBATKNIFE) {
 		soundnum = rngRandom() % 2 == 1 ? SFX_8060 : SFX_8061;
 		speed = 1.05f - RANDOMFRAC() * 0.2f;
 	} else {
@@ -694,7 +735,7 @@ void func0f060bac(s32 weaponnum, struct prop *prop)
 #else
 		soundnum = SFX_HIT_METAL_8079;
 
-		if (weaponnum != WEAPON_COMBATKNIFE && (rngRandom() % 2) == 1) {
+		if (WEAPONKIND(weaponnum) != WEAPON_COMBATKNIFE && (rngRandom() % 2) == 1) {
 			soundnum = SFX_HATHIT_807C;
 		}
 
@@ -814,7 +855,7 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
 		}
 	}
 
-	if (shotdata.gset.weaponnum == WEAPON_LASER && shotdata.gset.weaponfunc == FUNC_SECONDARY) {
+	if (WEAPONKIND(shotdata.gset.weaponnum) == WEAPON_LASER && (shotdata.gset.weaponfunc == FUNC_SECONDARY || MODWEAPONSTREAM(shotdata.gset.weaponnum))) {
 		laserstream = true;
 	}
 
@@ -1006,7 +1047,7 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
 
 			if (surfacetype->numwallhittexes > 0 && (!func || (func->type & 0xff) != INVENTORYFUNCTYPE_MELEE)) {
 				if (shotdata.gset.weaponnum != WEAPON_UNARMED
-						&& shotdata.gset.weaponnum != WEAPON_LASER
+						&& WEAPONKIND(shotdata.gset.weaponnum) != WEAPON_LASER
 						&& shotdata.gset.weaponnum != WEAPON_TRANQUILIZER
 						&& shotdata.gset.weaponnum != WEAPON_FARSIGHT) {
 					texnum = rngRandom() % surfacetype->numwallhittexes;
@@ -1074,6 +1115,13 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
 									sparktype = SPARKTYPE_BGHIT_TRANQULIZER;
 									break;
 								}
+
+#ifdef PD_MODS
+								// MOD: mods - another game's watch laser: blue sparks
+								if (modweaponHasBehaviour(shotdata.gset.weaponnum, 0x0010)) { // MWB_LASERSTREAM
+									sparktype = SPARKTYPE_BGHIT_BLUE;
+								}
+#endif
 
 								texnum = g_Textures[sp694.texturenum].surfacetype;
 
@@ -1250,7 +1298,10 @@ bool shotTestLos(struct coord *gunpos2d, struct coord *gundir2d, struct coord *g
 		if (prop) {
 			if (prop->type == PROPTYPE_CHR
 					|| (prop->type == PROPTYPE_PLAYER && prop->chr && (g_Vars.in_cutscene || playermgrGetPlayerNumByProp(prop) != g_Vars.currentplayernum
-						|| g_Vars.currentplayer->eyespy && g_Vars.currentplayer->eyespy->mode == EYESPYMODE_CAMSPY))) {
+						|| g_Vars.currentplayer->eyespy && g_Vars.currentplayer->eyespy->mode == EYESPYMODE_CAMSPY
+						// MOD: own body blocks glares - seen from outside it (the Combat Simulator's
+						// opening swirl around the player)
+						|| (g_Vars.currentplayer->cameramode == CAMERAMODE_THIRDPERSON && g_Vars.currentplayer->visionmode != VISIONMODE_SLAYERROCKET)))) {
 				chrTestHit(prop, &shotdata, false, true);
 			} else if (prop->type == PROPTYPE_WEAPON || (prop->type == PROPTYPE_DOOR && ((struct doorobj *)prop->obj)->doortype != DOORTYPE_LASER)
 					|| (prop->type == PROPTYPE_OBJ && prop->obj->type != OBJTYPE_GLASS && prop->obj->type != OBJTYPE_TINTEDGLASS)) {
@@ -1632,7 +1683,7 @@ void handInflictMeleeDamage(s32 handnum, struct gset *gset, bool arg2)
 								mtx4RotateVecInPlace(camGetProjectionMtxF(), &gundir2d);
 								bgunPlayPropHitSound(gset, prop, -1);
 
-								if (chr->model && chrGetShield(chr) > 0) {
+								if (chr->model && chrGetShield(chr) > 0 && !CHRARMOUR(chr)) { // MOD: mods - (armour: no shield)
 									chrCalculateShieldHit(chr, &playerprop->pos, &gundir2d, &node, &hitpart, &model, &side);
 								}
 
@@ -1727,7 +1778,7 @@ void handTickAttack(s32 handnum)
 				chrUncloakTemporarily(g_Vars.currentplayer->prop->chr);
 				mpstatsIncrementPlayerShotCount2(&gset, 0);
 
-				if (weaponnum == WEAPON_SHOTGUN) {
+				if (WEAPONLIKE(weaponnum, WEAPON_SHOTGUN)) { // MOD: mods - and another game's shotguns
 #ifdef PD_PHYSICS
 					// MOD: ragdoll physics - a limb only comes off if every
 					// pellet of the shot hits it
@@ -1837,8 +1888,14 @@ void handTickAttack(s32 handnum)
 void handsTickAttack(void)
 {
 	if (g_Vars.lvupdate240 > 0) {
+#ifndef PLATFORM_N64
+		sndLimiterSetPlayerAction(true); // MOD: sound limiter - what the player's attack hits is heard
+#endif
 		handTickAttack(HAND_RIGHT);
 		handTickAttack(HAND_LEFT);
+#ifndef PLATFORM_N64
+		sndLimiterSetPlayerAction(false);
+#endif
 	}
 }
 
@@ -1850,7 +1907,12 @@ void propExecuteTickOperation(struct prop *prop, s32 op)
 			// Start the wait timer for regen
 			struct defaultobj *obj = prop->obj;
 
+#ifndef PLATFORM_N64
+			// MOD: item respawn time - the Combat Simulator's setting (20 seconds, as the game's, by default)
+			prop->timetoregen = g_Vars.normmplayerisrunning ? mpextrasItemRespawnTime60(prop) : TICKS(1200);
+#else
 			prop->timetoregen = TICKS(1200);
+#endif
 
 			obj->damage = 0;
 			obj->hidden |= OBJHFLAG_GONE;

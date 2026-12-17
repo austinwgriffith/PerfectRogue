@@ -49,7 +49,14 @@
 #include "levelgenstage.h"
 #ifndef PLATFORM_N64
 #include "gelevels.h"
+#include "prmodloader.h"
+#endif
+#ifdef PD_MODS
 #include "modloader.h"
+#include "modweapons.h" // MOD: Enemy GoldenEye Weapons
+#endif
+#ifndef PLATFORM_N64
+#include "system.h" // MOD: prop pool - sysLogPrintf
 #endif
 
 s32 g_SetupCurMpLocation;
@@ -220,6 +227,20 @@ void propsReset(void)
 		g_MaxProjectiles = 0;
 		g_MaxEmbedments = 0;
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: 32 simulants - the pools are the game's for 8 simulants: every simulant's gun in
+	// hand is a weapon slot too, so with 32 there were next to none left for what's dropped,
+	// thrown and placed, and a remote mine just thrown (on screen or not) was taken back for
+	// the next gun anyone picked up or switched to: it vanished. Grow the weapon slots, and
+	// the thrown things' flight and sticking slots, for the simulants past 8
+	if (g_Vars.normmplayerisrunning && g_MaxWeaponSlots) {
+		g_MaxWeaponSlots += (MAX_BOTS - MAX_BOTS_PRESET) * 4;
+		g_MaxProjectiles += (MAX_BOTS - MAX_BOTS_PRESET) * 4;
+		g_MaxEmbedments += (MAX_BOTS - MAX_BOTS_PRESET) * 4;
+		sysLogPrintf(LOG_NOTE, "PROPS: %d weapon slots, %d projectiles, %d embedments", g_MaxWeaponSlots, g_MaxProjectiles, g_MaxEmbedments);
+	}
+#endif
 
 	setupReset0f00cc8c();
 	setupResetProxyMines();
@@ -452,6 +473,24 @@ void setupCreateObject(struct defaultobj *obj, s32 cmdindex)
 #endif
 
 	modelnum = obj->modelnum;
+
+#ifdef PD_MODS
+	// MOD: mods - a setup with a model number past the game's (a game of its own's object whose
+	// model the game hasn't got, as GoldenEye X's Facility gas tanks): not placed
+	if (modelnum < 0 || modelnum >= NUM_MODELS || g_ModelStates[modelnum].fileid == 0) {
+		static s32 lastlogged = -1;
+
+		if (lastlogged != cmdindex) {
+			lastlogged = cmdindex;
+			sysLogPrintf(LOG_WARNING, "SETUP: object %d (type 0x%02x) has model %d, which the game hasn't got (%d): not placed", cmdindex, obj->type, modelnum, NUM_GAMEMODELS);
+		}
+
+		obj->prop = NULL;
+		obj->model = NULL;
+		return;
+	}
+#endif
+
 	setupLoadModeldef(modelnum);
 	scale = obj->extrascale * (1.0f / 256.0f);
 
@@ -815,6 +854,22 @@ void setupPlaceWeapon(struct weaponobj *weapon, s32 cmdindex)
 						break;
 					}
 				}
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+				else {
+					// MOD: Enemy GoldenEye Weapons - GoldenEye X's counterpart (its model, at its own scale)
+					s32 classicmodel;
+					s32 classicnum = modweaponsEnemyClassicChr(weapon->weaponnum, &classicmodel);
+
+					if (classicnum) {
+						weapon->weaponnum = classicnum;
+
+						if (classicmodel >= 0) {
+							weapon->base.modelnum = classicmodel;
+							weapon->base.extrascale = 256;
+						}
+					}
+				}
+#endif
 
 				modelmgrLoadProjectileModeldefs(weapon->weaponnum);
 				func0f08b25c(weapon, chr);
@@ -848,6 +903,23 @@ void setupPlaceWeapon(struct weaponobj *weapon, s32 cmdindex)
 			case WEAPON_MPLOCATION15:
 				locationindex = weapon->weaponnum - WEAPON_MPLOCATION00;
 				mpweapon = mpGetMpWeaponByLocation(locationindex);
+#ifndef PLATFORM_N64
+				// MOD: pickups right way up - the All in One Mod's arenas on solo levels
+				// (All Solos in Multi) have their weapon spots flagged upside down: every
+				// pickup there lay on its back. A weapon spot is never meant to be (the
+				// game's own arenas have none like it). Carrington Institute's are left as
+				// they are: they show the right way up already.
+				if ((weapon->base.flags & OBJFLAG_UPSIDEDOWN) && g_Vars.stagenum != STAGE_CITRAINING) {
+					static s32 loggedstage = -1;
+
+					if (loggedstage != g_Vars.stagenum) {
+						loggedstage = g_Vars.stagenum;
+						sysLogPrintf(LOG_NOTE, "SETUP: stage 0x%x: weapon spots flagged upside down: placed the right way up", g_Vars.stagenum);
+					}
+
+					weapon->base.flags &= ~OBJFLAG_UPSIDEDOWN;
+				}
+#endif
 				g_SetupCurMpLocation = locationindex;
 				weapon->weaponnum = mpweapon->weaponnum;
 				weapon->base.modelnum = mpweapon->model;
@@ -857,6 +929,11 @@ void setupPlaceWeapon(struct weaponobj *weapon, s32 cmdindex)
 				if (mpweapon->weaponnum == WEAPON_MPSHIELD) {
 					struct shieldobj *shield = (struct shieldobj *)weapon;
 					shield->base.modelnum = MODEL_CHRSHIELD;
+#ifdef PD_MODS
+					if (modweaponsIsArmourModel(mpweapon->model)) {
+						shield->base.modelnum = mpweapon->model; // MOD: mods - another game's armour (its model)
+					}
+#endif
 					shield->base.type = OBJTYPE_SHIELD;
 					shield->base.flags |= OBJFLAG_01000000 | OBJFLAG_INVINCIBLE;
 					shield->base.flags2 |= OBJFLAG2_IMMUNETOEXPLOSIONS | OBJFLAG2_IMMUNETOGUNFIRE;
@@ -868,6 +945,23 @@ void setupPlaceWeapon(struct weaponobj *weapon, s32 cmdindex)
 				break;
 			}
 		}
+
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+		if (weapon->weaponnum != WEAPON_NONE && createweapon) {
+			// MOD: Enemy GoldenEye Weapons - weapons lying in the level too (solo only)
+			s32 classicmodel;
+			s32 classicnum = modweaponsEnemyClassic(weapon->weaponnum, &classicmodel);
+
+			if (classicnum) {
+				weapon->weaponnum = classicnum;
+
+				if (classicmodel >= 0) {
+					weapon->base.modelnum = classicmodel;
+					weapon->base.extrascale = 256;
+				}
+			}
+		}
+#endif
 
 		if (weapon->weaponnum != WEAPON_NONE && createweapon) {
 			modelmgrLoadProjectileModeldefs(weapon->weaponnum);
@@ -1366,7 +1460,24 @@ void setupCreateHov(struct defaultobj *obj, struct hov *hov)
 
 void setupLoadBriefing(s32 stagenum, u8 *buffer, s32 bufferlen, struct briefing *briefing)
 {
+#ifdef PD_MODS
+	// MOD: mods - a custom level's number can be past the title screen's (the numbers the All
+	// in One Mod leaves free): it's a level all the same, played as its base stage
+	s32 islevel = STAGE_IS_LEVEL(stagenum) || modloaderGetBaseStage(stagenum) < STAGE_TITLE; // (Perfect Rogue: its own levels too)
+
+	if (!islevel) {
+		// no objectives: the ones of a level played before would be drawn with its text gone
+		for (s32 j = 0; j < ARRAYCOUNT(briefing->objectivenames); j++) {
+			briefing->objectivenames[j] = 0;
+		}
+	} else if (stagenum >= STAGE_TITLE) {
+		sysLogPrintf(LOG_NOTE, "MODS: briefing of custom level 0x%x (base stage 0x%x)", stagenum, modloaderGetBaseStage(stagenum));
+	}
+
+	if (islevel) {
+#else
 	if (STAGE_IS_LEVEL(stagenum)) {
+#endif
 		s32 stageindex = stageGetIndex(stagenum);
 		struct defaultobj *start;
 		u16 setupfilenum;
@@ -1561,6 +1672,13 @@ void setupLoadFiles(s32 stagenum)
 #endif
 		numchrs += modRandomGetAllyReserve();
 		numobjs += modRandomGetAllyReserve() * 2; // runtime buddies and round guards, with dropped guns
+#ifndef PLATFORM_N64
+		// MOD: 32 simulants - by murkantor (Perfect Dark Kai): room (chrs, anims) for the simulants
+		// past the 8 the game leaves room for
+		if (g_Vars.normmplayerisrunning) {
+			numchrs += MAX_BOTS - MAX_BOTS_PRESET;
+		}
+#endif
 
 		if (!g_Vars.normmplayerisrunning && g_MissionConfig.iscoop && g_Vars.numaibuddies > 0) {
 			// @bug? The Hotshot buddy has two guns, but only one is counted here.
@@ -1672,6 +1790,20 @@ void setupLoadFiles(s32 stagenum)
 	if (IS4MB());
 
 	g_Vars.maxprops = numobjs + numchrs + extra + 40;
+
+#ifndef PLATFORM_N64
+	// MOD: prop pool - the margin is the game's for 8 simulants and 6 explosions: grow it
+	// for what the simulants past 8 drop and throw, and for the explosions past 6
+	if (g_Vars.normmplayerisrunning) {
+		g_Vars.maxprops += (MAX_BOTS - MAX_BOTS_PRESET) * 8;
+	}
+
+	if (g_MaxExplosions > MAX_EXPLOSIONS_DEFAULT) {
+		g_Vars.maxprops += g_MaxExplosions - MAX_EXPLOSIONS_DEFAULT;
+	}
+
+	sysLogPrintf(LOG_NOTE, "PROPS: room for %d props (%d objects, %d chrs)", g_Vars.maxprops, numobjs, numchrs);
+#endif
 }
 
 static void setupMarkLiftDoors()
@@ -1801,6 +1933,11 @@ void setupCreateProps(s32 stagenum)
 			numchrs += ragdollGetExtraChrSlots(); // MOD: ragdoll physics
 #endif
 			numchrs += modRandomGetAllyReserve();
+#ifndef PLATFORM_N64
+			if (g_Vars.normmplayerisrunning) {
+				numchrs += MAX_BOTS - MAX_BOTS_PRESET; // MOD: 32 simulants
+			}
+#endif
 
 			if (g_Vars.normmplayerisrunning == false
 					&& g_MissionConfig.iscoop
@@ -2157,6 +2294,17 @@ void setupCreateProps(s32 stagenum)
 							if (mpweapon->secammotype > 0 && mpweapon->secammotype < 20) {
 								crate->slots[mpweapon->secammotype - 1].quantity = mpweapon->secammoqty;
 							}
+
+#ifdef PD_MODS
+							// MOD: mods - another game's ammo type of its own (past the crate's slots)
+							if (mpweapon->priammotype >= (s32)ARRAYCOUNT(crate->slots) + 1) {
+								modweaponsCrateSetAmmo(crate, mpweapon->priammotype, ammoqty);
+							}
+
+							if (mpweapon->secammotype >= (s32)ARRAYCOUNT(crate->slots) + 1) {
+								modweaponsCrateSetAmmo(crate, mpweapon->secammotype, mpweapon->secammoqty);
+							}
+#endif
 						}
 
 						if (ammoqty > 0 && withobjs && (obj->flags2 & diffflag) == 0) {
@@ -2422,7 +2570,7 @@ void setupCreateProps(s32 stagenum)
 						slotnum = (slotnum + 1) % maxsimulants;
 					}
 
-					if ((g_MpSetup.chrslots & (1 << (slotnum + 4)))
+					if ((g_MpSetup.chrslots & MPCHRSLOT(slotnum + 4))
 							&& mpIsSimSlotEnabled(slotnum)) {
 						botmgrAllocateBot(chrnum, slotnum);
 						chrnum++;

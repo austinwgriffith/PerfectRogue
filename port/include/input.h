@@ -7,7 +7,8 @@
 #define INPUT_MAX_CONTROLLERS MAXCONTROLLERS
 #define INPUT_MAX_CONNECTED_CONTROLLERS 8
 #define INPUT_MAX_CONTROLLER_BUTTONS 32
-#define INPUT_MAX_BINDS 4
+#define INPUT_MAX_BINDS 8 // MOD: bindings by device - 4 for the keyboard and mouse, 4 for the controller (the menu)
+#define INPUT_N64_BUTTONS 16 // MOD: raphnet adapter - an N64 pad's buttons (VK_N64_BEGIN)
 
 #define CONT_STICK_XNEG 0x10000
 #define CONT_STICK_XPOS 0x20000
@@ -65,7 +66,11 @@ enum virtkey {
 	VK_JOY3_BEGIN = VK_JOY2_BEGIN + INPUT_MAX_CONTROLLER_BUTTONS,
 	VK_JOY4_BEGIN = VK_JOY3_BEGIN + INPUT_MAX_CONTROLLER_BUTTONS,
 
-	VK_TOTAL_COUNT = VK_JOY_BEGIN + INPUT_MAX_CONTROLLERS * INPUT_MAX_CONTROLLER_BUTTONS,
+	/* MOD: raphnet adapter - a raphnet N64 pad's buttons (CONT_* bit order: bit n is CK n),
+	 * the player's like JOYn: bound and rebound like a gamepad's */
+	VK_N64_BEGIN = VK_JOY_BEGIN + INPUT_MAX_CONTROLLERS * INPUT_MAX_CONTROLLER_BUTTONS,
+
+	VK_TOTAL_COUNT = VK_N64_BEGIN + INPUT_MAX_CONTROLLERS * INPUT_N64_BUTTONS,
 };
 
 enum keymod {
@@ -102,12 +107,12 @@ enum contkey {
 	CK_STICK_YPOS,
 	CK_ACCEPT,
 	CK_CANCEL,
-	CK_QUICK_GRENADE,
-	CK_CYCLE_GRENADE,
+	CK_0040, // (CE v3: Walk)
+	CK_0080, // (CE v3: Radial Menu)
 	CK_0100,
 	CK_0200,
-	CK_0400,
-	CK_0800,
+	CK_QUICK_GRENADE, // Perfect Rogue: was CK_0040 before CE v3 took it (BUTTON_QUICK_GRENADE = CONT_0400)
+	CK_CYCLE_GRENADE, // was CK_0080 (BUTTON_CYCLE_GRENADE = CONT_0800)
 	CK_1000,
 	CK_2000,
 	CK_4000,
@@ -173,6 +178,24 @@ s32 inputGetAssignedControllerId(s32 cidx);
 // if id is -1, unassigns controller from player, if any
 // returns true on success, false on failure
 s32 inputAssignController(s32 cidx, s32 id);
+
+// MOD: raphnet adapter - the player's controller is a raphnet adapter's N64 pad (no second stick,
+// no stick settings: its stick is read as it is)
+s32 inputControllerIsRaphnet(s32 cidx);
+f32 inputRaphnetGetSensitivity(s32 cidx); // MOD: raphnet adapter - its stick (1: raw)
+void inputRaphnetSetSensitivity(s32 cidx, f32 sens);
+s32 inputKeyboardInUse(void); // MOD: auto ext controls - player 1's last input was the keyboard or mouse
+s32 inputGetForceLegacy(void); // MOD: force legacy controls
+void inputSetForceLegacy(s32 on);
+void inputKeyRebind(s32 idx, u32 ck, s32 bind, u32 vk); // a binding chosen in the menu
+
+// MOD: controller detection - press a button on a device (or a key) to make it the player's
+// (from Project Midas): Begin, then Tick each frame until it answers: 1 a pad is the player's
+// now, 2 a key or the mouse (keyboard and mouse: nothing changed), -1 timed out
+s32 inputDetectBegin(s32 cidx);
+s32 inputDetectTick(void);
+void inputDetectCancel(void);
+const char *inputGetPlayerDeviceName(s32 cidx);
 
 // vk is a value from the virtkey enum above
 s32 inputKeyPressed(u32 vk);
@@ -240,6 +263,7 @@ void inputSaveBinds(void);
 
 // reset given player's binds to either PC or N64 defaults
 void inputSetDefaultKeyBinds(s32 cidx, s32 n64mode);
+void inputSetDefaultKeyBindsDevice(s32 cidx, s32 n64mode, s32 controller); // MOD: bindings by device
 
 // clear or get the last pressed button
 void inputClearLastKey(void);

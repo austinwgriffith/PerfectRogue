@@ -26,6 +26,13 @@ struct TextureCacheKey {
     uint8_t fmt, siz;
     uint8_t palette_index;
     uint32_t glyph; // MOD: HD text - gDPSetFontGlyphEXT, 0 for anything else
+    // MOD: texture cache - the same address read through another tile (a mip level's,
+    // smaller) or with or without mip levels is another texture: with one key for all,
+    // whichever was uploaded first was drawn for every one (a hack's level leaving
+    // detail texturing on made the bullet tracers, laser sight and radar use the
+    // smaller mip's picture for the whole texture)
+    uint16_t line_size_bytes, height;
+    uint8_t lod;
 
     bool operator==(const TextureCacheKey&) const noexcept = default;
 

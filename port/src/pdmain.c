@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include "perflog.h" // MOD: frame-time log
 
 #include <ultra64.h>
 #include "game/modcareer.h"
@@ -149,6 +150,11 @@ static void auditSpawnFacing(void)
 			g_Vars.stagenum, pads, floorpads, turns, improved, confined, failures);
 	exit(pads == 0 || failures != 0);
 }
+#include "video.h" // MOD: render thread
+#ifdef PD_MODS
+#include "modloader.h"
+#include "modaio.h" // MOD: All in One
+#endif
 
 extern u8 *g_MempHeap;
 extern u32 g_MempHeapSize;
@@ -426,6 +432,9 @@ void mainLoop(void)
 
 	// Outer loop - this is infinite because ending is never changed
 	while (!ending) {
+#ifdef PD_MODS
+		g_StageNum = modloaderEnterStage(g_StageNum); // MOD: mods - a custom level runs on its base stage
+#endif
 		g_MainNumGfxTasks = 0;
 		g_MainGameLogicEnabled = true;
 		g_MainIsEndscreen = false;
@@ -496,7 +505,12 @@ void mainLoop(void)
 				} else if (g_StageAllocations8Mb[index].stagenum == 0 && levelgenAllocation(g_StageNum)) {
 					argSetString((char *)levelgenAllocation(g_StageNum)); // MOD: level generator
 				} else
+#ifdef PD_MODS
+				// MOD: All in One - the memory of the All in One Mod's stages
+				argSetString((char *)modaioGetAllocation(g_StageNum, g_StageAllocations8Mb[index].string));
+#else
 				argSetString(g_StageAllocations8Mb[index].string);
+#endif
 			}
 		}
 
@@ -557,8 +571,8 @@ void mainLoop(void)
 		}
 
 		if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
-			if (g_MpSetup.chrslots & 0xfff0) {
-				g_MpSetup.storedbotbits = g_MpSetup.chrslots & 0xfff0;
+			if (g_MpSetup.chrslots & MPCHRSLOTS_BOTS) {
+				g_MpSetup.storedbotbits = g_MpSetup.chrslots & MPCHRSLOTS_BOTS;
 			}
 			g_MpSetup.chrslots = 0x03;
 			mpReset();
@@ -588,6 +602,12 @@ void mainLoop(void)
 		joyReset();
 		dhudReset();
 		zbufReset(g_StageNum);
+#ifdef PD_MODS
+		{
+			extern void modweaponsApplyClassicAll(void);
+			modweaponsApplyClassicAll(); // MOD: mods - Classic Reloads: all weapons, in Combat Simulator matches
+		}
+#endif
 		lvReset(g_StageNum);
 		if (sysArgCheck("--audit-spawn-facing")) {
 			auditSpawnFacing();
@@ -610,6 +630,7 @@ void mainLoop(void)
 			}
 		}
 
+		videoRenderSync(); // MOD: render thread - done drawing before the stage's memory goes
 		lvStop();
 		mempDisablePool(MEMPOOL_STAGE);
 		mempDisablePool(MEMPOOL_7);
@@ -651,7 +672,9 @@ void mainTick(void)
 			crashRecoverArm();
 #endif
 			{ u64 perf0 = sysGetMicroseconds();
+			PERF_BEGIN(PERF_TICK); // MOD: frame-time log
 			lvTick();
+			PERF_END(PERF_TICK);
 			g_ModPerfUs[0] += sysGetMicroseconds() - perf0; }
 			playermgrShuffle();
 
@@ -667,13 +690,17 @@ void mainTick(void)
 					}
 
 					{ u64 perf0 = sysGetMicroseconds();
+					PERF_BEGIN(PERF_PLAYERS); // MOD: frame-time log
 					lvTickPlayer();
+					PERF_END(PERF_PLAYERS);
 					g_ModPerfUs[2] += sysGetMicroseconds() - perf0; }
 				}
 			}
 
 			{ u64 perf0 = sysGetMicroseconds();
+			PERF_BEGIN(PERF_RENDER); // MOD: frame-time log
 			gdl = lvRender(gdl);
+			PERF_END(PERF_RENDER);
 			g_ModPerfUs[3] += sysGetMicroseconds() - perf0; }
 
 			if (debugGetProfileMode() >= 2) {
@@ -687,6 +714,8 @@ void mainTick(void)
 
 			gDPFullSync(gdl++);
 			gSPEndDisplayList(gdl++);
+
+			gfxCheckOverflow(gdlstart, gdl); // MOD: display list memory - past its end, for the log
 		}
 
 		if (g_MainGameLogicEnabled) {

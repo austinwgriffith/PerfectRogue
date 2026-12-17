@@ -6,13 +6,14 @@
 #ifndef PLATFORM_N64
 #include "gelevels.h"
 #endif
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 // When adding or removing items from this table you must also update the
 // STAGEINDEX constants in constants.h.
 // NOTE: extra fields have been appended to stagetableentry in the PC port
-// MOD: GoldenEye levels - the rows after the stock 61 are filled at boot
-// (gelevels.c, GELEVELS_MAX_STAGES of them)
-struct stagetableentry g_Stages[STAGE_TABLE_ROWS] = {
+struct stagetableentry g_Stages[NUM_STAGETABLE] = { // MOD: mods - rows 61 and up are for custom levels
 	//       id,                  ?, lia, liw, lih, ?, bg,               tiles,              pads,              setup,           mpsetp,             ?                0x18,            0x1c, ?, ?,  ?, 0x24,      0x28,   ?,   ?,   ?  ?  alarm                   extragunmem
 	/*0x00*/ STAGE_MAIANSOS,      2, 255, 100, 100, 0, FILE_BG_LUE_SEG,  FILE_BG_LUE_TILES,  FILE_BG_SEV_PADS,  FILE_USETUPSEV,  FILE_UMP_SETUPSEV,  1,                1,   100,             0, 0, -1, 255, 0x3e19999a, -1,  400, 0,   1, SFX_ALARM_DEFAULT,      0,
 	/*0x01*/ STAGE_TEST_SILO,     2, 255, 100, 100, 0, FILE_BG_OAT_SEG,  FILE_BG_OAT_TILES,  FILE_BG_OAT_PADS,  FILE_USETUPSILO, FILE_UMP_SETUPSILO, 1,                1,   100,             0, 0, -1, 255, 0x3e19999a, 700, 800, 400, 1, SFX_ALARM_DEFAULT,      0,
@@ -75,6 +76,9 @@ struct stagetableentry g_Stages[STAGE_TABLE_ROWS] = {
 	/*0x3a*/ STAGE_TEST_MP18,     2, 255, 100, 100, 0, FILE_BG_MP18_SEG, FILE_BG_MP18_TILES, FILE_BG_MP18_PADS, FILE_USETUPMP18, FILE_UMP_SETUPMP18, 1,                1,   100,             0, 0, -1, 255, 0x3e19999a, -1,  400, 0,   1, SFX_ALARM_DEFAULT,      0,
 	/*0x3b*/ STAGE_TEST_MP19,     2, 255, 100, 100, 0, FILE_BG_MP19_SEG, FILE_BG_MP19_TILES, FILE_BG_MP19_PADS, FILE_USETUPMP19, FILE_UMP_SETUPMP19, 1,                1,   100,             0, 0, -1, 255, 0x3e19999a, -1,  400, 0,   1, SFX_ALARM_DEFAULT,      0,
 	/*0x3c*/ STAGE_TEST_MP20,     2, 255, 100, 100, 0, FILE_BG_MP20_SEG, FILE_BG_MP20_TILES, FILE_BG_MP20_PADS, FILE_USETUPMP20, FILE_UMP_SETUPMP20, 1,                0.5, 100,             0, 0, -1, 255, 0x3e19999a, -1,  400, 0,   1, SFX_ALARM_DEFAULT,      0,
+#ifdef PD_MODS
+	[61 ... NUM_STAGETABLE - 1] = { -1 }, // MOD: mods - free until a mod takes them
+#endif
 };
 
 struct stagetableentry *stageGetCurrent(void)
@@ -99,6 +103,12 @@ s32 stageGetIndex(s32 stagenum)
 	struct stagetableentry *stage = g_Stages;
 	struct stagetableentry *end = (struct stagetableentry *)(uintptr_t)stage + ARRAYCOUNT(g_Stages);
 	s32 i = 0;
+
+#ifdef PD_MODS
+	if (stagenum == MODSTAGE_SHARED_ID) {
+		modloaderSyncSharedRow(); // MOD: mods - the row of the custom level picked
+	}
+#endif
 
 	while (stage < end) {
 		if (stage->id == stagenum) {

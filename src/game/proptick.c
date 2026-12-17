@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "perflog.h" // MOD: frame-time log
 #include "lib/sched.h"
 #include "constants.h"
 #include "game/bondmove.h"
@@ -45,6 +46,20 @@
 #include "types.h"
 #include "system.h" // MOD: perf log
 #include "game/modrandom.h"
+
+#ifndef PLATFORM_N64
+// MOD: frame-time log - timed
+void propsTickPerfInner(void);
+
+void propsTick(void)
+{
+	PERF_BEGIN(PERF_PROPS);
+	propsTickPerfInner();
+	PERF_END(PERF_PROPS);
+}
+
+#define propsTick propsTickPerfInner
+#endif
 
 void propsTick(void)
 {
@@ -113,3 +128,6 @@ void propsTick(void)
 		prop = next2;
 	} while (!done);
 }
+#ifndef PLATFORM_N64
+#undef propsTick
+#endif

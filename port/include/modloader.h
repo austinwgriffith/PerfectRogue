@@ -1,111 +1,134 @@
-#ifndef _IN_PORT_MODLOADER_H
-#define _IN_PORT_MODLOADER_H
+#ifndef _IN_MODLOADER_H
+#define _IN_MODLOADER_H
+
+// MOD: mods - drag and drop mods from the "mods" folder (port/src/modloader.c)
+// Each mod is a folder mods/<name>/ with a mod.ini. A mod can add a custom
+// level: it gets one of the unused stage slots (the table grows past them if
+// needed), takes its geometry from a base stage and its setup from the mod,
+// and is listed on the "Custom Missions" page next to Mission Select.
 
 #include <PR/ultratypes.h>
 
-// GoldenEye's twenty solo missions, as its own mission folder orders them
-// GoldenEye's twenty, and Cuba, its credits (gecredits.h)
-#define MODLOADER_MAX_MISSIONS 21
+#ifdef PD_MODS
+
+#define MODS_DIRNAME "mods"
+#define MODS_INI_FNAME "mod.ini"
+
+// text ids handled by the mod loader (lang bank 0x7f):
+// 0xfe00..0xfeff: the [text] strings of the mod being played (or selected)
+// 0xff00..0xffff: names given out by the loader (mission names etc.)
+#define MODTEXT_BANK 0x7f
+
+// the stage number the custom levels past the first 29 share (see modloaderFindStage)
+// MOD: All in One - while the All in One Mod is on, its stages take 0x15 (and the numbers up
+// to 0x65): the custom levels then use new numbers past it, and share 0x7f
+extern s32 g_ModStageSharedId;
+#define MODSTAGE_SHARED_ID g_ModStageSharedId
+void modloaderSyncSharedRow(void);
+
+// multiplayer arenas from ROM patches: listed in a "Custom" group of the Combat Simulator's
+// arena list, before "Random" (src/game/mplayer/setup.c keeps the list)
+#define MP_NUM_GAME_ARENAS 16 // the game's arenas (then "Random")
+#define MODARENA_MAX 40
+void mpAddCustomArena(s32 stagenum, u16 name);
+s32 mpAddArenaAfter(s32 stagenum, u16 name, s32 afterstagenum); // MOD: data folder mods
+
+// games of their own made from this one (GoldenEye X): their content (Extended Options > Mods)
+s32 modloaderGetNumGames(void);
+s32 modloaderArenaOwner(s32 stagenum, const char **modname, const char **arenaname); // MOD: setup import/export
+s32 modloaderFindArenaByName(const char *modname, const char *arenaname);
+const char *modloaderGetGameTitle(s32 index);
+u16 modloaderGetArenaGroupName(void);
+#define MODTEXT_LOCAL(n) (0xfe00 + (n))
 
 void modloaderInit(void);
-// Register mounted dir i's maps alone (a dir mounted after boot: a net match's, netcontent.c); the maps registered
-s32 modloaderAddDir(s32 i);
-s32 modloaderAddDirMap(s32 i, const char *map); // one map of a mounted dir, a number reclaimed if none is free; -1
-void modloaderGetStats(s32 *registered, s32 *found, s32 *mods);
-const char *modloaderGetStageModDir(s32 stagenum);
-// The same directory as an index into the mounted list, or -1. What a texture
-// loaded for that stage is registered under, so its own pack can be found
-// again at the draw - see texpackTextureArt().
-s32 modloaderGetStageModDirIndex(s32 stagenum);
-// The stage's own mod when its door models are its own files (modloader.c)
-const char *modloaderGetStageOwnModelsDir(s32 stagenum);
-// A placed object's scale when its file is the map's own mod's (modloader.c)
-s32 modloaderGetStageModelScale(s32 stagenum, s32 modelnum, s32 fileid, s32 scale);
-f32 modloaderRemakeModelScale(s32 modelnum, s32 scale);
-const char *modloaderGetStageAllocation(s32 stagenum);
-// A Stage Loader map's own name, as its mod calls it, or NULL for a stock stage.
-const char *modloaderGetStageMapName(s32 stagenum);
-// the GoldenEye image an arena's map line names as its picture (`picture`), or 0
-s32 modloaderGetStagePicture(s32 stagenum);
+u16 modloaderAddText(const char *str); // a text of the loader's (0xff00..)
+u16 modloaderAddTextNoNewline(const char *str); // the same, without the newline (a word put in a sentence)
+
+s32 modloaderGetNumStages(void);
+s32 modloaderGetSoloStageIndex(s32 num); // index into g_SoloStages for the num-th custom level
+s32 modloaderIsSoloStageIndex(s32 stageindex);
+s32 modloaderGetBaseStage(s32 stagenum); // the stage whose geometry a custom level uses (or stagenum itself)
+s32 modloaderGetBaseSoloStageIndex(s32 stageindex); // for the thumbnail
+
+// called whenever a stage is entered: returns the stage that will actually be
+// loaded (the base stage for a custom level, with the mod's setup swapped in)
+s32 modloaderEnterStage(s32 stagenum);
+
+s32 modloaderGetActiveStage(void); // the custom level being played (its slot), or -1
+void modloaderApplyTexConfigs(void);
+void modloaderGetAnimMaxSizes(u32 *bytesperframe, u32 *headerlen); // for the animation caches (animsInit) // the custom level's patch's texture configs (texReset)
+f32 modloaderGetCamspyMinHeight(void); // the CamSpy's lowest height there (mod.ini), or 0 for the game's
+
+// records of custom levels (kept in modrecords.ini in the save folder, not in the game's save)
+u16 modloaderGetBestTime(s32 stageindex, s32 difficulty); // seconds, 0 = not completed
+s32 modloaderIsCoopDone(s32 stageindex, s32 difficulty);
+s32 modloaderSetBestTime(s32 stageindex, s32 difficulty, u16 secs); // true on the first completion
+s32 modloaderSetCoopDone(s32 stageindex, s32 difficulty); // true on the first completion
+char *modloaderGetText(s32 textid);
+
+// a custom level's music ([stage] music, ambient, xmusic): MODTRACK_UNSET = the base stage's
+#define MODTRACK_PRIMARY 0
+#define MODTRACK_AMBIENT 1
+#define MODTRACK_X       2
+#define MODTRACK_UNSET   -2
+s32 modloaderGetTrack(s32 type);
+
+// a custom level's intro cutscene ([intro] in mod.ini)
+s32 modloaderGetCutsceneCamera(f32 *pos, f32 *target, f32 *fovy);
+s32 modloaderGetCutsceneFacing(f32 *point);
+void modloaderOffsetAnimTranslation(s16 animnum, f32 *translate, f32 unitscale);
+const char *modloaderGetGroupName(void);
+
+// a ROM patch mod's changes while its level is played (port/src/modrom.c)
+u8 *modloaderGetFileOverride(s32 filenum, u32 *size); // a file it changes, or NULL
+s32 modloaderLevelChangesFile(s32 filenum); // MOD: custom level heads - the level being played's patch changes it
+s32 modloaderTextureLoad(u16 num, void *dst, u32 dstsize); // > 0: the texture's compressed size
+// MOD: data folder mods - a data folder map numbers its textures past the game's, as the All in One
+// Mod numbers its characters' (Clocktown's and GoldenEye X's characters' both from 0x0e10): while a
+// model that isn't the map's own is loaded (modeldef.c), the numbers the map has too are loaded as
+// MODTEX_FOREIGN + the number (a texture of their own in the pool, the character's)
+#define MODTEX_FOREIGN 0x4000
+void modloaderBeginModel(s32 filenum);
+void modloaderEndModel(void);
+s32 modloaderRemapTexture(s32 num);
+s32 modloaderWantsPrewarm(void); // MOD: data folder mods - a drop-in map is being played
+u8 *modloaderSequenceLoad(s32 num, u32 *len); // a copy of a sequence it changes (the caller frees it), or NULL
+
+// a custom level's own mission list picture (a ROM patch's), or NULL for its base stage's
+struct textureconfig;
+struct textureconfig *modloaderGetThumbnail(s32 stageindex, const struct textureconfig *base);
+
+// music: another game's tracks after the game's (sequences of their own) and music.ini
+struct modrom;
+s32 modloaderArenaOwnCrates(void); // another game's arena being played has its own ammo crates
+
+// MOD: data folder mods - the arena's scrolling textures (mod.ini [arena] scroll): dynamic
+// texture types of their own (dyntex.c), DYNTEXTYPE_MODSCROLL + the scroll's index
+#define DYNTEXTYPE_MODSCROLL 8
+s32 modloaderArenaScroll(s32 texturenum);
+s32 modloaderArenaScrollParams(s32 index, f32 *speed, s32 *across);
+void modloaderMusicAddLevel(struct modrom *mr, const char *levelname, s32 stagenum);
+s32 modloaderMusicGetCount(s32 count);
+
+#define MUSICKIND_PD    0 // the game's own
+#define MUSICKIND_GE    1 // another game's (GoldenEye X's)
+#define MUSICKIND_LEVEL 2 // custom: a custom level's, or the All in One Mod's own
+s32 modloaderMusicKind(s32 musicnum);
+u8 *modloaderMusicLoadExtra(s32 tracknum, u32 *len, void **bank);
+s32 modloaderMusicSourceNum(s32 tracknum);
+void modloaderMusicLoad(s8 *tracknum, u8 *bits, s32 numbytes);
+void modloaderMusicSave(s8 tracknum, const u8 *bits, s32 numbytes);
+
+// MOD: voice packs - a patch with only voice lines (the XBLA version's), used game-wide
 struct fogenvironment;
+void modloaderGetEnvironments(s32 stagenum, struct fogenvironment **fog); // MOD: data folder mods - mod.ini [arena]
+s32 modloaderGetExplosionType(s32 modelnum, s32 type);
+const u8 *modloaderExtTexPixels(const u8 *standin, u32 *width, u32 *height); // MOD: external textures - a stand-in's PNG (RGBA), for the renderer
+s32 modloaderHasVoicePack(void);
+s32 modloaderGetVoicePackOn(void);
+void modloaderSetVoicePackOn(s32 on);
 
-// Before a stage's setup loads: the remake's model states, from the stage's
-// mod's `models` block (empty for any other stage).
-void modloaderApplyStageModels(s32 stagenum);
-
-// GE Plus, the GoldenEye remake's Combat Simulator: on while its arena list
-// is the remake's arenas only.
-extern s32 g_GexPlusMode;
-s32 modloaderStageIsRemake(s32 stagenum);
-// a remake arena of the GoldenEye ROM's conversion itself (not a ROM hack's)
-s32 modloaderStageIsGexPlus(s32 stagenum);
-// whether that arena or mission is the GoldenEye level GoldenEye keys `key`
-// ("ark" = Facility): its file is bg_gx<key>.seg (geconvert.c), arena and
-// mission alike; never a ROM hack's level, which gets keys of its own
-s32 modloaderStageIsGeLevel(s32 stagenum, const char *key);
-
-/**
- * GE Plus's Combat Simulator (g_GexPlusMode) for a GoldenEye ROM hack's arenas
- * in place of GoldenEye's: the hack's name (gexPlusRomGetVariant(), the folder
- * its conversion is in), or NULL for GoldenEye's own. The arena list and the
- * random arena take the stages modloaderStageInGexPlusList() answers for.
- */
-extern const char *g_GexPlusVariant;
-s32 modloaderStageInGexPlusList(s32 stagenum);
-// the GoldenEye conversion's mounted dir (GEXPLUSROM_DIR), and whether a dir index is it
-s32 modloaderGexPlusDirIndex(void);
-s32 modloaderGexPlusVariantDirIndex(void); // the chosen ROM hack's (g_GexPlusVariant), or -1
-s32 modloaderDirIndexIsGexPlus(s32 moddir);
-s32 modloaderDirIndexIsConversion(s32 moddir);
-// One of the remake's models (MODEL_REMAKE_FIRST + slot) on a stage of
-// Perfect Dark's, from the mod that brings it, until the next stage; -1 where
-// no mod has it or the stage is one of the remake's own
-s32 modloaderLendRemakeModel(s32 slot);
-// a ROM hack's own (mod dir `modindex`) where it has the slot, GoldenEye's otherwise
-s32 modloaderLendRemakeModelFrom(s32 slot, s32 modindex);
-// mod dir `modindex`'s own model file for a remake slot, registered (0 none)
-s32 modloaderRemakeModelFileOf(s32 modindex, s32 slot, u16 *scale);
-
-// The GoldenEye remake's solo missions, from a mod's `missions` block: the
-// stage mission n registered as (0 for none), and how many there are.
-s32 modloaderMissionStage(s32 mission);
-// the same for the set a conversion name picks (NULL GoldenEye's own), whatever mode is chosen (netcoop.c)
-s32 modloaderMissionStageOf(const char *variant, s32 mission);
-s32 modloaderNumMissionsOf(const char *variant);
-s32 modloaderNumMissions(void);
-s32 modloaderStageIsMission(s32 stagenum);
-// and the other way round: the mission a stage is, or -1
-s32 modloaderStageMission(s32 stagenum);
-
-// A Stage Loader map's setup with a borrowed mod's objects, and the solo setup
-// of the mod's stage they come from; 0 for none.
-s32 modloaderGetStageProps(s32 stagenum, const char **from);
-
-// A Stage Loader map's fog table row from its mod's maps block, or NULL.
-struct fogenvironment *modloaderGetStageFog(s32 stagenum);
-// a mission's second sky, which its gas and sky switch fade to; NULL where it has none
-struct fogenvironment *modloaderGetStageFogAlt(s32 stagenum);
-struct fogenvironment *modloaderGetStageFogCinema(s32 stagenum);
-struct nofogenvironment *modloaderGetStageNoFog(s32 stagenum);
-
-// A Stage Loader map's music from its mod's maps or missions block - main
-// theme, background, X theme as the mod's own sequence numbers, -1 for none -
-// and false when its line gives none.
-s32 modloaderGetStageMusic(s32 stagenum, s32 *tracks);
-
-// GoldenEye's later cartridges (JP/PAL), from the converter's `revsetup`,
-// `revmpsetup` and `revportals` (geconvert.c's revisionSetup()): the setup file
-// the stage loads for `filenum` as they have it, `filenum` itself where they
-// did not change it; and their portal thickness codes, the count with each
-// portal's number and code. The caller asks gexFrontGetRevisionFixes() first.
-s32 modloaderGetStageRevisionSetup(s32 stagenum, s32 filenum);
-
-/**
- * The Community Edition's copy of one of a converted stage's files (its line's
- * `ce`), or filenum when it has none. The caller asks only while the HD look
- * and the Community Edition are on (geRoomCeData()).
- */
-s32 modloaderGetStageCeFile(s32 stagenum, s32 filenum);
-s32 modloaderGetStageRevisionPortals(s32 stagenum, const u16 **portals, const u8 **codes);
+#endif
 
 #endif

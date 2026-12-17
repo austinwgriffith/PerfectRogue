@@ -472,6 +472,11 @@ void wallhitsTick(void)
 	static s32 var8007f834 = 0;
 
 #ifndef PLATFORM_N64
+	// MOD: decal limit - with Off there are no wallhits (and no counts per room) to tick
+	if (g_WallhitsMax == 0) {
+		return;
+	}
+
 	// MOD: wallhit timers - the grow/fade step was rounded per tick (too fast,
 	// or not at all, above 60 FPS): the 60 FPS step once per 60th
 	s32 wallsteps = LV_STEPS240(4);
@@ -1137,7 +1142,20 @@ void wallhitCreateWith20Args(struct coord *relpos, struct coord *arg1, struct co
 			u8 b;
 			u8 a;
 
+#ifndef PLATFORM_N64
+			// MOD: split-screen night vision - its colour is every player's, so in split screen not
+			// lit by the goggles of the player whose turn made it (blood and bullet holes lit up
+			// in the other players' views): the room's own light and flash
+			if (PLAYERCOUNT() > 1) {
+				s32 brightness = g_Rooms[room2].br_flash + g_Rooms[room2].br_settled_regional;
+
+				brightnessfrac = (brightness > 255 ? 255 : brightness < 0 ? 0 : brightness) * (1.0f / 255.0f);
+			} else {
+				brightnessfrac = roomGetFinalBrightnessForPlayer(room2) * (1.0f / 255.0f);
+			}
+#else
 			brightnessfrac = roomGetFinalBrightnessForPlayer(room2) * (1.0f / 255.0f);
+#endif
 
 			range = maxalpha - (u32)minalpha;
 
@@ -1255,10 +1273,62 @@ s32 wallhit0f140750(struct coord *coord)
 	return 128;
 }
 
+#ifndef PLATFORM_N64
+s32 decalClipRender(Gfx **gdlptr, struct wallhit *wallhit, Col *corners, s32 roomnum); // MOD: decal clipping
+void decalClipDrawnWhole(Col *colours, s32 onobject); // MOD: decal clipping - counted (Video.DecalDebug tints them)
+
+/**
+ * MOD: decal edge clamp - not for a decal on glass (a window, a door's bulletproof glass): drawn
+ * see-through, without its depth, it leaves what's behind it in the depth buffer, so the clamp
+ * found the surface far behind the decal and left it out. On an object it's still kept to the
+ * object's own pixels (G_PROPMASK_EXT); elsewhere it's drawn as the game drew it
+ */
+#ifndef PLATFORM_N64
+// MOD: split-screen night vision - its colours for this view: in split screen they're the room's
+// own light (everyone's: wallhitCreateWith..., wallhitsRecolour); a view with night vision or IR
+// goggles gets them lit as the goggles light the room, as one player's game has them (they were
+// pitch dark there)
+static Col *wallhitViewColours(struct wallhit *wallhit, s32 roomnum, Col *buf)
+{
+	s32 i;
+
+	if (PLAYERCOUNT() > 1 && roomnum > 0 && (USINGDEVICE(DEVICE_NIGHTVISION) || USINGDEVICE(DEVICE_IRSCANNER))) {
+		const f32 frac = roomGetFinalBrightnessForPlayer(roomnum) * (1.0f / 255.0f);
+
+		for (i = 0; i < 4; i++) {
+			buf[i].r = wallhit->basecolours[i].r * frac;
+			buf[i].g = wallhit->basecolours[i].g * frac;
+			buf[i].b = wallhit->basecolours[i].b * frac;
+			buf[i].a = wallhit->finalcolours[i].a;
+		}
+
+		return buf;
+	}
+
+	return wallhit->finalcolours;
+}
+#endif
+
+static Gfx *wallhitDecalClamp(Gfx *gdl, struct wallhit *wallhit)
+{
+	const bool glass = (wallhit->texturenum >= WALLHITTEX_GLASS1 && wallhit->texturenum <= WALLHITTEX_GLASS3)
+		|| (wallhit->texturenum >= WALLHITTEX_BPGLASS1 && wallhit->texturenum <= WALLHITTEX_BPGLASS3);
+
+	gdl->words.w0 = _SHIFTL(G_DECALCLAMP_EXT, 24, 8) | (glass ? 3 : 1); // (3: not clamped, as decalclip.c's)
+	gdl->words.w1 = 0;
+	gdl++;
+
+	return gdl;
+}
+#endif
+
 Gfx *wallhitRenderOpaBgHits(s32 roomnum, Gfx *gdl)
 {
 	struct wallhit *wallhit;
 	Col *colours;
+#ifndef PLATFORM_N64
+	Col viewcols[4]; // MOD: split-screen night vision
+#endif
 	s32 prevtexturenum;
 	s32 prev6b;
 
@@ -1284,6 +1354,12 @@ Gfx *wallhitRenderOpaBgHits(s32 roomnum, Gfx *gdl)
 #ifndef PLATFORM_N64
 		if (g_WallhitUseDrawBudget && (!drawsleft || !g_WallhitBgDrawsLeft)) break;
 #endif
+#ifndef PLATFORM_N64
+		// MOD: split-screen decals - never past the frame's display list or vertex memory
+		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+			break;
+		}
+#endif
 		if (wallhit->inuse && wallhit->unk6f_05) {
 #ifndef PLATFORM_N64
 			if (g_WallhitUseDrawBudget) {
@@ -1308,11 +1384,36 @@ Gfx *wallhitRenderOpaBgHits(s32 roomnum, Gfx *gdl)
 				prev6b = wallhit->unk6b;
 			}
 
+#ifndef PLATFORM_N64
+			{
+				const Col *src = wallhitViewColours(wallhit, roomnum, viewcols); // MOD: split-screen night vision
+
+				// MOD: decal clipping - cut to the level's triangles it lies on (port/src/decalclip.c)
+				if (decalClipRender(&gdl, wallhit, src, roomnum)) {
+					wallhit = wallhit->localnext;
+					continue;
+				}
+
+				colours = gfxAllocateColours(4);
+				colours[0] = src[0];
+				colours[1] = src[1];
+				colours[2] = src[2];
+				colours[3] = src[3];
+			}
+#else
 			colours = gfxAllocateColours(4);
 			colours[0] = wallhit->finalcolours[0];
 			colours[1] = wallhit->finalcolours[1];
 			colours[2] = wallhit->finalcolours[2];
 			colours[3] = wallhit->finalcolours[3];
+#endif
+#ifndef PLATFORM_N64
+			decalClipDrawnWhole(colours, 0);
+
+			// MOD: decal edge clamp - a decal drawn whole is clamped (after cut ones: decalclip.c),
+			// but not one on glass (wallhitDecalClamp)
+			gdl = wallhitDecalClamp(gdl, wallhit);
+#endif
 
 			gSPColor(gdl++, osVirtualToPhysical(colours), 4);
 
@@ -1323,6 +1424,10 @@ Gfx *wallhitRenderOpaBgHits(s32 roomnum, Gfx *gdl)
 			}
 
 			gSPTri2(gdl++, 0, 1, 2, 0, 2, 3);
+#ifndef PLATFORM_N64
+			// MOD: decal edge clamp - each decal on its own (decalClipRender)
+			gSPDecalClampEXT(gdl++, true);
+#endif
 		}
 
 		wallhit = wallhit->localnext;
@@ -1338,6 +1443,9 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 {
 	struct wallhit *wallhit;
 	Col *colours;
+#ifndef PLATFORM_N64
+	Col viewcols[4]; // MOD: split-screen night vision
+#endif
 	s32 prevtexturenum;
 	s32 prev6b;
 
@@ -1362,6 +1470,12 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 #ifndef PLATFORM_N64
 		if (g_WallhitUseDrawBudget && (!drawsleft || !g_WallhitBgDrawsLeft)) break;
 #endif
+#ifndef PLATFORM_N64
+		// MOD: split-screen decals - never past the frame's display list or vertex memory
+		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+			break;
+		}
+#endif
 		if (wallhit->inuse && wallhit->unk6f_05) {
 #ifndef PLATFORM_N64
 			if (g_WallhitUseDrawBudget) {
@@ -1382,11 +1496,36 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 				prev6b = wallhit->unk6b;
 			}
 
+#ifndef PLATFORM_N64
+			{
+				const Col *src = wallhitViewColours(wallhit, roomnum, viewcols); // MOD: split-screen night vision
+
+				// MOD: decal clipping - cut to the level's triangles it lies on (port/src/decalclip.c)
+				if (decalClipRender(&gdl, wallhit, src, roomnum)) {
+					wallhit = wallhit->localnext;
+					continue;
+				}
+
+				colours = gfxAllocateColours(4);
+				colours[0] = src[0];
+				colours[1] = src[1];
+				colours[2] = src[2];
+				colours[3] = src[3];
+			}
+#else
 			colours = gfxAllocateColours(4);
 			colours[0] = wallhit->finalcolours[0];
 			colours[1] = wallhit->finalcolours[1];
 			colours[2] = wallhit->finalcolours[2];
 			colours[3] = wallhit->finalcolours[3];
+#endif
+#ifndef PLATFORM_N64
+			decalClipDrawnWhole(colours, 0);
+
+			// MOD: decal edge clamp - a decal drawn whole is clamped (after cut ones: decalclip.c),
+			// but not one on glass (wallhitDecalClamp)
+			gdl = wallhitDecalClamp(gdl, wallhit);
+#endif
 
 			gSPColor(gdl++, osVirtualToPhysical(colours), 4);
 
@@ -1397,6 +1536,10 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 			}
 
 			gSPTri2(gdl++, 0, 1, 2, 0, 2, 3);
+#ifndef PLATFORM_N64
+			// MOD: decal edge clamp - each decal on its own (decalClipRender)
+			gSPDecalClampEXT(gdl++, true);
+#endif
 		}
 
 		wallhit = wallhit->localnext;
@@ -1414,7 +1557,9 @@ static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu);
 Gfx *wallhitRenderPropHits(Gfx *gdl, struct prop *prop, bool xlu)
 {
 	gSPDecalClampEXT(gdl++, true);
+	gSPPropMaskEXT(gdl++, G_PROPMASK_USE); // MOD: object decals - on the object's own pixels only
 	gdl = wallhitRenderPropHitsInner(gdl, prop, xlu);
+	gSPPropMaskEXT(gdl++, G_PROPMASK_OFF);
 	gSPDecalClampEXT(gdl++, false);
 
 	return gdl;
@@ -1423,6 +1568,9 @@ Gfx *wallhitRenderPropHits(Gfx *gdl, struct prop *prop, bool xlu)
 static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu)
 {
 	Col *colours;
+#ifndef PLATFORM_N64
+	Col viewcols[4]; // MOD: split-screen night vision
+#endif
 	struct defaultobj *obj = prop->obj;
 	bool hasany = false;
 	struct wallhit *wallhit;
@@ -1452,6 +1600,12 @@ static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu)
 	s32 drawsleft = WALLHIT_PROP_LAYER_BUDGET;
 #endif
 	while (wallhit) {
+#ifndef PLATFORM_N64
+		// MOD: split-screen decals - never past the frame's display list or vertex memory
+		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+			break;
+		}
+#endif
 		if (wallhit->inuse) {
 			hasany = true;
 
@@ -1492,10 +1646,25 @@ static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu)
 			}
 
 			colours = gfxAllocateColours(4);
+#ifndef PLATFORM_N64
+			{
+				const Col *src = wallhitViewColours(wallhit, prop->rooms[0], viewcols); // MOD: split-screen night vision
+
+				colours[0] = src[0];
+				colours[1] = src[1];
+				colours[2] = src[2];
+				colours[3] = src[3];
+			}
+#else
 			colours[0] = wallhit->finalcolours[0];
 			colours[1] = wallhit->finalcolours[1];
 			colours[2] = wallhit->finalcolours[2];
 			colours[3] = wallhit->finalcolours[3];
+#endif
+#ifndef PLATFORM_N64
+			decalClipDrawnWhole(colours, 1);
+			gdl = wallhitDecalClamp(gdl, wallhit); // MOD: decal edge clamp - not on glass
+#endif
 
 			gSPColor(gdl++, osVirtualToPhysical(colours), 4);
 
@@ -1506,6 +1675,10 @@ static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu)
 			}
 
 			gSPTri2(gdl++, 0, 1, 2, 0, 2, 3);
+#ifndef PLATFORM_N64
+			// MOD: decal edge clamp - each decal on its own (decalClipRender)
+			gSPDecalClampEXT(gdl++, true);
+#endif
 		}
 
 		wallhit = wallhit->localnext;
@@ -1584,6 +1757,17 @@ void wallhitsRecolour(void)
 					b = g_Rooms[room].highlightfrac_b;
 				}
 			}
+
+#ifndef PLATFORM_N64
+			// MOD: split-screen night vision - recoloured as the room's light changes: with the
+			// room's own light and flash in split screen, not the goggles' of the player whose
+			// turn worked the room's light out (as when made: wallhitCreateWith...)
+			if (room > 0 && PLAYERCOUNT() > 1 && g_Rooms[room].lightop != LIGHTOP_HIGHLIGHT) {
+				s32 brightness = g_Rooms[room].br_flash + g_Rooms[room].br_settled_regional;
+
+				r = g = b = (brightness > 255 ? 255 : brightness < 0 ? 0 : brightness) * (1.0f / 255.0f);
+			}
+#endif
 
 			if (room > 0) {
 				for (j = 0; j < ARRAYCOUNT(wallhit->basecolours); j++) {

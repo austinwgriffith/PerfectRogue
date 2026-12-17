@@ -2029,3 +2029,8 @@
 #else
 #define NUM_FILE_SLOTS 4096
 #endif
+
+// MOD: mods - room after the game's files for files added by mods
+// (Perfect Rogue: one table for both, the larger: GoldenEye levels' and mods' files share
+// the slots after the ROM's, handed out by romdataFileAdd)
+#define NUM_FILES_TOTAL NUM_FILE_SLOTS

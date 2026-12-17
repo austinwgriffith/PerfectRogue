@@ -1,5 +1,8 @@
 #define NOMINMAX
 
+#if defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h> // MOD: frame-time log - __rdtsc
+#endif
 #include <cmath>
 #include <cstdint>
 #include "guardwardrobe.h"
@@ -27,11 +30,13 @@
 #include "platform.h"
 
 #include "gfx_pc.h"
-#include "hdtext.h"
+#include "hdtextpack.h" // MOD: HD text pack (glyph pictures)
 #include "gfx_cc.h"
 #include "gfx_window_manager_api.h"
 #include "gfx_rendering_api.h"
 #include "gfx_screen_config.h"
+#include "gfx_opengl.h" // MOD: vulkan renderer - OpenGL when Vulkan can't start
+#include "gfx_vulkan.h"
 
 uintptr_t gfxFramebuffer;
 
@@ -54,14 +59,17 @@ uintptr_t gfxFramebuffer;
 #define RATIO_X (gfx_current_dimensions.width / (float)SCREEN_WIDTH)
 #define RATIO_Y (gfx_current_dimensions.height / (float)SCREEN_HEIGHT)
 
-// MOD: perf (2026-12-01) - the buffer holds up to 4096 triangles; Video.BatchTris
-// (g_GfxBatchTris, default 2048) is how many are drawn in one call. Was 256.
+// MOD: renderer optimization - triangles collected before a draw call: 4096 (was 256: a draw
+// ended every 256 triangles even when nothing else changed). Idea from Perfect Rogue
 #define MAX_BUFFERED 4096
 #define MAX_LIGHTS 4
 #define MAX_VERTICES 128
 #define MAX_VERTEX_COLORS 64
 
-#define TEXTURE_CACHE_MAX_SIZE 1024
+// MOD: texture cache size - room for 4096 (a count, not memory: memory is only what's loaded). The
+// game's 1024 overflowed with many characters on screen (32 simulants, split screen, mods' textures):
+// every texture past it was evicted and decoded again each frame
+#define TEXTURE_CACHE_MAX_SIZE 4096
 
 #define C0(pos, width) ((cmd->words.w0 >> (pos)) & ((1U << width) - 1))
 #define C1(pos, width) ((cmd->words.w1 >> (pos)) & ((1U << width) - 1))
@@ -239,6 +247,59 @@ static bool dropped_frame;
 static float buf_vbo[MAX_BUFFERED * (40 * 3)]; // includes optional fabric coordinates
 static size_t buf_vbo_len;
 static size_t buf_vbo_num_tris;
+// MOD: decal edge clamp - each buffered vertex's depth before a decal's pull: the edge test
+// (gfx_opengl.cpp) measures how far the surface is behind the decal from where it really is
+float gfx_decal_raw_z[MAX_BUFFERED * 3];
+
+// MOD: decal edge clamp - decals drawn together: the clamp (gfx_opengl.cpp) marks where each of
+// the draw's triangles may show, so a decal over one in the same draw showed through what's in
+// front of it (blood through walls). Each decal (G_DECALCLAMP_EXT on, again, between them) used
+// to end the draw, a draw and its state changes for every decal (slow, many on screen): now only
+// one that overlaps another decal of the draw on screen, on another surface (one on the same
+// surface shows where the other one does anyway) does. Where the draw's earlier decals are on
+// screen and their surface (1 / depth across the screen: a, b, c, and whether known), and
+// where the current one's triangles are so far
+#define GFX_DECAL_MAXBOXES 128
+extern "C" int32_t g_DecalClamp; // (Video.DecalClamp, port/src/video.c)
+static float gfx_decal_boxes[GFX_DECAL_MAXBOXES][8];
+static int gfx_decal_numboxes;
+static float gfx_decal_cur[8];
+static bool gfx_decal_cur_used;
+static uint32_t gfx_decal_count; // decals, and draws ended for them, for the log
+static uint32_t gfx_decal_overlaps;
+
+/**
+ * MOD: texture batching (Video.TextureBatch, gfx_opengl.cpp) - each tile has up to
+ * gfx_slot_count units. A texture change to one a unit already holds, or into a unit no
+ * triangle collected so far samples from, keeps the draw going; only when all of the
+ * tile's units are in use by the collected triangles does it end.
+ */
+#define GFX_TEX_SLOTS_MAX 4
+static TextureCacheNode* gfx_slot_tex[2][GFX_TEX_SLOTS_MAX]; // what each unit holds (null: not known)
+static uint32_t gfx_slot_age[2][GFX_TEX_SLOTS_MAX];          // when it was last chosen
+static bool gfx_slot_used[2][GFX_TEX_SLOTS_MAX];             // sampled by the triangles in buf_vbo
+static int gfx_cur_slot[2];                                  // the unit the tile's texture is on now
+static uint32_t gfx_slot_clock;
+static int gfx_slot_count = 1;
+static unsigned gfx_slot_serial = ~0u;                       // gfx_gl_binding_serial they were known at
+
+// MOD: packed vertex colours - 4 bytes into the next float of buf_vbo, as they are (copied, never
+// a float value: x87 code would change some of the bit patterns)
+static inline void gfx_put_bytes(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    const uint8_t bytes[4] = { a, b, c, d };
+    memcpy(&buf_vbo[buf_vbo_len++], bytes, 4);
+}
+
+// node (null: all) no longer held where it was (freed, evicted, or a unit bound behind this)
+static void gfx_slots_forget(const TextureCacheNode* node) {
+    for (int i = 0; i < 2; i++) {
+        for (int s = 0; s < GFX_TEX_SLOTS_MAX; s++) {
+            if (gfx_slot_tex[i][s] != nullptr && (node == nullptr || gfx_slot_tex[i][s] == node)) {
+                gfx_slot_tex[i][s] = nullptr;
+            }
+        }
+    }
+}
 
 static struct GfxWindowManagerAPI* gfx_wapi;
 static struct GfxRenderingAPI* gfx_rapi;
@@ -259,33 +320,86 @@ static constexpr float clampf(const float x, const float min, const float max) {
     return (x < min) ? min : (x > max) ? max : x;
 }
 
-// MOD: perf (2026-12-01) - pd.ini switches (port/src/video.c) and draw call counts
-// for the perf4 log line (g_ModPerfUs, src/game/modrandom.c):
-// 25 draw calls, 26 triangles, 27 ended by the batch cap, 28 by a texture
-// change, 29 by a shader/blend change, 30 by sampler settings, 31 by depth,
-// viewport or scissor, 32 texture reloads that kept the batch going.
-extern "C" int32_t g_GfxBatchTris;
-extern "C" int32_t g_GfxSkipSameTexture;
-extern "C" uint64_t g_ModPerfUs[48];
-
-enum { GFX_FLUSH_OTHER = 0, GFX_FLUSH_CAP = 27, GFX_FLUSH_TEX = 28, GFX_FLUSH_SHADER = 29,
-    GFX_FLUSH_SAMPLER = 30, GFX_FLUSH_DEPTHVP = 31 };
-
-static void gfx_flush_for(int why) {
-    if (buf_vbo_len > 0) {
-        g_ModPerfUs[25]++;
-        g_ModPerfUs[26] += buf_vbo_num_tris;
-        if (why != GFX_FLUSH_OTHER) {
-            g_ModPerfUs[why]++;
-        }
-        gfx_rapi->draw_triangles(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
-        buf_vbo_len = 0;
-        buf_vbo_num_tris = 0;
-    }
+// MOD: frame-time log
+extern "C" {
+#include "perflog.h"
 }
 
+// what ends the draw being collected (PERFCOUNT_FLUSHTEX + this)
+enum { FLUSH_TEX, FLUSH_SHADER, FLUSH_STATE, FLUSH_FULL, FLUSH_OTHER };
+static int gfx_flush_why = FLUSH_OTHER;
+uint64_t gfx_perf_nested; // stamps spent drawing and loading textures (gfx_sp_tri1 takes them out)
+static inline uint64_t gfx_perf_stamp(void);
+
 static void gfx_flush(void) {
-    gfx_flush_for(GFX_FLUSH_OTHER);
+    if (buf_vbo_len > 0) {
+        const uint64_t t0 = gfx_perf_stamp();
+        perfCount(PERFCOUNT_TRIS, buf_vbo_num_tris);
+        perfCount(PERFCOUNT_DRAWS, 1);
+        perfCount(PERFCOUNT_FLUSHTEX + gfx_flush_why, 1);
+        perfBegin(PERF_GLDRAW);
+        gfx_rapi->draw_triangles(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
+        perfEnd(PERF_GLDRAW);
+        gfx_perf_nested += gfx_perf_stamp() - t0;
+        buf_vbo_len = 0;
+        buf_vbo_num_tris = 0;
+        memset(gfx_slot_used, 0, sizeof(gfx_slot_used)); // MOD: texture batching - every unit free again
+    }
+
+    // MOD: decal edge clamp - a new draw has no decals in it
+    gfx_decal_numboxes = 0;
+    gfx_decal_cur_used = false;
+
+    gfx_flush_why = FLUSH_OTHER;
+}
+
+#define GFX_FLUSH_FOR(why) do { gfx_flush_why = (why); gfx_flush(); } while (0)
+
+/*
+ * MOD: frame-time log - the renderer's vertex and triangle work, timed with the CPU's time
+ * stamp counter (a few nanoseconds a read; triangles one call in 4, scaled up), turned into
+ * performance counter ticks at the frame's end against how the two have run since the start
+ */
+#if defined(__x86_64__) || defined(__i386__)
+static inline uint64_t gfx_perf_stamp(void) { return __rdtsc(); }
+#else
+static inline uint64_t gfx_perf_stamp(void) { return perfNow(); }
+#endif
+
+static uint64_t gfx_perf_vtx, gfx_perf_tri;
+static int gfx_perf_on;
+static unsigned gfx_perf_tricalls;
+
+// a timed triangle's parts: 0 start, 1 culled by, 2 depth/opaque/combiner, 3 textures, 4 shader and
+// blending, 5 end; the split totals (stamps, 4 times the sampled ones) for the log
+static uint64_t gfx_tri_mark[6];
+static uint64_t gfx_tri_nested_at[6];
+static int gfx_tri_sampling;
+static uint64_t gfx_tri_split[5];
+#define GFX_TRIMARK(k) do { if (gfx_tri_sampling) { gfx_tri_mark[k] = gfx_perf_stamp(); gfx_tri_nested_at[k] = gfx_perf_nested; } } while (0)
+
+static void gfx_perf_frame_end(void) {
+    static uint64_t stamp0, now0;
+    const uint64_t stamp = gfx_perf_stamp();
+    const uint64_t now = perfNow();
+
+    if (stamp0 == 0) {
+        stamp0 = stamp;
+        now0 = now;
+    } else if (stamp > stamp0 && now > now0) {
+        const double ratio = (double) (now - now0) / (double) (stamp - stamp0);
+
+        perfAdd(PERF_GFXVTX, (uint64_t) (gfx_perf_vtx * ratio));
+        perfAdd(PERF_GFXTRI, (uint64_t) (gfx_perf_tri * ratio));
+
+        for (int k = 0; k < 5; k++) {
+            perfAddSplit(k, (unsigned long long) (gfx_tri_split[k] * ratio));
+        }
+    }
+
+    gfx_perf_vtx = gfx_perf_tri = 0;
+    memset(gfx_tri_split, 0, sizeof(gfx_tri_split));
+    gfx_perf_on = perfActive();
 }
 
 static struct ShaderProgram* gfx_lookup_or_create_shader_program(uint64_t shader_id0, uint32_t shader_id1) {
@@ -538,19 +652,9 @@ static struct ColorCombiner* gfx_lookup_or_create_color_combiner(const ColorComb
     return &prev_combiner->second;
 }
 
-// MOD: perf (Video.SkipSameTexture) - the cache entry whose texture is really
-// bound in each texture unit, as far as this file knows. Anything else that
-// binds textures (framebuffer effects, cache clears) sets these back to null,
-// so the texture is bound again the normal way.
-static TextureCacheNode* gfx_bound_tex_node[2];
-
-static void gfx_bound_tex_forget(void) {
-    gfx_bound_tex_node[0] = gfx_bound_tex_node[1] = nullptr;
-}
 
 void gfx_texture_cache_clear() {
     gfx_flush();
-    gfx_bound_tex_forget(); // MOD: perf
     for (const auto& entry : gfx_texture_cache.map) {
         gfx_texture_cache.free_texture_ids.push_back(entry.second.texture_id);
     }
@@ -558,7 +662,11 @@ void gfx_texture_cache_clear() {
     gfx_texture_cache.lru.clear();
     rdp.textures_changed[0] = rdp.textures_changed[1] = true;
     memset(rendering_state.textures, 0, sizeof(rendering_state.textures));
+    gfx_slots_forget(nullptr); // MOD: texture batching
 }
+
+// MOD: renderer optimization - counts texture binds behind gfx_pc.cpp (gfx_opengl.cpp)
+extern unsigned gfx_gl_binding_serial;
 
 static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     TextureCacheMap::iterator it = gfx_texture_cache.map.find(key);
@@ -567,16 +675,34 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     if (it != gfx_texture_cache.map.end()) {
         gfx_rapi->select_texture(i, it->second.texture_id, it->second.linear_filter);
         *n = &*it;
-        gfx_bound_tex_node[i] = &*it; // MOD: perf
         gfx_texture_cache.lru.splice(gfx_texture_cache.lru.end(), gfx_texture_cache.lru,
                                      it->second.lru_location); // move to back
         return true;
     }
 
+    perfCount(PERFCOUNT_TEXLOADS, 1); // MOD: frame-time log
     if (gfx_texture_cache.map.size() >= TEXTURE_CACHE_MAX_SIZE) {
+        perfCount(PERFCOUNT_TEXEVICTS, 1); // MOD: frame-time log
         // Remove the texture that was least recently used
         it = gfx_texture_cache.lru.front().it;
-        gfx_bound_tex_forget(); // MOD: perf - the evicted one may be bound
+
+        // MOD: texture batching - its GL texture is used again for the new one: the collected
+        // triangles drawn first if they sample from it, then no unit thought to hold it
+        for (int u = 0; u < 2; u++) {
+            for (int s = 0; s < GFX_TEX_SLOTS_MAX; s++) {
+                if (gfx_slot_tex[u][s] == &*it && gfx_slot_used[u][s]) {
+                    gfx_flush();
+                }
+            }
+        }
+        gfx_slots_forget(&*it);
+
+        // MOD: renderer optimization - not left as the one a unit holds
+        for (int u = 0; u < 2; u++) {
+            if (rendering_state.textures[u] == &*it) {
+                rendering_state.textures[u] = nullptr;
+            }
+        }
         gfx_texture_cache.free_texture_ids.push_back(it->second.texture_id);
         gfx_texture_cache.map.erase(it);
         gfx_texture_cache.lru.pop_front();
@@ -584,8 +710,10 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
 
     uint32_t texture_id;
     if (!gfx_texture_cache.free_texture_ids.empty()) {
-        texture_id = gfx_texture_cache.free_texture_ids.back();
-        gfx_texture_cache.free_texture_ids.pop_back();
+        // MOD: weapon switch hitch - the one let go longest ago: one let go this frame (the gun
+        // just put away) may still be in use by the GPU, and loading into it made the driver wait
+        texture_id = gfx_texture_cache.free_texture_ids.front();
+        gfx_texture_cache.free_texture_ids.erase(gfx_texture_cache.free_texture_ids.begin());
     } else {
         texture_id = gfx_rapi->new_texture();
     }
@@ -598,13 +726,11 @@ static bool gfx_texture_cache_lookup(int i, const TextureCacheKey& key) {
     gfx_rapi->select_texture(i, texture_id, false);
     gfx_rapi->set_sampler_parameters(i, false, 0, 0, rdp.tex_lod);
     *n = node;
-    gfx_bound_tex_node[i] = node; // MOD: perf
     return false;
 }
 
 void gfx_texture_cache_delete(const uint8_t* orig_addr) {
     gfx_flush();
-    gfx_bound_tex_forget(); // MOD: perf
 
     for (int i = 0; i < 2; ++i) {
         if (rendering_state.textures[i] && rendering_state.textures[i]->first.texture_addr == orig_addr) {
@@ -619,6 +745,7 @@ void gfx_texture_cache_delete(const uint8_t* orig_addr) {
         bool again = false;
         for (auto it = gfx_texture_cache.map.begin(bucket); it != gfx_texture_cache.map.end(bucket); ++it) {
             if (it->first.texture_addr == orig_addr) {
+                gfx_slots_forget(&*it); // MOD: texture batching
                 gfx_texture_cache.lru.erase(it->second.lru_location);
                 gfx_texture_cache.free_texture_ids.push_back(it->second.texture_id);
                 gfx_texture_cache.map.erase(it->first);
@@ -646,6 +773,7 @@ void gfx_texture_cache_delete_range(const uint8_t* start, const uint8_t* end) {
 
     for (auto it = gfx_texture_cache.map.begin(); it != gfx_texture_cache.map.end(); ) {
         if (it->first.texture_addr >= start && it->first.texture_addr < end) {
+            gfx_slots_forget(&*it); // MOD: texture batching
             gfx_texture_cache.lru.erase(it->second.lru_location);
             gfx_texture_cache.free_texture_ids.push_back(it->second.texture_id);
             it = gfx_texture_cache.map.erase(it);
@@ -969,11 +1097,16 @@ static void import_texture_ci8(int tile, const LoadedTexture& loaded_texture, bo
 	gfx_upload_texture(tex_upload_buffer, width, height, gen_mipmaps);
 }
 
-static void import_texture(int i, int tile, bool importReplacement) {
+#ifdef PD_MODS
+extern "C" const uint8_t *modloaderExtTexPixels(const uint8_t *standin, uint32_t *width, uint32_t *height); // MOD: external textures (modloader.c)
+#endif
+
+// MOD: renderer optimization - the cache key a texture load looks up (and the loaded
+// texture's fields it sets up first: import_texture's, also used to find a texture a unit holds)
+static void import_texture_key(int tile, TextureCacheKey& key) {
     LoadedTexture& loaded_texture = rdp.loaded_texture[rdp.texture_tile[tile].tmem];
     const uint8_t fmt = rdp.texture_tile[tile].fmt;
     const uint8_t siz = rdp.texture_tile[tile].siz;
-    const uint32_t tex_flags = loaded_texture.tex_flags;
     const uint8_t palette_index = rdp.texture_tile[tile].palette;
 
     if ((rdp.tex_lod && !(rsp.extra_geometry_mode & G_SINGLE_TEXTURE_EXT)
@@ -1015,7 +1148,6 @@ static void import_texture(int i, int tile, bool importReplacement) {
         }
     }
 
-    const RawTexMetadata* metadata = &loaded_texture.raw_tex_metadata;
     const uint8_t* orig_addr = loaded_texture.addr;
     SUPPORT_CHECK(orig_addr);
 
@@ -1028,30 +1160,26 @@ static void import_texture(int i, int tile, bool importReplacement) {
         glyph &= ~0x7f000000u;
     }
 
-    TextureCacheKey key;
     if (fmt == G_IM_FMT_CI) {
         key = { orig_addr, { rdp.palette_addrs[0], rdp.palette_addrs[1] }, fmt, siz, palette_index, glyph };
     } else {
         key = { orig_addr, {}, fmt, siz, palette_index, glyph };
     }
+    // MOD: texture cache - the tile's size and the mip setting are part of the key
+    key.line_size_bytes = rdp.texture_tile[tile].line_size_bytes;
+    key.height = rdp.texture_tile[tile].height;
+    key.lod = rdp.tex_lod;
+}
 
-    // MOD: perf (Video.SkipSameTexture) - the display list loaded the texture
-    // that is already bound in this unit (models and rooms reload the same
-    // texture often): no new draw call, nothing to bind. Otherwise end the
-    // batch here (the caller used to, before every reload).
-    if (g_GfxSkipSameTexture && gfx_bound_tex_node[i]) {
-        TextureCacheMap::iterator same = gfx_texture_cache.map.find(key);
+static void import_texture(int i, int tile, bool importReplacement) {
+    LoadedTexture& loaded_texture = rdp.loaded_texture[rdp.texture_tile[tile].tmem];
+    const uint8_t fmt = rdp.texture_tile[tile].fmt;
+    const uint8_t siz = rdp.texture_tile[tile].siz;
 
-        if (same != gfx_texture_cache.map.end() && &*same == gfx_bound_tex_node[i]) {
-            rendering_state.textures[i] = &*same;
-            gfx_texture_cache.lru.splice(gfx_texture_cache.lru.end(), gfx_texture_cache.lru,
-                                         same->second.lru_location);
-            g_ModPerfUs[32]++;
-            return;
-        }
-    }
+    TextureCacheKey key;
+    import_texture_key(tile, key);
 
-    gfx_flush_for(GFX_FLUSH_TEX);
+    const uint32_t glyph = key.glyph; // MOD: HD text pack
 
     if (gfx_texture_cache_lookup(i, key)) {
         return;
@@ -1060,10 +1188,10 @@ static void import_texture(int i, int tile, bool importReplacement) {
     // MOD: HD text - the pack's picture of this glyph, if it has one. It is
     // the whole 16 texel wide block already, at an integer scale, and the
     // UVs are normalised by the tile, so it needs no padding.
-    if (glyph && hdtextHaveGlyphs()) {
+    if (glyph && hdtextpackHaveGlyphs()) {
         int32_t rep_width;
         int32_t rep_height;
-        uint8_t* rep = hdtextLoadGlyph(glyph, &rep_width, &rep_height);
+        uint8_t* rep = hdtextpackLoadGlyph(glyph, &rep_width, &rep_height);
 
         if (rep) {
             gfx_rapi->upload_texture(rep, rep_width, rep_height, false);
@@ -1071,8 +1199,20 @@ static void import_texture(int i, int tile, bool importReplacement) {
         }
     }
 
+    perfBegin(PERF_TEXLOAD); // MOD: frame-time log - decoding and uploading it
+    const uint64_t perf_t0 = gfx_perf_stamp();
     g_UploadCropWidth = gfx_tile_content_width(tile); // MOD: tile width
 
+#ifdef PD_MODS
+    // MOD: external textures - a mod's PNG instead of the stand-in the game loaded for it (the
+    // tile's size stays the stand-in's: the UVs are for it)
+    uint32_t ext_w = 0, ext_h = 0;
+    const uint8_t* ext_px = loaded_texture.addr ? modloaderExtTexPixels(loaded_texture.addr, &ext_w, &ext_h) : nullptr;
+
+    if (ext_px) {
+        gfx_rapi->upload_texture(const_cast<uint8_t*>(ext_px), ext_w, ext_h, rdp.tex_lod);
+    } else
+#endif
     if (fmt == G_IM_FMT_RGBA) {
         if (siz == G_IM_SIZ_16b) {
             import_texture_rgba16(tile, loaded_texture, rdp.tex_lod);
@@ -1112,6 +1252,8 @@ static void import_texture(int i, int tile, bool importReplacement) {
     }
 
     g_UploadCropWidth = 0; // MOD: tile width
+    gfx_perf_nested += gfx_perf_stamp() - perf_t0;
+    perfEnd(PERF_TEXLOAD);
 }
 
 static void gfx_normalize_vector(float v[3]) {
@@ -1223,7 +1365,7 @@ static void gfx_adjust_width_height_for_scale(uint32_t& width, uint32_t& height)
     }
 }
 
-static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* vertices) {
+static void gfx_sp_vertex_impl(size_t n_vertices, size_t dest_index, const Vtx* vertices) {
     SUPPORT_CHECK(n_vertices <= MAX_VERTICES);
 
     for (size_t i = 0; i < n_vertices; i++, dest_index++) {
@@ -1450,9 +1592,80 @@ static inline int gfx_lod_tile_offset(const int i) {
 }
 
 extern "C" int texIsForcedOpaque(const void *addr); // MOD: texture quirks (texdecompress.c)
+extern "C" s32 videoRenderThreadActive(void); // MOD: render thread (video.c)
 extern bool gfx_decal_clamp_scope; // MOD: decal edge clamp - wallhits only (gfx_opengl.cpp)
+// MOD: decal edge clamp - a decal cut to the level's triangles (decalclip.c): only on its surface
+// already, so not clamped as well, only lifted off it
+bool gfx_decal_cut = false;
+extern bool gfx_xlu_depth_scope; // MOD: level translucency depth (gfx_opengl.cpp)
+void gfx_opengl_set_prop_mask(int mode); // MOD: object decals (gfx_opengl.cpp)
 
+// MOD: frame-time log - timed (gfx_perf_stamp)
+static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx* vertices) {
+    if (!gfx_perf_on) {
+        gfx_sp_vertex_impl(n_vertices, dest_index, vertices);
+        return;
+    }
+
+    const uint64_t t0 = gfx_perf_stamp();
+    gfx_sp_vertex_impl(n_vertices, dest_index, vertices);
+    gfx_perf_vtx += gfx_perf_stamp() - t0;
+    perfCount(PERFCOUNT_VERTS, (int) n_vertices);
+}
+
+static void gfx_sp_tri1_impl(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect);
+
+// MOD: frame-time log - one call in 4 timed, scaled up (the draws and texture loads it starts are
+// timed as their own: taken out here)
 static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
+    if (!gfx_perf_on) {
+        gfx_sp_tri1_impl(vtx1_idx, vtx2_idx, vtx3_idx, is_rect);
+        return;
+    }
+
+    perfCount(PERFCOUNT_TRICALLS, 1);
+
+    if ((++gfx_perf_tricalls & 3) != 0) {
+        gfx_sp_tri1_impl(vtx1_idx, vtx2_idx, vtx3_idx, is_rect);
+        return;
+    }
+
+    const uint64_t nested0 = gfx_perf_nested;
+    memset(gfx_tri_mark, 0, sizeof(gfx_tri_mark));
+    gfx_tri_sampling = 1;
+    const uint64_t t0 = gfx_perf_stamp();
+    gfx_tri_mark[0] = t0;
+    gfx_tri_nested_at[0] = nested0;
+    gfx_sp_tri1_impl(vtx1_idx, vtx2_idx, vtx3_idx, is_rect);
+    gfx_tri_mark[5] = gfx_perf_stamp();
+    gfx_tri_nested_at[5] = gfx_perf_nested;
+    gfx_tri_sampling = 0;
+    const uint64_t spent = gfx_tri_mark[5] - t0 - (gfx_perf_nested - nested0);
+    gfx_perf_tri += spent * 4;
+
+    // the parts it got through (a culled triangle stops at the first)
+    {
+        int last = 0;
+
+        for (int k = 1; k <= 5; k++) {
+            if (gfx_tri_mark[k] == 0) {
+                continue;
+            }
+
+            const uint64_t d = gfx_tri_mark[k] - gfx_tri_mark[last] - (gfx_tri_nested_at[k] - gfx_tri_nested_at[last]);
+            gfx_tri_split[k == 5 && last < 4 ? last : k - 1] += d * 4;
+            last = k;
+        }
+    }
+}
+
+// MOD: decal depth - how far a decal is pulled towards the camera (world units: GFX_DECAL_PULL
+// times 0.125 + its depth / 4000)
+#ifndef GFX_DECAL_PULL
+#define GFX_DECAL_PULL 2.0f
+#endif
+
+static void gfx_sp_tri1_impl(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &rsp.loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &rsp.loaded_vertices[vtx2_idx];
     struct LoadedVertex* v3 = &rsp.loaded_vertices[vtx3_idx];
@@ -1468,7 +1681,8 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         }
     }
 
-    if ((rsp.geometry_mode & G_CULL_BOTH) != 0) {
+    // MOD: two-sided casings - G_NO_CULLING_EXT: both faces drawn
+    if ((rsp.geometry_mode & G_CULL_BOTH) != 0 && (rsp.extra_geometry_mode & G_NO_CULLING_EXT) == 0) {
         float dx1 = v1->x / (v1->w) - v2->x / (v2->w);
         float dy1 = v1->y / (v1->w) - v2->y / (v2->w);
         float dx2 = v3->x / (v3->w) - v2->x / (v2->w);
@@ -1482,9 +1696,10 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         }
 
         // If inverted culling is requested, negate the cross
-        // if ((rsp.extra_geometry_mode & G_EX_INVERT_CULLING) == 1) {
-        //     cross = -cross;
-        // }
+        // MOD: mods - (the mirrored left gun of dual wielding: bondgun.c)
+        if ((rsp.extra_geometry_mode & G_INVERT_CULLING_EXT) != 0) {
+            cross = -cross;
+        }
 
         switch (rsp.geometry_mode & G_CULL_BOTH) {
             case G_CULL_FRONT:
@@ -1503,6 +1718,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         }
     }
 
+    GFX_TRIMARK(1); // MOD: frame-time log - culled by here
     bool depth_test = ((rsp.geometry_mode & G_ZBUFFER) == G_ZBUFFER || (rdp.other_mode_l & G_ZS_PRIM) == G_ZS_PRIM) &&
                       ((rdp.other_mode_h & G_CYC_1CYCLE) == G_CYC_1CYCLE || (rdp.other_mode_h & G_CYC_2CYCLE) == G_CYC_2CYCLE);
     bool depth_update = (rdp.other_mode_l & Z_UPD) == Z_UPD;
@@ -1529,19 +1745,91 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
     uint8_t depth_mode = (depth_test ? 1 : 0) | (depth_update ? 2 : 0) | (depth_compare ? 4 : 0) | (depth_source_prim ? 8 : 0) | (zmode >> 6);
 
     if (depth_mode != rendering_state.depth_mode) {
-        gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
+        GFX_FLUSH_FOR(FLUSH_STATE);
         gfx_rapi->set_depth_mode(depth_test, depth_update, depth_compare, depth_source_prim, zmode);
         rendering_state.depth_mode = depth_mode;
     }
 
+    // MOD: decal edge clamp - a decal's triangle over another decal of the draw on screen ends
+    // the draw first (here, before textures and shaders are set up for it)
+    if (gfx_decal_clamp_scope && !gfx_decal_cut && g_DecalClamp && !is_rect && depth_test && depth_compare
+            && (zmode == ZMODE_DEC || zmode == ZMODE_XLU)) {
+        float box[8] = { 0 };
+        float sx[3], sy[3];
+        bool onscreen = v1->w > 1e-4f && v2->w > 1e-4f && v3->w > 1e-4f;
+
+        if (!onscreen) {
+            // (partly behind the camera: anywhere)
+            box[0] = box[1] = -1e30f;
+            box[2] = box[3] = 1e30f;
+        } else {
+            for (int i = 0; i < 3; i++) {
+                sx[i] = v_arr[i]->x / v_arr[i]->w;
+                sy[i] = v_arr[i]->y / v_arr[i]->w;
+            }
+
+            box[0] = fminf(sx[0], fminf(sx[1], sx[2]));
+            box[1] = fminf(sy[0], fminf(sy[1], sy[2]));
+            box[2] = fmaxf(sx[0], fmaxf(sx[1], sx[2]));
+            box[3] = fmaxf(sy[0], fmaxf(sy[1], sy[2]));
+
+            // its surface: 1 / depth = a x + b y + c on screen (none edge on)
+            const float det = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
+
+            if (fabsf(det) > 1e-7f) {
+                const float i0 = 1.0f / v1->w, i1 = 1.0f / v2->w, i2 = 1.0f / v3->w;
+                box[4] = ((i1 - i0) * (sy[2] - sy[0]) - (i2 - i0) * (sy[1] - sy[0])) / det;
+                box[5] = ((sx[1] - sx[0]) * (i2 - i0) - (sx[2] - sx[0]) * (i1 - i0)) / det;
+                box[6] = i0 - box[4] * sx[0] - box[5] * sy[0];
+                box[7] = 1.0f;
+            }
+        }
+
+        for (int i = 0; i < gfx_decal_numboxes; i++) {
+            const float *b = gfx_decal_boxes[i];
+
+            // (a pixel's margin: they meet at the edges of the same pixels)
+            if (box[0] <= b[2] + 0.004f && b[0] <= box[2] + 0.004f && box[1] <= b[3] + 0.004f && b[1] <= box[3] + 0.004f) {
+                bool same = onscreen && b[7] != 0.0f;
+
+                // on the same surface as that one (within a few units at each corner): no harm
+                for (int k = 0; k < 3 && same; k++) {
+                    const float inv = b[4] * sx[k] + b[5] * sy[k] + b[6];
+                    const float w = v_arr[k]->w;
+                    same = inv > 1e-7f && fabsf(1.0f / inv - w) < 2.0f + w * 0.002f;
+                }
+
+                if (!same) {
+                    gfx_decal_overlaps++;
+                    GFX_FLUSH_FOR(FLUSH_STATE);
+                    break;
+                }
+            }
+        }
+
+        if (gfx_decal_cur_used) {
+            gfx_decal_cur[0] = fminf(gfx_decal_cur[0], box[0]);
+            gfx_decal_cur[1] = fminf(gfx_decal_cur[1], box[1]);
+            gfx_decal_cur[2] = fmaxf(gfx_decal_cur[2], box[2]);
+            gfx_decal_cur[3] = fmaxf(gfx_decal_cur[3], box[3]);
+
+            if (gfx_decal_cur[7] == 0.0f && box[7] != 0.0f) {
+                memcpy(&gfx_decal_cur[4], &box[4], sizeof(float) * 4);
+            }
+        } else {
+            memcpy(gfx_decal_cur, box, sizeof(box));
+            gfx_decal_cur_used = true;
+        }
+    }
+
     if (rdp.viewport_or_scissor_changed) {
         if (memcmp(&rdp.viewport, &rendering_state.viewport, sizeof(rdp.viewport)) != 0) {
-            gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
+            GFX_FLUSH_FOR(FLUSH_STATE);
             gfx_rapi->set_viewport(rdp.viewport.x, rdp.viewport.y, rdp.viewport.width, rdp.viewport.height);
             rendering_state.viewport = rdp.viewport;
         }
         if (memcmp(&rdp.scissor, &rendering_state.scissor, sizeof(rdp.scissor)) != 0) {
-            gfx_flush_for(GFX_FLUSH_DEPTHVP); // MOD: perf - counted
+            GFX_FLUSH_FOR(FLUSH_STATE);
             gfx_rapi->set_scissor(rdp.scissor.x, rdp.scissor.y, rdp.scissor.width, rdp.scissor.height);
             rendering_state.scissor = rdp.scissor;
         }
@@ -1615,6 +1903,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
 
     ColorCombiner* comb = gfx_lookup_or_create_color_combiner(key);
 
+    GFX_TRIMARK(2); // MOD: frame-time log - depth mode, opaque check, combiner by here
     uint32_t tm = 0;
     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
 
@@ -1623,8 +1912,83 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         const uint32_t tile = rdp.first_tile_index + gfx_lod_tile_offset(i);
         if (comb->used_textures[i]) {
             if (rdp.textures_changed[i]) {
-                // MOD: perf - import_texture() ends the batch itself, only if the texture changes
-                import_texture(i, tile, false);
+                // MOD: renderer optimization - loading a texture a unit of the tile already holds (the
+                // same cache key, nothing bound behind it since): no new draw for it.
+                // MOD: texture batching - nor for one loaded into a unit the collected triangles don't sample from
+                const int nslots = std::min(gfx_rapi->texture_slots(), GFX_TEX_SLOTS_MAX);
+                TextureCacheKey key;
+                int slot = -1;
+
+                if (nslots != gfx_slot_count) {
+                    gfx_flush();
+                    gfx_slots_forget(nullptr);
+                    gfx_slot_count = nslots;
+                    for (int u = 0; u < 2; u++) {
+                        gfx_cur_slot[u] = 0;
+                        gfx_rapi->set_texture_slot(u, 0);
+                        rdp.textures_changed[u] = true;
+                    }
+                }
+
+                if (gfx_slot_serial != gfx_gl_binding_serial) {
+                    gfx_slots_forget(nullptr); // a unit was bound behind this (framebuffers)
+                    gfx_slot_serial = gfx_gl_binding_serial;
+                }
+
+                import_texture_key(tile, key);
+
+                for (int s = 0; s < gfx_slot_count; s++) {
+                    if (gfx_slot_tex[i][s] != nullptr && gfx_slot_tex[i][s]->first == key) {
+                        slot = s;
+                        break;
+                    }
+                }
+
+                if (slot >= 0) {
+                    if (gfx_perf_on) {
+                        // the same texture again, or one on another unit
+                        perfCount(slot == gfx_cur_slot[i] ? PERFCOUNT_TEXSAME : PERFCOUNT_TEXBATCHED, 1);
+                    }
+
+                    gfx_cur_slot[i] = slot;
+                    gfx_rapi->set_texture_slot(i, slot);
+                    rendering_state.textures[i] = gfx_slot_tex[i][slot];
+
+                    // used again: kept from the cache's evictions, as a lookup does
+                    gfx_texture_cache.lru.splice(gfx_texture_cache.lru.end(), gfx_texture_cache.lru,
+                                                 rendering_state.textures[i]->second.lru_location);
+                } else {
+                    // a unit the collected triangles don't sample from: an empty one, or the one
+                    // chosen longest ago; with none, they're drawn first
+                    for (int s = 0; s < gfx_slot_count; s++) {
+                        if (!gfx_slot_used[i][s] && (slot < 0
+                                || (gfx_slot_tex[i][s] == nullptr) > (gfx_slot_tex[i][slot] == nullptr)
+                                || ((gfx_slot_tex[i][s] == nullptr) == (gfx_slot_tex[i][slot] == nullptr)
+                                    && gfx_slot_age[i][s] < gfx_slot_age[i][slot]))) {
+                            slot = s;
+                        }
+                    }
+
+                    if (slot < 0) {
+                        GFX_FLUSH_FOR(FLUSH_TEX);
+                        slot = 0;
+                        for (int s = 1; s < gfx_slot_count; s++) {
+                            if (gfx_slot_age[i][s] < gfx_slot_age[i][slot]) {
+                                slot = s;
+                            }
+                        }
+                    } else if (gfx_perf_on && buf_vbo_num_tris > 0) {
+                        perfCount(PERFCOUNT_TEXBATCHED, 1); // kept in the draw
+                    }
+
+                    gfx_cur_slot[i] = slot;
+                    gfx_rapi->set_texture_slot(i, slot);
+                    gfx_slot_tex[i][slot] = nullptr;
+                    import_texture(i, tile, false);
+                    gfx_slot_tex[i][slot] = rendering_state.textures[i];
+                }
+
+                gfx_slot_age[i][slot] = ++gfx_slot_clock;
                 rdp.textures_changed[i] = false;
             }
 
@@ -1674,7 +2038,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
                 bool linear_filter = (rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT;
                 if (linear_filter != rendering_state.textures[i]->second.linear_filter ||
                     cms != rendering_state.textures[i]->second.cms || cmt != rendering_state.textures[i]->second.cmt) {
-                    gfx_flush_for(GFX_FLUSH_SAMPLER); // MOD: perf - counted
+                    GFX_FLUSH_FOR(FLUSH_STATE);
                     gfx_rapi->set_sampler_parameters(i, linear_filter, cms, cmt, rdp.tex_lod);
                     rendering_state.textures[i]->second.linear_filter = linear_filter;
                     rendering_state.textures[i]->second.cms = cms;
@@ -1684,23 +2048,25 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
         }
     }
 
+    GFX_TRIMARK(3); // MOD: frame-time log - textures by here
     struct ShaderProgram* prg = comb->prg[tm];
     if (prg == NULL) {
         comb->prg[tm] = prg =
             gfx_lookup_or_create_shader_program(comb->shader_id0, comb->shader_id1 | (tm * SHADER_OPT_TEXEL0_CLAMP_S));
     }
     if (prg != rendering_state.shader_program) {
-        gfx_flush_for(GFX_FLUSH_SHADER); // MOD: perf - counted
+        GFX_FLUSH_FOR(FLUSH_SHADER);
         gfx_rapi->unload_shader(rendering_state.shader_program);
         gfx_rapi->load_shader(prg);
         rendering_state.shader_program = prg;
     }
     if (use_alpha != rendering_state.alpha_blend || use_modulate != rendering_state.modulate) {
-        gfx_flush_for(GFX_FLUSH_SHADER); // MOD: perf - counted
+        GFX_FLUSH_FOR(FLUSH_STATE);
         gfx_rapi->set_use_alpha(use_alpha, use_modulate);
         rendering_state.alpha_blend = use_alpha;
         rendering_state.modulate = use_modulate;
     }
+    GFX_TRIMARK(4); // MOD: frame-time log - shader and blending by here
     uint8_t num_inputs;
     bool used_textures[2];
 
@@ -1708,11 +2074,70 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
 
     struct GfxClipParameters clip_parameters = gfx_rapi->get_clip_parameters();
 
+    // MOD: texture batching - the units this triangle samples from, kept from other textures
+    // until the collected triangles are drawn
+    const bool tex_slot_attr = gfx_rapi->shader_texture_slots(prg) > 1;
+    const float tex_slot_value = (float)(gfx_cur_slot[0] + 4 * gfx_cur_slot[1]);
+
+    for (int t = 0; t < 2; t++) {
+        if (used_textures[t]) {
+            gfx_slot_used[t][gfx_cur_slot[t]] = true;
+        }
+    }
+
+    // MOD: decal depth - a decal (bullet holes, blood, scorch marks) is pulled towards the camera
+    // by a few units of the world, not by its surface's slope: the slope-scaled offset of the
+    // renderer pulled decals on ground seen at a low angle in front of the stairs, ledges and
+    // walls before them (and blood showed through walls); the N64's decal compare is only a
+    // tolerance round the surface. The projection (with the camera, for the level's) gives clip
+    // z = B - A' w: moving a point by d along its eye ray (eye depth w / k) changes its z by
+    // B * (1 / s - 1), s = 1 - d / depth, keeping x, y and w
+    bool decal_pull = false;
+    float decal_b = 0.0f, decal_k = 0.0f;
+
+    // (and the translucent ones, blood: drawn as translucent surfaces with a plain depth test,
+    // they lay on their wall and fought it, hidden in whole triangles of it, more so close up)
+    if (depth_test && depth_compare && (zmode == ZMODE_DEC || (zmode == ZMODE_XLU && gfx_decal_clamp_scope)) && !is_rect) {
+        const float (*pm)[4] = rsp.P_matrix;
+        int r = 0;
+
+        for (int k = 1; k < 3; k++) {
+            if (fabsf(pm[k][3]) > fabsf(pm[r][3])) {
+                r = k;
+            }
+        }
+
+        decal_k = sqrtf(pm[0][3] * pm[0][3] + pm[1][3] * pm[1][3] + pm[2][3] * pm[2][3]);
+
+        if (decal_k > 1e-6f) {
+            const float a = -pm[r][2] / pm[r][3];
+            decal_b = pm[3][2] + a * pm[3][3];
+            decal_pull = true;
+        }
+    }
+
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
+        if (decal_pull) {
+            const float depth = w / decal_k;
+            // (a quarter of a unit close up, more far away where the depth buffer is coarser:
+            // 2 units everywhere put the blood under a body lying on it on top of the body)
+            const float pull = GFX_DECAL_PULL * (0.125f + depth * 0.00025f);
+            if (depth > pull * 2.0f) {
+                z += decal_b * (1.0f / (1.0f - pull / depth) - 1.0f);
+            }
+        }
+        // MOD: body awareness - your own body (G_NEARLAYER_EXT) is in front of the level, as
+        // the first person gun is (drawn after it over a cleared depth): its depths squeezed into
+        // the nearest sliver of the depth range, in their own order (walls behind you no
+        // longer hide its legs)
+        if ((rsp.extra_geometry_mode & G_NEARLAYER_EXT) && w > 0.0f) {
+            z = w * (-1.0f + (z / w + 1.0f) * 0.002f);
+        }
         if (clip_parameters.z_is_from_0_to_1) {
             z = (z + w) / 2.0f;
         }
+        gfx_decal_raw_z[buf_vbo_num_tris * 3 + i] = clip_parameters.z_is_from_0_to_1 ? (v_arr[i]->z + w) / 2.0f : v_arr[i]->z;
 
         buf_vbo[buf_vbo_len++] = v_arr[i]->x;
         buf_vbo[buf_vbo_len++] = clip_parameters.invert_y ? -v_arr[i]->y : v_arr[i]->y;
@@ -1752,6 +2177,10 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
             buf_vbo[buf_vbo_len++] = material;
         }
 
+        if (tex_slot_attr) {
+            buf_vbo[buf_vbo_len++] = tex_slot_value; // MOD: texture batching
+        }
+
         for (int t = 0; t < 2; t++) {
             if (!used_textures[t]) {
                 continue;
@@ -1760,21 +2189,22 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
             // TODO: fix this; for now just ignore smaller mips
             const uint32_t tile = gfx_lod_tile_offset(t);
 
-            float u = v_arr[i]->u / 32.0f;
-            float v = v_arr[i]->v / 32.0f;
+            // MOD: renderer optimization - powers of two multiplied (the same results as dividing)
+            float u = v_arr[i]->u * (1.0f / 32.0f);
+            float v = v_arr[i]->v * (1.0f / 32.0f);
 
             int shifts = rdp.texture_tile[rdp.first_tile_index + tile].shifts;
             int shiftt = rdp.texture_tile[rdp.first_tile_index + tile].shiftt;
             if (shifts != 0) {
                 if (shifts <= 10) {
-                    u /= 1 << shifts;
+                    u *= 1.0f / (float) (1 << shifts);
                 } else {
                     u *= 1 << (16 - shifts);
                 }
             }
             if (shiftt != 0) {
                 if (shiftt <= 10) {
-                    v /= 1 << shiftt;
+                    v *= 1.0f / (float) (1 << shiftt);
                 } else {
                     v *= 1 << (16 - shiftt);
                 }
@@ -1810,23 +2240,21 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
             }
         }
 
+        // MOD: packed vertex colours - 4 bytes in one of the vertex's 4-byte slots (gfx_opengl.cpp
+        // reads them as 0..1, the same values as the floats they were)
         if (use_fog) {
-            buf_vbo[buf_vbo_len++] = rdp.fog_color.r / 255.0f;
-            buf_vbo[buf_vbo_len++] = rdp.fog_color.g / 255.0f;
-            buf_vbo[buf_vbo_len++] = rdp.fog_color.b / 255.0f;
-            buf_vbo[buf_vbo_len++] = v_arr[i]->fog / 255.0f; // fog factor
+            gfx_put_bytes(rdp.fog_color.r, rdp.fog_color.g, rdp.fog_color.b, v_arr[i]->fog); // fog factor
         }
 
         if (use_grayscale) {
-            buf_vbo[buf_vbo_len++] = rdp.grayscale_color.r / 255.0f;
-            buf_vbo[buf_vbo_len++] = rdp.grayscale_color.g / 255.0f;
-            buf_vbo[buf_vbo_len++] = rdp.grayscale_color.b / 255.0f;
-            buf_vbo[buf_vbo_len++] = rdp.grayscale_color.a / 255.0f; // lerp interpolation factor (not alpha)
+            // lerp interpolation factor in a (not alpha)
+            gfx_put_bytes(rdp.grayscale_color.r, rdp.grayscale_color.g, rdp.grayscale_color.b, rdp.grayscale_color.a);
         }
 
         for (int j = 0; j < num_inputs; j++) {
             struct RGBA* color = 0;
             struct RGBA tmp = { 0 };
+            uint8_t packed[4] = { 0, 0, 0, 0 };
             for (int k = 0; k < 1 + (use_alpha ? 1 : 0); k++) {
                 switch (comb->shader_input_mapping[k][j]) {
                         // Note: CCMUX constants and ACMUX constants used here have same value, which is why this works
@@ -1881,19 +2309,19 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
                         break;
                 }
                 if (k == 0) {
-                    buf_vbo[buf_vbo_len++] = color->r / 255.0f;
-                    buf_vbo[buf_vbo_len++] = color->g / 255.0f;
-                    buf_vbo[buf_vbo_len++] = color->b / 255.0f;
+                    packed[0] = color->r;
+                    packed[1] = color->g;
+                    packed[2] = color->b;
                 } else {
-                    buf_vbo[buf_vbo_len++] = color->a / 255.0f;
+                    packed[3] = color->a;
                 }
             }
+            gfx_put_bytes(packed[0], packed[1], packed[2], packed[3]);
         }
     }
 
-    // MOD: perf - Video.BatchTris (was a fixed 256)
-    if (++buf_vbo_num_tris >= (size_t)g_GfxBatchTris || buf_vbo_num_tris >= MAX_BUFFERED) {
-        gfx_flush_for(GFX_FLUSH_CAP);
+    if (++buf_vbo_num_tris == MAX_BUFFERED) {
+        GFX_FLUSH_FOR(FLUSH_FULL);
     }
 }
 
@@ -2456,6 +2884,128 @@ static void gfx_dp_texture_rectangle(int32_t ulx, int32_t uly, int32_t lrx, int3
     rdp.combine_mode = saved_combine_mode;
 }
 
+#ifdef PD_HDTEXT
+// MOD: hd text - a letter drawn one texel a screen pixel (gSPHdTextRectangleEXT): the pen
+// (ax, ay, eighths of the game's units) mapped as a texture rectangle's corner, put on a whole
+// pixel, the texture's top left (ox, oy) pixels from it; rows outside ct..cb (eighths) cut off
+static float gfx_hdtext_map_y(int32_t ay8) {
+    return (ay8 + rdp.subpixel_ofs_y * 2) * gfx_current_dimensions.height / (8.0f * SCREEN_HEIGHT);
+}
+
+static float gfx_hdtext_map_x(int32_t ax8) {
+    const float x = (ax8 + rdp.subpixel_ofs_x * 2) / (8.0f * HALF_SCREEN_WIDTH) - 1.0f;
+    return (gfx_adjust_x_for_aspect_ratio(x) + 1.0f) * 0.5f * gfx_current_dimensions.width;
+}
+
+static void gfx_dp_hdtext_rectangle(uint8_t tile, bool rot, int32_t ax, int32_t ay, int32_t ox, int32_t oy,
+                                    int32_t w, int32_t h, int32_t ct, int32_t cb,
+                                    int32_t gw, int32_t fx, int32_t fw, int32_t index, int32_t count,
+                                    int32_t gap) {
+    const float W = gfx_current_dimensions.width;
+    const float H = gfx_current_dimensions.height;
+    // the word: the game's (its start on a whole pixel), the font file's fitted to it (turned:
+    // down the screen)
+    const float start = rot ? std::round(gfx_hdtext_map_y(ax)) : std::round(gfx_hdtext_map_x(ax));
+    const float room = rot ? gfx_hdtext_map_y(ax + gw) - gfx_hdtext_map_y(ax) : gfx_hdtext_map_x(ax + gw) - gfx_hdtext_map_x(ax);
+    const float fontx = fx / 16.0f;
+    const float fontw = fw / 16.0f;
+    float pen = fontx;
+
+    if (fontw > 0 && count > 0) {
+        // (gap: pixels kept between the letters, for their outlines)
+        const float avail = room - (count - 1) * gap;
+
+        if (avail > fontw) {
+            pen = fontx + index * (gap + (avail - fontw) / count); // (the room shared out between the letters)
+        } else {
+            pen = fontx * std::max(avail, 0.0f) / fontw + index * gap;
+        }
+    }
+
+    // turned: the baseline a column (ay), the texture's right edge oy pixels left of it
+    const float px = rot ? std::round(gfx_hdtext_map_x(ay)) - oy - w : start + std::round(pen) + ox;
+    const float py = rot ? start + std::round(pen) + ox : std::round(gfx_hdtext_map_y(ay)) + oy;
+    float top = py, bottom = py + h;
+    float v0 = 0, v1 = h;
+
+    if (ct != -0x7fffffff) {
+        const float cy = std::round((ct + rdp.subpixel_ofs_y * 2) * H / (8.0f * SCREEN_HEIGHT));
+        if (top < cy) {
+            v0 += cy - top;
+            top = cy;
+        }
+    }
+
+    if (cb != 0x7fffffff) {
+        const float cy = std::round((cb + rdp.subpixel_ofs_y * 2) * H / (8.0f * SCREEN_HEIGHT));
+        if (bottom > cy) {
+            v1 -= bottom - cy;
+            bottom = cy;
+        }
+    }
+
+    if (bottom <= top || W <= 0 || H <= 0) {
+        return;
+    }
+
+    const float ulxf = px / W * 2.0f - 1.0f;
+    const float lrxf = (px + w) / W * 2.0f - 1.0f;
+    const float ulyf = 1.0f - top / H * 2.0f;
+    const float lryf = 1.0f - bottom / H * 2.0f;
+
+    struct LoadedVertex* ul = &rsp.loaded_vertices[MAX_VERTICES + 0];
+    struct LoadedVertex* ll = &rsp.loaded_vertices[MAX_VERTICES + 1];
+    struct LoadedVertex* lr = &rsp.loaded_vertices[MAX_VERTICES + 2];
+    struct LoadedVertex* ur = &rsp.loaded_vertices[MAX_VERTICES + 3];
+
+    // (10.5 texels)
+    ul->u = 0;
+    ul->v = v0 * 32;
+    lr->u = w * 32;
+    lr->v = v1 * 32;
+    ll->u = 0;
+    ll->v = v1 * 32;
+    ur->u = w * 32;
+    ur->v = v0 * 32;
+
+    ul->x = ulxf; ul->y = ulyf; ul->z = -1.0f; ul->w = 1.0f;
+    ll->x = ulxf; ll->y = lryf; ll->z = -1.0f; ll->w = 1.0f;
+    lr->x = lrxf; lr->y = lryf; lr->z = -1.0f; lr->w = 1.0f;
+    ur->x = lrxf; ur->y = ulyf; ur->z = -1.0f; ur->w = 1.0f;
+
+    uint8_t saved_tile = rdp.first_tile_index;
+    if (saved_tile != tile) {
+        rdp.textures_changed[0] = true;
+        rdp.textures_changed[1] = true;
+    }
+    rdp.first_tile_index = tile;
+
+    // as gfx_draw_rectangle: the whole target, not the viewport
+    struct XYWidthHeight default_viewport = { 0, (int16_t)SCREEN_HEIGHT, (uint32_t)SCREEN_WIDTH, (uint32_t)SCREEN_HEIGHT };
+    struct XYWidthHeight viewport_saved = rdp.viewport;
+    uint32_t geometry_mode_saved = rsp.geometry_mode;
+
+    gfx_adjust_viewport_or_scissor(&default_viewport);
+
+    rdp.viewport = default_viewport;
+    rdp.viewport_or_scissor_changed = true;
+    rsp.geometry_mode = 0;
+
+    gfx_sp_tri1(MAX_VERTICES + 0, MAX_VERTICES + 1, MAX_VERTICES + 3, true);
+    gfx_sp_tri1(MAX_VERTICES + 1, MAX_VERTICES + 2, MAX_VERTICES + 3, true);
+
+    rsp.geometry_mode = geometry_mode_saved;
+    rdp.viewport = viewport_saved;
+    rdp.viewport_or_scissor_changed = true;
+
+    if (saved_tile != tile) {
+        rdp.textures_changed[0] = true;
+        rdp.textures_changed[1] = true;
+    }
+    rdp.first_tile_index = saved_tile;
+}
+#endif
+
 static void gfx_dp_image_rectangle(int32_t tile, int32_t w, int32_t h,
                                    int32_t ulx, int32_t uly, int16_t uls, int16_t ult,
                                    int32_t lrx, int32_t lry, int16_t lrs, int16_t lrt) {
@@ -2588,6 +3138,13 @@ static inline void *seg_addr(uintptr_t w1) {
 
 uintptr_t clearMtx;
 
+// MOD: render thread - the display lists being run (a bad one's callers, for the log)
+#define GFX_DL_STACK 32
+static const Gfx* gfx_dl_stack[GFX_DL_STACK];
+static const Gfx* gfx_dl_stack_cmd[GFX_DL_STACK];
+static int gfx_dl_depth = 0;
+extern "C" const char *gfxDescribeAddress(const void *addr);
+
 static void gfx_run_dl(Gfx* cmd) {
     // puts("dl");
     int dummy = 0;
@@ -2629,7 +3186,13 @@ static void gfx_run_dl(Gfx* cmd) {
                     Gfx* subGFX = (Gfx*)seg_addr(cmd->words.w1);
 
                     if (subGFX != nullptr) {
+                        if (gfx_dl_depth < GFX_DL_STACK) {
+                            gfx_dl_stack[gfx_dl_depth] = dListStart;
+                            gfx_dl_stack_cmd[gfx_dl_depth] = cmd;
+                        }
+                        gfx_dl_depth++;
                         gfx_run_dl(subGFX);
+                        gfx_dl_depth--;
                     }
                 } else {
                     cmd = (Gfx*)seg_addr(cmd->words.w1);
@@ -2673,8 +3236,11 @@ static void gfx_run_dl(Gfx* cmd) {
                 break;
             case G_SETTIMG_FB_EXT:
                 gfx_flush();
+                // MOD: texture batching - the framebuffer goes to tile 0's first unit: drawn from there
+                gfx_cur_slot[0] = 0;
+                gfx_rapi->set_texture_slot(0, 0);
+                gfx_slot_tex[0][0] = nullptr;
                 gfx_rapi->select_texture_fb(cmd->words.w1);
-                gfx_bound_tex_forget(); // MOD: perf - unit 0 now holds a framebuffer
                 rdp.textures_changed[0] = false;
                 rdp.textures_changed[1] = false;
                 break;
@@ -2843,8 +3409,66 @@ static void gfx_run_dl(Gfx* cmd) {
                 gfx_rapi->clear_framebuffer(false, true);
                 break;
             case G_DECALCLAMP_EXT: // MOD: decal edge clamp - wallhits only
+                // (cut ones, 3: not clamped; drawn after or before whole ones, a draw of their own)
+                if (((cmd->words.w0 & 2) != 0) != gfx_decal_cut) {
+                    gfx_flush();
+                    gfx_decal_cut = (cmd->words.w0 & 2) != 0;
+                }
+
+                if ((cmd->words.w0 & 1) && gfx_decal_clamp_scope) {
+                    // the next decal: in the same draw unless it overlaps one before it (gfx_sp_tri1)
+                    if (gfx_decal_cur_used) {
+                        if (gfx_decal_numboxes == GFX_DECAL_MAXBOXES) {
+                            gfx_flush();
+                        } else {
+                            memcpy(gfx_decal_boxes[gfx_decal_numboxes++], gfx_decal_cur, sizeof(gfx_decal_cur));
+                            gfx_decal_cur_used = false;
+                        }
+
+                        if (++gfx_decal_count % 100000 == 0) {
+                            sysLogPrintf(LOG_NOTE, "GFX: decal edge clamp: %u decals drawn, %u draws ended by one over another",
+                                gfx_decal_count, gfx_decal_overlaps);
+                        }
+                    }
+                } else {
+                    gfx_flush();
+                    gfx_decal_clamp_scope = (cmd->words.w0 & 1) != 0;
+                }
+                break;
+            case G_XLUDEPTH_EXT: // MOD: level translucency depth - the level's translucent surfaces
                 gfx_flush();
-                gfx_decal_clamp_scope = (cmd->words.w0 & 1) != 0;
+                gfx_xlu_depth_scope = (cmd->words.w0 & 1) != 0;
+                break;
+#ifdef PD_HDTEXT
+            case G_HDTEXTRECT_EXT: { // MOD: hd text - a letter, one texel a pixel
+                const uint8_t tile = C0(0, 3);
+                const bool rot = C0(3, 1);
+                const int32_t index = C1(16, 16);
+                const int32_t count = C1(0, 16);
+                ++cmd;
+                const int32_t ax = (int32_t)(uint32_t)cmd->words.w0;
+                const int32_t ay = (int32_t)(uint32_t)cmd->words.w1;
+                ++cmd;
+                const int32_t ox = (int16_t)C0(16, 16);
+                const int32_t oy = (int16_t)C0(0, 16);
+                const int32_t w = C1(16, 16);
+                const int32_t h = C1(0, 16);
+                ++cmd;
+                const int32_t ct = (int32_t)(uint32_t)cmd->words.w0;
+                const int32_t cb = (int32_t)(uint32_t)cmd->words.w1;
+                ++cmd;
+                const int32_t gw = (int32_t)(uint32_t)cmd->words.w0;
+                const int32_t gap = (int32_t)(uint32_t)cmd->words.w1;
+                ++cmd;
+                const int32_t fx = (int32_t)(uint32_t)cmd->words.w0;
+                const int32_t fw = (int32_t)(uint32_t)cmd->words.w1;
+                gfx_dp_hdtext_rectangle(tile, rot, ax, ay, ox, oy, w, h, ct, cb, gw, fx, fw, index, count, gap);
+                break;
+            }
+#endif
+            case G_PROPMASK_EXT: // MOD: object decals - an object's pixels, its decals kept to them
+                gfx_flush();
+                gfx_opengl_set_prop_mask(cmd->words.w0 & 3);
                 break;
             case G_RDPPIPESYNC:
             case G_RDPFULLSYNC:
@@ -2852,6 +3476,13 @@ static void gfx_run_dl(Gfx* cmd) {
             case G_RDPTILESYNC:
                 break;
             default:
+                // MOD: render thread - where the list started, for telling what memory it was
+                sysLogPrintf(LOG_ERROR, "GFX: bad command %d commands into the display list at %p (render thread %s): %s",
+                    (int)(cmd - dListStart), (void*)dListStart, videoRenderThreadActive() ? "on" : "off", gfxDescribeAddress(dListStart));
+                for (int d = (gfx_dl_depth < GFX_DL_STACK ? gfx_dl_depth : GFX_DL_STACK) - 1; d >= 0; d--) {
+                    sysLogPrintf(LOG_ERROR, "GFX:   called from command %d of the display list at %p: %s", (int)(gfx_dl_stack_cmd[d] - gfx_dl_stack[d]),
+                        (void*)gfx_dl_stack[d], gfxDescribeAddress(gfx_dl_stack[d]));
+                }
                 sysFatalError("Unknown GBI opcode 0x%02x at %p.\nw0 %08x\nw1 %08x", opcode, cmd, cmd->words.w0, cmd->words.w1);
                 break;
         }
@@ -2873,6 +3504,9 @@ extern "C" void gfx_init(const GfxInitSettings *settings) {
     gfx_wapi = settings->wapi;
     gfx_rapi = settings->rapi;
     gfx_wapi->init(&settings->window_settings);
+    if (gfx_rapi == &gfx_vulkan_api && !gfx_vk_on()) {
+        gfx_rapi = &gfx_opengl_api; // MOD: vulkan renderer - it couldn't start (gfx_sdl2.cpp made an OpenGL window)
+    }
     gfx_rapi->init();
     gfx_rapi->update_framebuffer_parameters(0, settings->window_settings.width, settings->window_settings.height, 1, false, true, true, true);
     gfx_current_dimensions.internal_mul = 1;
@@ -2912,9 +3546,27 @@ extern "C" struct GfxRenderingAPI* gfx_get_current_rendering_api(void) {
     return gfx_rapi;
 }
 
-extern "C" void gfx_start_frame(void) {
-    gfx_decal_clamp_scope = false; // MOD: decal edge clamp
+// MOD: render thread - the window's events (the main thread), and the frame's set-up (the
+// renderer's thread): gfx_start_frame does both
+extern "C" void gfx_handle_events(void) {
     gfx_wapi->handle_events();
+}
+
+extern "C" void gfx_start_frame_render(void);
+
+extern "C" void gfx_start_frame(void) {
+    gfx_wapi->handle_events();
+    gfx_start_frame_render();
+}
+
+extern "C" volatile int g_RtStep; // MOD: render thread - where it is, for the log (video.c)
+
+extern "C" void gfx_start_frame_render(void) {
+    g_RtStep = 10;
+    gfx_decal_clamp_scope = false; // MOD: decal edge clamp
+    gfx_decal_cut = false;
+    gfx_xlu_depth_scope = false; // MOD: level translucency depth
+    gfx_opengl_set_prop_mask(0); // MOD: object decals
     gfx_wapi->get_dimensions(&gfx_current_window_dimensions.width, &gfx_current_window_dimensions.height,
                              &gfx_current_window_position_x, &gfx_current_window_position_y);
 
@@ -2980,6 +3632,7 @@ extern "C" void gfx_start_frame(void) {
 
     // update aspect scale and offset
     gfx_update_aspect_mode();
+    g_RtStep = 11;
 }
 
 uint32_t num_dls = 0;
@@ -3018,7 +3671,9 @@ extern "C" void gfx_overlay_get_info(uint32_t* aspectin, uint32_t* winw, uint32_
 
 extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
     ++num_dls;
+    g_RtStep = 20;
     gfx_sp_reset();
+    gfx_dl_depth = 0;
 
     // puts("New frame");
 
@@ -3032,13 +3687,13 @@ extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
                                             gfx_current_window_dimensions.height, 1, false, true, true,
                                             !game_renders_to_framebuffer);
     gfx_rapi->start_frame();
-    gfx_bound_tex_forget(); // MOD: perf
     gfx_rapi->start_draw_to_framebuffer(game_renders_to_framebuffer ? game_framebuffer : 0,
                                         (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
     gfx_rapi->clear_framebuffer(true, false);
     rdp.viewport_or_scissor_changed = true;
     rendering_state.viewport = {};
     rendering_state.scissor = {};
+    g_RtStep = 21;
     gfx_run_dl(commands);
     gfx_flush();
 
@@ -3065,6 +3720,7 @@ extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
         rdp.viewport_or_scissor_changed = true;
     }
 
+    g_RtStep = 22;
     gfxFramebuffer = 0;
 
     if (game_renders_to_framebuffer) {
@@ -3105,16 +3761,22 @@ extern "C" bool gfx_run(Gfx* commands, Gfx* overlay) {
         gfx_screenshot_path[0] = 0;
     }
 
+    g_RtStep = 23;
     gfx_rapi->end_frame();
+    g_RtStep = 24;
     gfx_wapi->swap_buffers_begin();
+    g_RtStep = 29;
     return true;
 }
 
 extern "C" void gfx_end_frame(void) {
+    g_RtStep = 30;
     if (!dropped_frame) {
         gfx_rapi->finish_render();
         gfx_wapi->swap_buffers_end();
     }
+    gfx_perf_frame_end(); // MOD: frame-time log - the renderer's parts, this frame
+    g_RtStep = 31;
 }
 
 extern "C" void gfx_set_target_fps(int fps) {
@@ -3143,14 +3805,12 @@ extern "C" void gfx_set_mipmap_filter(enum MipmapFilteringMode mode) {
 }
 
 extern "C" int gfx_create_framebuffer(uint32_t width, uint32_t height, int upscale, int autoresize) {
-    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     int fb = gfx_rapi->create_framebuffer();
     gfx_resize_framebuffer(fb, width, height, upscale, autoresize);
     return fb;
 }
 
 extern "C" void gfx_resize_framebuffer(int fb, uint32_t width, uint32_t height, int upscale, int autoresize) {
-    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     uint32_t orig_width, orig_height;
 
     if (width && height) {
@@ -3174,14 +3834,12 @@ extern "C" void gfx_resize_framebuffer(int fb, uint32_t width, uint32_t height, 
 }
 
 extern "C" void gfx_set_framebuffer(int fb, float noise_scale) {
-    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     gfx_rapi->start_draw_to_framebuffer(fb, noise_scale);
     gfx_rapi->clear_framebuffer(true, true);
     active_fb = framebuffers.find(fb);
 }
 
 extern "C" void gfx_copy_framebuffer(int fb_dst, int fb_src, int left, int top, int use_back) {
-    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     const bool is_main_fb = (fb_src == 0);
 
     if (is_main_fb) {
@@ -3202,7 +3860,6 @@ extern "C" void gfx_copy_framebuffer(int fb_dst, int fb_src, int left, int top, 
 }
 
 extern "C" void gfx_reset_framebuffer(void) {
-    gfx_bound_tex_forget(); // MOD: perf - framebuffer work may bind other textures
     const int target = game_renders_to_framebuffer ? game_framebuffer : 0;
     gfx_rapi->start_draw_to_framebuffer(target, (float)gfx_current_dimensions.height / SCREEN_HEIGHT);
     active_fb = framebuffers.end();

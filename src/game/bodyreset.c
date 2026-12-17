@@ -24,8 +24,9 @@ void bodiesReset(s32 stagenum)
 	s32 whichteamlist = 1;
 	s32 index;
 
-	// Model definitions belong to the stage pool. Custom heads and imported
-	// bodies occupy slots beyond the stock table's zero-file terminator.
+	// Model definitions belong to the stage pool. MOD: All in One / custom heads - the All in One
+	// Mod's rows and Perfect Rogue's head bank (from MODHEADS_FIRST) come after the game's list end
+	// (an empty entry), so the whole table is cleared
 	for (i = 0; i < ARRAYCOUNT(g_HeadsAndBodies); i++) {
 		g_HeadsAndBodies[i].modeldef = NULL;
 	}

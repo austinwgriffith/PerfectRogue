@@ -1,14 +1,14 @@
 #include <ultra64.h>
 #include "game/modrun.h"
+#include "perflog.h" // MOD: frame-time log
 #include "constants.h"
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: ragdoll physics
-#endif
-#ifdef PD_CLIPCHECK
 #include "clipcheck.h" // MOD: clipping checks
 #endif
 #include "bss.h"
 #include "data.h"
+#include "game/options.h" // MOD: auto ext controls
 #include "game/activemenu.h"
 #include "game/atan2f.h"
 #include "game/bg.h"
@@ -104,13 +104,21 @@
 #include "lib/vi.h"
 #include "types.h"
 #ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#endif
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#include "modloader.h"
+#endif
+#ifndef PLATFORM_N64
 #include "namebanner.h" // MOD: name banner
 #include "gelevels.h" // MOD: GoldenEye levels
 #include "levelgenstage.h" // MOD: level generator
 #endif
 #ifndef PLATFORM_N64
 #include "video.h"
-#ifdef PD_GRAVITY
+#include "system.h"
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 #include "system.h"
@@ -289,7 +297,7 @@ void lvReset(s32 stagenum)
 {
 	lvFadeReset();
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	gravityStageStart(); // MOD: gravity
 #endif
 
@@ -378,8 +386,6 @@ void lvReset(s32 stagenum)
 		tilesReset();
 #ifdef PD_PHYSICS
 		ragdollStageLoad(); // MOD: ragdoll physics
-#endif
-#ifdef PD_CLIPCHECK
 		clipcheckStageLoad(); // MOD: clipping checks (after the level world is cleared)
 #endif
 		bgReset(g_Vars.stagenum);
@@ -438,6 +444,11 @@ void lvReset(s32 stagenum)
 	vtxstoreReset();
 	modelmgrReset();
 	psReset();
+#ifndef PLATFORM_N64
+	// MOD: maximum explosions - the setting, from this level on (changed in a level, the
+	// level's list kept its size: ending the level went past it)
+	g_MaxExplosions = g_MaxExplosionsWanted;
+#endif
 	setupLoadFiles(stagenum);
 	scenarioReset();
 	varsReset();
@@ -470,6 +481,12 @@ void lvReset(s32 stagenum)
 #endif
 		break;
 	}
+
+#ifdef PD_MODS
+	if (modaioIsSuburb(g_Vars.stagenum)) {
+		starsReset(); // MOD: All in One - Suburb's stars
+	}
+#endif
 
 	func0f0099a4();
 	boltbeamsReset();
@@ -518,6 +535,17 @@ void lvReset(s32 stagenum)
 		lightsReset();
 		setCurrentPlayerNum(0);
 	}
+
+#ifdef PD_MODS
+	if (modloaderGetActiveStage() >= 0) {
+		// MOD: mods - the teams and squadrons (who is whose enemy) are built by the stage's own
+		// scripts (rebuild_teams); a hack's setup may not do it, so a custom level starts with
+		// them built, players included (Chicago Restaurant's guards saw the player but never had
+		// an enemy to attack)
+		rebuildTeams();
+		rebuildSquadrons();
+	}
+#endif
 
 	if (g_Vars.lvmpbotlevel) {
 		mpCalculateTeamIsOnlyAi();
@@ -1040,7 +1068,11 @@ Gfx *lvRenderFPS(Gfx *gdl)
 {
 	const f32 fps = videoGetAverageFPS();
 	const u8 a = 160;
+#ifndef PLATFORM_N64
+	s32 x = 4, y = 3; // MOD: fps counter corner - in the window's corner (the lives label was over it)
+#else
 	s32 x = 27, y = 13;
+#endif
 	u32 color;
 	char buffer[16];
 
@@ -1310,7 +1342,7 @@ Gfx *lvRender(Gfx *gdl)
 				gdl = bgScissorToViewport(gdl);
 				mtx00016748(1);
 
-				if (g_Vars.currentplayer->menuisactive) {
+				if (g_Vars.currentplayer->menuisactive && !menuSoloPlayerFullScreen()) { // (MOD: pause options - menuRenderSoloFullScreen)
 					gdl = menuRender(gdl);
 				}
 			} else {
@@ -1430,7 +1462,7 @@ Gfx *lvRender(Gfx *gdl)
 					if (!currentPlayerInteract(false)) {
 #ifndef PLATFORM_N64
 						// n64 behavior: interact sucessful, cancel reload
-						if (!PLAYER_EXTCFG().extcontrols || PLAYER_EXTCFG().usereloads) {
+						if (!(PLAYER_EXTCFG().extcontrols || optionsKeyboardInUse(g_Vars.currentplayerstats->mpindex)) || PLAYER_EXTCFG().usereloads) { // (MOD: auto ext controls)
 							g_Vars.currentplayer->bondactivateorreload = (g_Vars.currentplayer->bondactivateorreload & ~JO_ACTION_RELOAD);
 						}
 #endif
@@ -1454,12 +1486,14 @@ Gfx *lvRender(Gfx *gdl)
 
 				propsTestForPickup();
 
+				PERF_BEGIN(PERF_RENDERBG); // MOD: frame-time log
 				gdl = bgRender(gdl);
+				PERF_END(PERF_RENDERBG);
 				chr0f028498(var80075d68 == 15 || g_AnimHostEnabled);
 				gdl = propsRenderBeams(gdl);
 				gdl = shardsRender(gdl);
 				gdl = sparksRender(gdl);
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 				gdl = clipcheckRenderDebug(gdl); // MOD: clipping checks - debug view
 #endif
 				gdl = weatherRender(gdl);
@@ -1469,7 +1503,9 @@ Gfx *lvRender(Gfx *gdl)
 				}
 
 				if (var80075d60 == 2) {
+					PERF_BEGIN(PERF_HUD); // MOD: frame-time log
 					gdl = playerRenderHud(gdl);
+					PERF_END(PERF_HUD);
 
 #ifdef DEBUG
 					gdl = lvRenderManPosIfEnabled(gdl);
@@ -1849,7 +1885,7 @@ Gfx *lvRender(Gfx *gdl)
 				gdl = amRender(gdl);
 				mtx00016748(1);
 
-				if (g_Vars.currentplayer->menuisactive) {
+				if (g_Vars.currentplayer->menuisactive && !menuSoloPlayerFullScreen()) { // (MOD: pause options - menuRenderSoloFullScreen)
 					gdl = menuRender(gdl);
 				}
 
@@ -1937,6 +1973,9 @@ Gfx *lvRender(Gfx *gdl)
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, 0, 0, viGetWidth(), viGetHeight());
 
 #ifndef PLATFORM_N64
+	gdl = hudmsgRenderSplitScreenHud(gdl); // MOD: split-screen hud - the time left and kill feed, once for all
+	gdl = menuRenderSoloFullScreen(gdl); // MOD: pause options - player 1's Options over every window
+
 	if (videoGetDisplayFPS()) {
 		gdl = lvRenderFPS(gdl);
 	}
@@ -2221,6 +2260,7 @@ void lvTick(void)
 
 	lvCheckPauseStateChanged();
 
+
 #if VERSION >= VERSION_NTSC_1_0
 	if (g_Vars.pakstocheck) {
 		paksTick();
@@ -2420,6 +2460,18 @@ void lvTick(void)
 			s32 nexttime = g_Vars.lvupdate60 + g_StageTimeElapsed60;
 			s32 warntime = TICKS(g_MpTimeLimit60) - TICKS(3600);
 
+#ifndef PLATFORM_N64
+			// MOD: kill feed - by murkantor (Perfect Dark Kai): the match's time left on the
+			// countdown clock (shown with the player's "Time Remaining": hudmsg.c), set each frame
+			{
+				f32 remaining60 = (f32)(TICKS(g_MpTimeLimit60) - g_StageTimeElapsed60);
+
+				countdownTimerSetRunning(false);
+				countdownTimerSetValue60(remaining60 < 0.0f ? 0.0f : remaining60);
+				countdownTimerSetVisible(COUNTDOWNTIMERREASON_AI | COUNTDOWNTIMERREASON_NOCONTROL, true);
+			}
+#endif
+
 			// Show HUD message at one minute remaining
 			if (elapsed < warntime && nexttime >= warntime) {
 				s32 i;
@@ -2484,6 +2536,13 @@ void lvTick(void)
 					}
 				}
 			}
+
+#ifndef PLATFORM_N64
+			// MOD: combat simulator extras - by murkantor (Perfect Dark Kai): one side left with lives
+			if (mpextrasShouldEndMatch()) {
+				g_NumReasonsToEndMpMatch++;
+			}
+#endif
 
 			if (g_NumReasonsToEndMpMatch > 0 && numdying == 0) {
 				mainEndStage();
@@ -2594,7 +2653,9 @@ void lvTick(void)
 	// lift is now, not where it was last frame (stutter at high framerates)
 	{
 		u64 perf0 = sysGetMicroseconds();
+		PERF_BEGIN(PERF_RAGDOLL); // MOD: frame-time log
 		ragdollTick();
+		PERF_END(PERF_RAGDOLL);
 		g_ModPerfUs[1] += sysGetMicroseconds() - perf0;
 	}
 #endif

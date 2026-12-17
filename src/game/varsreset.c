@@ -42,6 +42,12 @@ void varsReset(void)
 		g_Vars.props[i].next = &g_Vars.props[i + 1];
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: prop pool - end the list, so a full pool gives NULL (the game then frees the
+	// oldest dropped weapon, as it was built to) instead of a garbage pointer
+	g_Vars.props[g_Vars.maxprops - 1].next = NULL;
+#endif
+
 	varsResetRoomProps();
 
 	if (g_Vars.normmplayerisrunning) {

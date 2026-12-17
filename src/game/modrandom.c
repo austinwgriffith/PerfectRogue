@@ -66,7 +66,7 @@ _Static_assert(CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX <= MODHEADS_FIRST, "Body and 
 #include "platform.h"
 #ifndef PLATFORM_N64
 #include "geguns.h"
-#include "modloader.h"
+#include "prmodloader.h"
 #include "gexplus.h"
 #include "langpack.h"
 #ifndef PLATFORM_N64

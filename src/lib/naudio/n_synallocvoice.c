@@ -4,6 +4,11 @@
 
 s32 _allocatePVoice(N_PVoice **pvoice, s16 priority);
 
+#ifndef PLATFORM_N64
+// MOD: sound limiter - the voice being given one (Strong: a sound's or the music's)
+static N_ALVoice *g_AllocatingVoice;
+#endif
+
 s32 n_alSynAllocVoice(N_ALVoice *voice, ALVoiceConfig *vc)
 {
 	N_PVoice *pvoice = 0;
@@ -17,6 +22,9 @@ s32 n_alSynAllocVoice(N_ALVoice *voice, ALVoiceConfig *vc)
 	voice->state      = AL_STOPPED;
 	voice->pvoice     = 0;
 
+#ifndef PLATFORM_N64
+	g_AllocatingVoice = voice; // MOD: sound limiter
+#endif
 	stolen = _allocatePVoice( &pvoice, vc->priority);
 
 	if (pvoice) {    /* if we were able to allocate a voice */
@@ -70,12 +78,31 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 	ALLink *dl;
 	N_PVoice *pv;
 	s32 stolen = 0;
+#ifndef PLATFORM_N64
+	// MOD: sound limiter - the sounds and the music each have their own half of the voices
+	// (snd.c): past its half one takes another of its own kind's (by priority, below), so a
+	// sound never takes a music note's voice, nor the music a sound's
+	extern s32 sndLimiterIsSoundVoice(void *vvoice);
+	const bool sound = sndLimiterIsSoundVoice(g_AllocatingVoice);
+	s32 mine = 0;
+	bool full;
 
-	if ((dl = n_syn->pLameList.next) != 0) { /* check the lame list first */
+	for (dl = n_syn->pAllocList.next; dl != 0; dl = dl->next) {
+		if (sndLimiterIsSoundVoice(((N_PVoice *)dl)->vvoice) == sound) {
+			mine++;
+		}
+	}
+
+	full = mine >= n_syn->numPVoices / 2;
+#else
+	const bool full = false;
+#endif
+
+	if (!full && (dl = n_syn->pLameList.next) != 0) { /* check the lame list first */
 		*pvoice = (N_PVoice *)dl;
 		alUnlink(dl);
 		alLink(dl, &n_syn->pAllocList);
-	} else if ((dl = n_syn->pFreeList.next) != 0) { /* from the free list */
+	} else if (!full && (dl = n_syn->pFreeList.next) != 0) { /* from the free list */
 		*pvoice = (N_PVoice *) dl;
 		alUnlink(dl);
 		alLink(dl, &n_syn->pAllocList);
@@ -87,7 +114,11 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 			 * if it is lower priority and not already stolen, keep it
 			 * as a candidate for stealing
 			 */
-			if ((pv->vvoice->priority <= priority) && (pv->offset == 0)) {
+			if ((pv->vvoice->priority <= priority) && (pv->offset == 0)
+#ifndef PLATFORM_N64
+					&& sndLimiterIsSoundVoice(pv->vvoice) == sound // MOD: sound limiter - of its own kind
+#endif
+					) {
 				*pvoice = pv;
 				priority = pv->vvoice->priority;
 				stolen = 1;

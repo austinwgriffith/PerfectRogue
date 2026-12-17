@@ -47,7 +47,11 @@ void wallhitReset(void)
 		type = 1;
 #endif
 	} else if (PLAYERCOUNT() >= 2) {
+#ifndef PLATFORM_N64
+		type = 2; // MOD: split-screen decals - as many bullet holes and blood marks as solo (and unlimited)
+#else
 		type = 0;
+#endif
 	}
 
 	switch (type) {
@@ -91,25 +95,49 @@ void wallhitReset(void)
 	}
 
 #ifndef PLATFORM_N64
-	// MOD: Video.UnlimitedDecals - (practically) no limit on bullet holes,
-	// blood and scorch marks: a much bigger pool, recycled as before when full
-	if (g_UnlimitedDecals && type != 0) {
-		g_WallhitsMax = 8192;
-		g_MinPropWallhits = 1000;
-		g_MaxPropWallhits = 4096;
-		g_MinBgWallhitsPerRoom = 1000;
-		g_MaxBgWallhitsPerRoom = 8192;
-		var8009cc6c = 4096;
-		g_WallhitsCriticalSpareLimit = 25;
-		g_WallhitsGoalSpareLimit = 40;
+	// MOD: decal limit (Video.Decals) - how many bullet holes, blood and scorch marks are kept,
+	// the oldest recycled when it's full, as before: 0 none, 360 the original's (one player's,
+	// the port's in split screen and co-op too), the room and prop limits scaled with it (720 and
+	// 2880, the menu's other steps, x2 and x8); 8192, the most, keeps the old Unlimited's limits
+	{
+		const s32 count = videoDecalLimitCount();
+
+		if (count == 0) {
+			g_WallhitsMax = 0;
+		} else if (type != 0 && count == DECALS_MAX) {
+			g_WallhitsMax = DECALS_MAX;
+			g_MinPropWallhits = 1000;
+			g_MaxPropWallhits = 4096;
+			g_MinBgWallhitsPerRoom = 1000;
+			g_MaxBgWallhitsPerRoom = DECALS_MAX;
+			var8009cc6c = 4096;
+			g_WallhitsCriticalSpareLimit = 25;
+			g_WallhitsGoalSpareLimit = 40;
+		} else if (type != 0 && count != DECALS_VANILLA) {
+#define DECALS_SCALE(v) ((v) * count / DECALS_VANILLA > 1 ? (v) * count / DECALS_VANILLA : 1)
+			g_WallhitsMax = count;
+			g_MinPropWallhits = DECALS_SCALE(50);
+			g_MaxPropWallhits = DECALS_SCALE(120);
+			g_MinBgWallhitsPerRoom = DECALS_SCALE(10);
+			g_MaxBgWallhitsPerRoom = DECALS_SCALE(60);
+			var8009cc6c = DECALS_SCALE(180);
+
+			if (count < DECALS_VANILLA) {
+				// fewer than the original's: the spare ones kept free scale down too
+				g_WallhitsCriticalSpareLimit = DECALS_SCALE(25);
+				g_WallhitsGoalSpareLimit = DECALS_SCALE(40) + 1;
+			}
+#undef DECALS_SCALE
+		}
 	}
 
 	// MOD: gore - no limit on blood decals but the memory. The pool is as big
 	// as a quarter of the stage pool's free space allows (a slot is the decal
 	// and its clip record, about 2 KB), up to 20000 slots for one player and
 	// 8000 for more, and no room or object holds fewer than the whole pool.
-	// Stock's sizes are the floor.
-	if (STAGE_IS_LEVEL(g_Vars.stagenum) && !g_BenchStockBlood) {
+	// Stock's sizes are the floor. (CE v3: this is the Decal Limit's top setting, "Unlimited",
+	// the default; the lower settings keep CE's fixed counts)
+	if (STAGE_IS_LEVEL(g_Vars.stagenum) && !g_BenchStockBlood && videoDecalLimitCount() == DECALS_MAX) {
 		s32 want = type == 2 ? 20000 : 8000;
 		s32 fit = (s32)((mempGetStageFreeTotal() / 4) / (sizeof(struct wallhit) + 2048));
 
@@ -139,6 +167,12 @@ void wallhitReset(void)
 
 	if (g_WallhitsMax == 0) {
 		g_Wallhits = NULL;
+#ifndef PLATFORM_N64
+		// MOD: decal limit - Disable Decals: the last level's lists (in its freed memory) are
+		// dropped too, or a new wallhit was taken from them
+		g_FreeWallhits = NULL;
+		g_ActiveWallhits = NULL;
+#endif
 	} else {
 		// Allocate an array of s16 room numbers followed by a bunch of structs
 		u32 numberssize;

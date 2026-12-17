@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "modloader.h"
+#include "prmodloader.h"
 #include "gexplus.h"
 #include "gechranims.h"
 #include "game/lv.h"

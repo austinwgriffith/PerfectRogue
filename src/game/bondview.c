@@ -408,6 +408,40 @@ Gfx *bviewDrawSlayerRocketInterlace(Gfx *gdl, u32 colour, u32 alpha)
 		angle += increment;
 	}
 #else
+	if (videoFramebuffersSupported()) {
+		// MOD: slayer fisheye - as the game: each line of the view copied back stretched about
+		// its middle (2 - sin of 30 to 150 degrees down the view: 1.5 wide at the top and
+		// bottom, 1 in the middle) and tinted, the yellow bands moving down
+		const f32 xcenter = viewleft + viewwidth * 0.5f;
+
+		gDPFlushEXT(gdl++);
+		gDPCopyFramebufferEXT(gdl++, g_PrevFrameFb, 0, 0, 0, G_ON);
+		gDPSetFramebufferTextureEXT(gdl++, 0, 0, 0, g_PrevFrameFb);
+		gDPSetScissor(gdl++, G_SC_NON_INTERLACE, viewleft, viewtop, viewleft + viewwidth, viewtop + viewheight);
+
+		for (y = viewtop; y < viewtop + viewheight; y++) {
+			s32 offsety = y - offset;
+			const f32 halfw = viewwidth * 0.5f * (2.0f - sinf(angle));
+
+			if ((offsety % 8) == 0 || y == viewtop) {
+				if ((offsety % 16) < 8) {
+					gDPSetEnvColor(gdl++, 0xff, 0xff, 0x00, 0xff);
+				} else {
+					gDPSetEnvColor(gdl++, 0xff, 0xff, 0xbf, 0xff);
+				}
+			}
+
+			gSPImageRectangleEXT(gdl++,
+				(s32)((xcenter - halfw) * 4.0f), y << 2, viewleft, y,
+				(s32)((xcenter + halfw) * 4.0f), (y + 1) << 2, viewleft + viewwidth, y + 1,
+				0, videoGetNativeWidth(), videoGetNativeHeight());
+
+			angle += increment;
+		}
+
+		return gdl;
+	}
+
 	gDPSetCombineMode(gdl++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
 	gSPSetExtraGeometryModeEXT(gdl++, G_MODULATE_EXT);
 
@@ -1157,6 +1191,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextbright, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1174,6 +1214,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextbright, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1191,6 +1237,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextbright, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1208,6 +1260,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextbright, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextbright, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1230,6 +1288,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1259,6 +1323,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1285,6 +1355,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 		gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+					colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1310,6 +1386,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 		gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+					colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1335,6 +1417,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 		gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+					colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 				colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1367,6 +1455,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
@@ -1398,6 +1492,12 @@ Gfx *bviewDrawEyespyMetrics(Gfx *gdl)
 	gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+				colourtextdull, viGetWidth(), viGetHeight(), 0, 0);
+	} else
+#endif
 	gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs,
 			colourtextdull, colourglow, viGetWidth(), viGetHeight(), 0, 0);
 #endif
