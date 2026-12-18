@@ -172,6 +172,7 @@ f32 modCareerCivShieldScale(void);     // 2.0 with Double Civ Shields
 void modCareerGrenadeExploding(bool on); // a player grenade is exploding: explosions made now are its
 s16 modCareerGrenadeTag(void);           // the id to give an explosion being made
 void modCareerGrenadeSource(s16 id);     // damage from this grenade's explosion is being dealt (0: not)
+s32 modCareerChargesLeft(s32 weaponnum); // Friend Phone / Riot Button charges held (-1 for anything else)
 bool modCareerSpendCharge(s32 weaponnum); // a Friend Phone / Riot Button was used: true if another is left (keep the item)
 void modCareerCloakReward(void);
 void modCareerAlienWarReward(bool maian); // offer a faction reward on the next map

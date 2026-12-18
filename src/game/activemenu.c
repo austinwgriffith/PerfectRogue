@@ -520,8 +520,14 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 					static int fblogs = 0;
 					strncpy(label, bgunGetName(wn), 31);
 					if (label[0] == '\0' || label[0] == '\n') {
-						strcpy(label, wn == WEAPON_TESTER ? "Friend Phone"
-							: wn == WEAPON_PRESIDENTSCANNER ? "Riot Button" : "Gadget");
+						s32 left = modCareerChargesLeft(wn);
+
+						if (wn == WEAPON_TESTER || wn == WEAPON_PRESIDENTSCANNER) {
+							sprintf(label, "%s x%d", wn == WEAPON_TESTER ? "Phone" : "Riot", left > 0 ? (int)left : 1);
+						} else {
+							strcpy(label, wn == WEAPON_DISGUISE40 ? "Maian Backup"
+								: wn == WEAPON_DISGUISE41 ? "Skedar Swarm" : "Gadget");
+						}
 					}
 					if (fblogs < 6) { fblogs++; sysLogPrintf(LOG_NOTE, "MENU: blank label for weapon %d (was len %d), using '%s'", (int)wn, (int)strlen(label), label); }
 				}

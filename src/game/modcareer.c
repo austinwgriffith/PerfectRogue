@@ -1187,6 +1187,13 @@ static void modCareerAddCharge(s32 weaponnum)
 	}
 }
 
+s32 modCareerChargesLeft(s32 weaponnum)
+{
+	const s32 i = modCareerChargeIndex(weaponnum);
+
+	return (g_ModCareerOn && i >= 0) ? g_ModCareerCharges[i] : -1;
+}
+
 bool modCareerSpendCharge(s32 weaponnum)
 {
 	const s32 i = modCareerChargeIndex(weaponnum);
