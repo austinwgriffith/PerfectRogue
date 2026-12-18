@@ -16,3 +16,35 @@ grid6-shots | --boot-stage 0xe8 --stage-shots source/test/grid6-shots.txt
 spawnedit-pd-defection | --selftest-spawnedit --selftest-stage 0x30
 stress-64 | --selftest-stress 64 --stress-seconds 40
 bench-unlimited | --selftest-bench 80 --bench-decals 1
+
+# The regression suite (test/tests.txt), for "ce3tests 1 reg-" / "ce3tests 0 reg-". Compare
+# each with the pre-merge build's log in source/test-results/<name without reg->.log.
+reg-spawnedit-combat-map | --selftest-spawnedit --selftest-stage 0x32
+reg-spawnedit-goldeneye-dam | --selftest-spawnedit --selftest-stage 0x51
+reg-spawnedit-goldeneye-streets | --selftest-spawnedit --selftest-stage 0x03
+reg-spawnconfig-combat-map | --selftest-spawnconfig --selftest-stage 0x32
+reg-spawnconfig-goldeneye-dam | --selftest-spawnconfig --selftest-stage 0x51
+reg-spawnconfig-pd-defection | --selftest-spawnconfig --selftest-stage 0x30
+reg-bounds-title-level | --selftest-bounds
+reg-bounds-pd-defection | --selftest-bounds --boot-stage 0x30
+reg-bounds-combat-map | --selftest-bounds --boot-stage 0x32
+reg-bounds-goldeneye-dam | --selftest-bounds --boot-stage 0x51
+reg-levelgen-layout | --selftest-levelgen --levelgen-seeds 200
+reg-levelgen-files | --selftest-levelgen-files
+reg-levelgen-map | --selftest-levelgen-map
+reg-levelgen-tour | --levelgen-tour 100 --levelgen-size 0 --levelgen-layout 0
+reg-levelgen-tour-mezz | --levelgen-tour 104 --levelgen-size 1 --levelgen-layout 0
+reg-levelgen-tour-lab | --levelgen-tour 105 --levelgen-size 1 --levelgen-layout 1
+reg-levelgen-tour-street | --levelgen-tour 105 --levelgen-size 1 --levelgen-layout 2
+reg-levelgen-tour-ravine | --levelgen-tour 5 --levelgen-size 1 --levelgen-layout 3
+reg-levelgen-tour-rooftop | --levelgen-tour 3 --levelgen-size 1 --levelgen-layout 4
+reg-levelgen-tour-docks | --levelgen-tour 21 --levelgen-size 1 --levelgen-layout 6
+reg-levelgen-tour-penthouse | --levelgen-tour 23 --levelgen-size 1 --levelgen-layout 8
+reg-levelgen-tour-mall | --levelgen-tour 41 --levelgen-size 0 --levelgen-layout 11
+reg-levelgen-tour-pier | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 13
+reg-levelgen-tour-trail | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 14
+reg-levelgen-tour-bunker2 | --levelgen-tour 17 --levelgen-size 1 --levelgen-layout 16
+reg-abyss-shots | --boot-stage 0xea --stage-shots source/test/abyss-shots.txt
+reg-atomic-shots | --boot-stage 0xf5 --stage-shots source/test/atomic-shots.txt
+reg-levelgen-lift-penthouse | --levelgen-lifttest 23 --levelgen-size 1 --levelgen-layout 8
+reg-levelgen-lift-mall | --levelgen-lifttest 41 --levelgen-size 0 --levelgen-layout 11
