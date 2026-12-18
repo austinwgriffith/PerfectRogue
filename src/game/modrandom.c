@@ -11591,6 +11591,12 @@ static void modRandomTickNewEvents(void)
 	}
 }
 
+/** A guard's grenade has left his hand: the call that goes with it, said only now that it is really thrown. */
+void modRandomSayGrenadeThrown(struct chrdata *chr)
+{
+	modRandomChrSayQuip(chr, QUIP_GRENADE2);
+}
+
 static struct prop *g_ModRandomGrenadeWarnProp[1024]; // the grenade a guard last called out
 static u32 g_ModRandomGrenadeWarnUntil60[1024];
 
@@ -11612,7 +11618,8 @@ static void modRandomTickGrenadeWarn(void)
 	for (j = 0; j < ARRAYCOUNT(g_DangerousProps); j++) {
 		struct prop *gren = g_DangerousProps[j];
 
-		if (!gren || gren->type != PROPTYPE_WEAPON || !gren->weapon || gren->weapon->weaponnum != WEAPON_GRENADE) {
+		if (!gren || gren->type != PROPTYPE_WEAPON || !gren->weapon || gren->weapon->weaponnum != WEAPON_GRENADE
+				|| gren->parent) { // (one still in a hand is not a live grenade)
 			continue;
 		}
 

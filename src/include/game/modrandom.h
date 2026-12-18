@@ -95,6 +95,7 @@ bool modRandomTacticsSeek(struct chrdata *chr); // route a reinforcement to an o
 void modRandomTacticsQueuePunishment(struct chrdata *chr);
 bool modRandomTacticsTint(struct chrdata *chr, s32 *colour); // the tactics debug tint
 bool modRandomExplosiveTint(struct chrdata *chr, s32 *colour); // Explosive Exit: the red blinks before a blast
+void modRandomSayGrenadeThrown(struct chrdata *chr);
 void modRandomOnSurrender(struct chrdata *chr); // a guard that gives up stays given up
 bool modRandomSurrenderBacksUp(struct chrdata *chr); // a disarmed guard that surrenders at once
 void modRandomOnDisarmed(struct chrdata *chr, bool shotgun); // handle a lost weapon

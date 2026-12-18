@@ -15947,6 +15947,7 @@ void objSetDropped(struct prop *prop, u32 droptype)
 				&& obj->type == OBJTYPE_WEAPON && ((struct weaponobj *)obj)->weaponnum == WEAPON_GRENADE
 				&& (obj->hidden & OBJHFLAG_PROJECTILE)) {
 			((struct weaponobj *)obj)->timer240 = MODRANDOM_GRENADE_HOLD;
+			obj->hidden &= ~OBJHFLAG_GONE; // (not yet shown in his hand: it is live on the floor now)
 		}
 #endif
 

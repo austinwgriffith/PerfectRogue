@@ -2101,9 +2101,8 @@ u8 func0007_alerted[] = {
 
 	dprint 'G','R','E','N','A','D','E','F','A','I','L','\n',0,
 
-	// MOD: the line comes before the throw, but only once the throw is really starting
+	// MOD: the line is said when the grenade leaves his hand (chrTickThrowGrenade)
 	label(0x45)
-	say_quip(CHR_BOND, QUIP_GRENADE2, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00)
 
 	beginloop(0x46)
 		if_chr_stopped(/*goto*/ 0x16)

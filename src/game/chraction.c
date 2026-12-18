@@ -2050,8 +2050,31 @@ void chrThrowGrenadeChooseAnimation(struct chrdata *chr)
 	modelSetAnimEndFrame(chr->model, -1);
 }
 
+#ifndef PLATFORM_N64
+// MOD: a throw that has started and not yet let go of the grenade
+static bool g_ChrThrowHolding[1024];
+
+/** The throw was cut short (shot, knocked out...): the grenade he was holding drops live at his feet. */
+static void chrDropCutShortGrenade(struct chrdata *chr)
+{
+	for (s32 hand = 0; hand < 2; hand++) {
+		struct prop *held = chr->weapons_held[hand];
+
+		if (held && held->obj && held->type == PROPTYPE_WEAPON && held->weapon
+				&& (held->weapon->weaponnum == WEAPON_GRENADE || held->weapon->weaponnum == WEAPON_NBOMB)) {
+			held->obj->hidden &= ~OBJHFLAG_GONE;
+			objSetDropped(held, DROPTYPE_DEFAULT); // (propobj.c gives it the thrown grenade's fuse)
+			chr->weapons_held[hand] = NULL;
+		}
+	}
+}
+#endif
+
 void chrThrowGrenade(struct chrdata *chr, s32 hand, s32 needsequip)
 {
+#ifndef PLATFORM_N64
+	g_ChrThrowHolding[chr->chrnum & 1023] = true;
+#endif
 	chrStopFiring(chr);
 	chr->actiontype = ACT_THROWGRENADE;
 	chr->act_throwgrenade.hand = hand;
@@ -12908,6 +12931,14 @@ void chrTickThrowGrenade(struct chrdata *chr)
 			|| (frame >= 58 && weaponprop && modelGetAnimNum(model) == ANIM_THROWGRENADE_CROUCHING)) {
 		weapon = weaponprop->weapon;
 		objSetDropped(weaponprop, DROPTYPE_THROWGRENADE);
+#ifndef PLATFORM_N64
+		if (g_ChrThrowHolding[chr->chrnum & 1023]) {
+			g_ChrThrowHolding[chr->chrnum & 1023] = false;
+			if (modRandomIsOn()) {
+				modRandomSayGrenadeThrown(chr); // the call is made as it leaves his hand: it is really thrown
+			}
+		}
+#endif
 		chr->hidden |= CHRHFLAG_DROPPINGITEM;
 		weapon->timer240 = TICKS(240);
 #ifndef PLATFORM_N64
@@ -15332,6 +15363,12 @@ void chraTick(struct chrdata *chr)
 		if (chr->prop) {
 #ifndef PLATFORM_N64
 			if (chr->actiontype != ACT_THROWGRENADE) {
+				if (g_ChrThrowHolding[chr->chrnum & 1023]) {
+					g_ChrThrowHolding[chr->chrnum & 1023] = false;
+					if (modRandomIsOn() && chr->actiontype != ACT_DIE && chr->actiontype != ACT_DEAD) {
+						chrDropCutShortGrenade(chr);
+					}
+				}
 				chrRestoreStashedGun(chr); // MOD: akimbo - a throw cut short
 			}
 #endif
