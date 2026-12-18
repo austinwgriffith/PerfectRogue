@@ -2096,11 +2096,14 @@ u8 func0007_alerted[] = {
 	set_action(MA_GRENADE, FALSE)
 	unset_self_flag_bankx(CHRFLAG1_FLANKED, BANK_1)
 	unset_self_flag_bankx(CHRFLAG1_DODGED, BANK_1)
-	say_quip(CHR_BOND, QUIP_GRENADE2, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00) // MOD: the line comes before the throw
-	consider_throwing_grenade(0x0200, 0x0000, /*goto*/ 0x46)
+	consider_throwing_grenade(0x0200, 0x0000, /*goto*/ 0x45)
 	goto_next(0x4c)
 
 	dprint 'G','R','E','N','A','D','E','F','A','I','L','\n',0,
+
+	// MOD: the line comes before the throw, but only once the throw is really starting
+	label(0x45)
+	say_quip(CHR_BOND, QUIP_GRENADE2, 0xff, 0x03, 0xff, BANK_0, 0x00, 0x00)
 
 	beginloop(0x46)
 		if_chr_stopped(/*goto*/ 0x16)
