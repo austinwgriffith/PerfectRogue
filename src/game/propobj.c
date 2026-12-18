@@ -4801,10 +4801,16 @@ void weaponTick(struct prop *prop)
 			// MOD: a guard's grenade (thrown with the hold timer) waits for its first
 			// impact, then lies there for MODRANDOM_GRENADE_LAND_240 before it blows
 			if (modRandomIsOn() && weapon->timer240 > MODRANDOM_GRENADE_HOLD_MIN) {
-				bool landed = !(obj->hidden & OBJHFLAG_PROJECTILE) || obj->projectile->bouncecount > 0
-						|| weapon->timer240 < MODRANDOM_GRENADE_HOLD - 6 * 240; // (a 6 s cap in the air)
+				// (a bounce off something at the thrower's feet in the first half second is not the landing)
+				const s32 flown = MODRANDOM_GRENADE_HOLD - weapon->timer240;
+				bool landed = !(obj->hidden & OBJHFLAG_PROJECTILE)
+						|| (obj->projectile->bouncecount > 0 && flown >= 120)
+						|| flown > 6 * 240; // (a 6 s cap in the air)
 
 				if (landed) {
+					sysLogPrintf(LOG_NOTE, "grenade: landed %d ms after the throw, %d bounces, %s",
+							flown * 1000 / 240, obj->hidden & OBJHFLAG_PROJECTILE ? obj->projectile->bouncecount : -1,
+							obj->hidden & OBJHFLAG_PROJECTILE ? "still moving" : "at rest");
 					weapon->timer240 = MODRANDOM_GRENADE_LAND_240;
 					psCreate(NULL, prop, MODRANDOM_SFX_GRENADE_LAND, -1, -1, 0, 0, PSTYPE_GENERAL, NULL, -1, NULL, -1, -1, -1, -1);
 				}

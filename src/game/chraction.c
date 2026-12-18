@@ -3679,6 +3679,9 @@ void chrBeginDeath(struct chrdata *chr, struct coord *dir, f32 relangle, s32 hit
 	}
 
 	// Drop items
+#ifndef PLATFORM_N64
+	chrRestoreStashedGun(chr); // MOD: akimbo - the gun set aside for a throw drops too
+#endif
 	if (race == RACE_HUMAN || race == RACE_SKEDAR) {
 		if (chr->weapons_held[0] && (chr->weapons_held[0]->obj->flags & OBJFLAG_AIUNDROPPABLE) == 0) {
 			objSetDropped(chr->weapons_held[0], DROPTYPE_DEFAULT);
@@ -8732,6 +8735,57 @@ bool chrTryStartAlarm(struct chrdata *chr, s32 pad_id)
 	return false;
 }
 
+#ifndef PLATFORM_N64
+// MOD: an akimbo guard throws a grenade with his left hand: the left gun is set aside
+// (hidden, no longer held) for the throw and put back afterwards
+static struct { struct chrdata *chr; s32 chrnum; struct prop *gun; } g_ChrAkimboStash[16];
+static s32 g_ChrAkimboStashed;
+
+static bool chrStashLeftGun(struct chrdata *chr, struct prop *gun)
+{
+	for (s32 i = 0; i < (s32)ARRAYCOUNT(g_ChrAkimboStash); i++) {
+		if (!g_ChrAkimboStash[i].gun) {
+			g_ChrAkimboStash[i].chr = chr;
+			g_ChrAkimboStash[i].chrnum = chr->chrnum;
+			g_ChrAkimboStash[i].gun = gun;
+			gun->obj->hidden |= OBJHFLAG_GONE;
+			chr->weapons_held[HAND_LEFT] = NULL;
+			g_ChrAkimboStashed++;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void chrRestoreStashedGun(struct chrdata *chr)
+{
+	if (g_ChrAkimboStashed <= 0) {
+		return;
+	}
+
+	for (s32 i = 0; i < (s32)ARRAYCOUNT(g_ChrAkimboStash); i++) {
+		if (g_ChrAkimboStash[i].gun && g_ChrAkimboStash[i].chr == chr && g_ChrAkimboStash[i].chrnum == chr->chrnum) {
+			struct prop *gun = g_ChrAkimboStash[i].gun;
+
+			g_ChrAkimboStash[i].gun = NULL;
+			g_ChrAkimboStashed--;
+
+			if (chr->weapons_held[HAND_LEFT]) {
+				// a grenade still in the hand (the throw was cut short): let it go
+				objSetDropped(chr->weapons_held[HAND_LEFT], DROPTYPE_DEFAULT);
+				chr->weapons_held[HAND_LEFT] = NULL;
+			}
+
+			if (gun->parent == chr->prop) {
+				gun->obj->hidden &= ~OBJHFLAG_GONE;
+				chr->weapons_held[HAND_LEFT] = gun;
+			}
+		}
+	}
+}
+#endif
+
 bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 {
 	bool done = false;
@@ -8809,6 +8863,13 @@ bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 				}
 			}
 
+#ifndef PLATFORM_N64
+			// MOD: akimbo - the left gun is set aside for the throw
+			if (!done && leftprop && rightprop && modRandomIsOn() && chrStashLeftGun(chr, leftprop)) {
+				leftprop = NULL;
+			}
+#endif
+
 			// Grenade not equipped, and using a single weapon
 			if (!done && (leftprop == NULL || rightprop == NULL)) {
 				struct prop *prop;
@@ -8842,6 +8903,12 @@ bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 			}
 		}
 	}
+
+#ifndef PLATFORM_N64
+	if (!done) {
+		chrRestoreStashedGun(chr);
+	}
+#endif
 
 	return done;
 }
@@ -12855,6 +12922,9 @@ void chrTickThrowGrenade(struct chrdata *chr)
 
 	if (frame2 >= modelGetAnimEndFrame(model)) {
 		chrStop(chr);
+#ifndef PLATFORM_N64
+		chrRestoreStashedGun(chr);
+#endif
 	} else {
 		if ((frame >= 87 && frame <= 110 && modelGetAnimNum(model) == ANIM_THROWGRENADE_STANDING)
 				|| (frame >= 5 && frame <= 45 && modelGetAnimNum(model) == ANIM_THROWGRENADE_NOPIN)
@@ -15260,6 +15330,11 @@ void chraTick(struct chrdata *chr)
 		}
 
 		if (chr->prop) {
+#ifndef PLATFORM_N64
+			if (chr->actiontype != ACT_THROWGRENADE) {
+				chrRestoreStashedGun(chr); // MOD: akimbo - a throw cut short
+			}
+#endif
 			if (g_Vars.in_cutscene) {
 				switch (chr->actiontype) {
 				case ACT_ANIM:   chrTickAnim(chr);   break;
