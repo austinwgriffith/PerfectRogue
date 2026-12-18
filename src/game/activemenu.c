@@ -504,6 +504,19 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 				sprintf(label, langGet(L_OPTIONS_491), secs + (modulo > 0 ? 1 : 0)); // "cloak %d"
 			} else {
 				strcpy(label, invGetShortNameByIndex(g_AmMenus[g_AmIndex].invindexes[slot]));
+#ifndef PLATFORM_N64
+				{
+					// MOD: some gadgets' short name is a lone newline; fall back to the full name
+					char *p = label;
+					while (*p == ' ' || *p == '\n' || *p == '\r') {
+						p++;
+					}
+					if (*p == '\0') {
+						strncpy(label, invGetNameByIndex(g_AmMenus[g_AmIndex].invindexes[slot]), 31);
+						label[31] = '\0';
+					}
+				}
+#endif
 			}
 		}
 
