@@ -15933,6 +15933,17 @@ void objSetDropped(struct prop *prop, u32 droptype)
 
 		func0f0685e4(prop);
 
+#ifndef PLATFORM_N64
+		// MOD: a guard's grenade let go without being thrown (he was shot or knocked
+		// out mid-throw) gets the thrown grenade's fuse: it lands, then burns, instead
+		// of blowing up in his hands
+		if (modRandomIsOn() && droptype != DROPTYPE_THROWGRENADE && parent->type == PROPTYPE_CHR
+				&& obj->type == OBJTYPE_WEAPON && ((struct weaponobj *)obj)->weaponnum == WEAPON_GRENADE
+				&& (obj->hidden & OBJHFLAG_PROJECTILE)) {
+			((struct weaponobj *)obj)->timer240 = MODRANDOM_GRENADE_HOLD;
+		}
+#endif
+
 		if ((obj->hidden & OBJHFLAG_EMBEDDED) && obj->embedment->projectile) {
 			obj->embedment->projectile->droptype = droptype;
 		} else if (obj->hidden & OBJHFLAG_PROJECTILE) {

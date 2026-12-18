@@ -7815,6 +7815,15 @@ bool chrIsReadyForOrders(struct chrdata *chr)
 	}
 
 	switch ((s32) chr->actiontype) {
+#ifndef PLATFORM_N64
+	case ACT_THROWGRENADE:
+		// MOD: no order cancels a throw part way: the line is said and the grenade
+		// is in his hand. Shots still do.
+		if (modRandomIsOn()) {
+			return false;
+		}
+		break;
+#endif
 #if VERSION >= VERSION_NTSC_1_0
 	case ACT_DIE:
 	case ACT_DEAD:
