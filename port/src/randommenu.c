@@ -1293,17 +1293,20 @@ bool randomMenuBriefShow(void)
 		BRIEFADD("Enemy respawn chance: %d%%\n", modCareerRespawnChance());
 		BRIEFADD("Reinforcements: %d per wave\n", modGetRandomSpawnCount());
 
+		// every modifier, every mission: what it is now, or that it isn't on yet
 		if (modCareerShieldChance() > 0) {
 			BRIEFADD("Some enemies get shields\n");
+		} else {
+			BRIEFADD("Shielded enemies: off\n");
 		}
 
 		if (modCareerGrenadierChance() > 0) {
 			BRIEFADD("Grenade throwers: %d%%\n", modCareerGrenadierChance());
+		} else {
+			BRIEFADD("Grenade throwers: off\n");
 		}
 
-		if (modCareerObjectiveShield()) {
-			BRIEFADD("Objective shields: yes\n");
-		}
+		BRIEFADD("Objective shields: %s\n", modCareerObjectiveShield() ? "yes" : "no");
 #undef BRIEFADD
 
 		for (s32 i = n; i < BRIEF_LINES; i++) {

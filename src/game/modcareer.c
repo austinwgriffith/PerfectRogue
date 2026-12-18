@@ -346,14 +346,14 @@ void modCareerBriefAck(void)
 
 // Every third mission the gauntlet adds a permanent modifier, drawn from this
 // list without repeats; they stay for the rest of the run.
-#define MODCAREER_GRENADIER_PERCENT 5 // share of guards that may throw grenades (the Grenadiers modifier)
+#define MODCAREER_GRENADIER_PERCENT 10 // share of guards that may throw grenades (the Grenadiers modifier)
 enum { MOD_OBJECTIVE_SHIELD, MOD_SHIELDED, MOD_GRENADIERS, MOD_COUNT };
 static const char *g_ModCareerModNames[MOD_COUNT] = {
-	"Objective shields", "Shielded enemies", "5% grenadiers",
+	"Objective shields", "Shielded enemies", "10% grenadiers",
 };
 static const char *g_ModCareerModAnnounce[MOD_COUNT] = {
 	"Objective gets shields", "Some enemies get shields",
-	"5% of enemies throw grenades",
+	"10% of enemies throw grenades",
 };
 static bool g_ModCareerModOn[MOD_COUNT];
 static const char *g_ModCareerModNew;
@@ -2155,7 +2155,7 @@ s32 modCareerGrenadierChance(void)
 	return g_ModCareerOn && g_ModCareerModOn[MOD_GRENADIERS] ? MODCAREER_GRENADIER_PERCENT : 0;
 }
 
-/** True when the Gauntlet's "5% of enemies throw grenades" gave [chr] its grenades. */
+/** True when the Gauntlet's "10% of enemies throw grenades" gave [chr] its grenades. */
 bool modCareerChrIsGrenadier(struct chrdata *chr)
 {
 	s32 i = chr - g_ChrSlots;
