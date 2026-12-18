@@ -66,7 +66,7 @@ s32 g_ModCareerEventsOff = 0;
 
 // Alien War (6) is not in the list: it is a performance test, off unless the
 // Debug menu's "Add Alien War (performance)" is on.
-static const s32 g_ModCareerEventKinds[MODCAREER_NUMEVENTS] = { 1, 3, 4, 5, 7, 8, 9 };
+static const s32 g_ModCareerEventKinds[MODCAREER_NUMEVENTS] = { 1, 3, 4, 5, 7, 8, 9, 10 };
 s32 g_ModCareerDebugAlienWar = 0;
 s32 g_ModCareerDebugStart9 = 0; // Debug: start at mission 9
 s32 g_ModCareerDebugStart20 = 0; // Debug: start at mission 20
@@ -230,7 +230,7 @@ bool modCareerEventAllowed(s32 kind)
 		return g_ModCareerDebugAlienWar != 0; // Alien War: debug option only
 	}
 
-	return kind >= 1 && kind <= 9 && kind != 2 && (g_ModCareerEventsOff & (1 << (kind - 1))) == 0;
+	return kind >= 1 && kind <= 10 && kind != 2 && (g_ModCareerEventsOff & (1 << (kind - 1))) == 0;
 }
 s32 g_ModCareerStepGuards = 1;
 s32 g_ModCareerStepSpawn = 25;

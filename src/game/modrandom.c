@@ -84,7 +84,8 @@ extern void sysLogPrintf(s32 level, const char *fmt, ...);
 #endif
 
 #define MODEVENT_TEAM_TERROR  0x40
-enum { MODEVENT_NONE, MODEVENT_MAIANS, MODEVENT_RESERVED_SIMULANTS, MODEVENT_EXPLOSIVE, MODEVENT_SKEDARS, MODEVENT_PURGE, MODEVENT_ALIEN_WAR, MODEVENT_ASSASSINS, MODEVENT_WARZONE, MODEVENT_BLOND, MODEVENT_COUNT };
+enum { MODEVENT_NONE, MODEVENT_MAIANS, MODEVENT_RESERVED_SIMULANTS, MODEVENT_EXPLOSIVE, MODEVENT_SKEDARS, MODEVENT_PURGE, MODEVENT_ALIEN_WAR, MODEVENT_ASSASSINS, MODEVENT_WARZONE, MODEVENT_BLOND, MODEVENT_CLONING, MODEVENT_COUNT };
+static s32 g_ModRandomCloneCount, g_ModRandomCloneNext, g_ModRandomCloneTries; // Sudden cloning
 #define MODRANDOM_WARZONE_ALLIES 50
 #define MODRANDOM_WARZONE_ENEMIES 50
 #define MODRANDOM_WARZONE_WAVE_SIZE 5
@@ -3980,6 +3981,7 @@ void modRandomRoll(s32 stagenum)
 	memset(g_ModRandomPhonePartner, 0, sizeof(g_ModRandomPhonePartner));
 	memset(g_ModRandomHatedCiv, 0, sizeof(g_ModRandomHatedCiv));
 	g_ModRandomMarkPhone = false;
+	g_ModRandomCloneCount = g_ModRandomCloneNext = g_ModRandomCloneTries = 0;
 	g_ModRandomNumCassandraGuns = 0;
 	g_ModRandomTargetRetry60 = 0;
 	g_ModRandomTargetActive60 = 0;
@@ -9895,6 +9897,7 @@ const char *modRandomEventName(s32 kind)
 		[MODEVENT_ASSASSINS] = "Invisible assassins",
 		[MODEVENT_WARZONE] = "Warzone!",
 		[MODEVENT_BLOND] = "Mr Blonde's Revenge",
+		[MODEVENT_CLONING] = "Sudden cloning",
 	};
 
 	return kind > MODEVENT_NONE && kind < MODEVENT_COUNT ? names[kind] : NULL;
@@ -9922,6 +9925,8 @@ const char *modRandomGetActiveEventName(void)
 		return modRandomAssassinCloakActive() ? modRandomEventName(kind) : NULL;
 	case MODEVENT_WARZONE:
 		return g_ModRandomEventKind == MODEVENT_WARZONE ? modRandomEventName(kind) : NULL;
+	case MODEVENT_CLONING:
+		return g_ModRandomCloneCount > g_ModRandomCloneNext ? modRandomEventName(kind) : NULL;
 	case MODEVENT_MAIANS:
 	case MODEVENT_SKEDARS:
 	case MODEVENT_BLOND:
@@ -9961,6 +9966,7 @@ void modRandomQueueEventOverlay(void)
 		[MODEVENT_ASSASSINS] = "Cloaked hunters are after you.",
 		[MODEVENT_WARZONE] = "The Calvary has arrived!",
 		[MODEVENT_BLOND] = "He's carrying a rocket launcher.",
+		[MODEVENT_CLONING] = "Everyone has a twin on their side.",
 	};
 
 	struct player *player = g_Vars.currentplayer;
@@ -10087,6 +10093,150 @@ void modRandomEventAnnouncementFramePresented(bool presented, bool overlayqueued
 }
 #endif
 
+
+// Sudden cloning: every living NPC and the player get a twin on their own side,
+// carrying the same guns. The sources are noted when the event starts and the
+// twins arrive a couple per frame, so a crowded level does not stall.
+#define MODRANDOM_CLONE_MAX 48
+#define MODRANDOM_CLONE_PLAYER_HEALTH (MODRANDOM_ALLY_HEALTH_MULTIPLIER * 2.0f) // twice a Friend Phone partner
+
+struct modrandomclone {
+	struct coord pos;
+	RoomNum rooms[8];
+	f32 angle;
+	s32 body;
+	s32 head;
+	s32 team;
+	s32 gun[2];
+	u32 flags;
+	bool player;
+};
+
+static struct modrandomclone g_ModRandomClones[MODRANDOM_CLONE_MAX];
+
+static void modRandomCloneNote(struct modrandomclone *c, struct chrdata *chr, bool player)
+{
+	c->pos = chr->prop->pos;
+	memcpy(c->rooms, chr->prop->rooms, sizeof(c->rooms));
+	c->angle = chrGetInverseTheta(chr);
+	c->body = chr->bodynum;
+	c->head = chr->headnum;
+	c->team = chr->team;
+	c->flags = chr->flags & CHRFLAG0_AIVSAI;
+	c->player = player;
+	c->gun[0] = c->gun[1] = WEAPON_NONE;
+
+	for (s32 hand = 0; hand < 2; hand++) {
+		struct prop *gun = chr->weapons_held[hand];
+		if (gun && gun->obj) c->gun[hand] = ((struct weaponobj *)gun->obj)->weaponnum;
+	}
+}
+
+static void modRandomCloningStart(void)
+{
+	g_ModRandomCloneCount = g_ModRandomCloneNext = g_ModRandomCloneTries = 0;
+
+	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr && !g_Vars.bond->isdead) {
+		struct chrdata *pc = g_Vars.bond->prop->chr;
+		struct modrandomclone *c = &g_ModRandomClones[g_ModRandomCloneCount++];
+
+		modRandomCloneNote(c, pc, true);
+		c->angle = atan2f(-g_Vars.bond->bond2.unk00.x, g_Vars.bond->bond2.unk00.z);
+		c->body = BODY_DARK_COMBAT;
+		c->head = HEAD_VD;
+		modRandomNpcLook(MOD_MODEL_PARTNER, &c->body, &c->head);
+		c->team = TEAM_ALLY;
+		c->gun[0] = bgunGetWeaponNum(HAND_RIGHT);
+		c->gun[1] = bgunGetWeaponNum(HAND_LEFT);
+	}
+
+	for (s32 i = 0; i < g_NumChrSlots && g_ModRandomCloneCount < MODRANDOM_CLONE_MAX; i++) {
+		struct chrdata *chr = &g_ChrSlots[i];
+
+		if (chr->chrnum < 0 || !chr->prop || chr->prop->type != PROPTYPE_CHR || !chr->model
+				|| chrIsDead(chr) || (g_Vars.bond && chr == g_Vars.bond->prop->chr)) {
+			continue;
+		}
+
+		modRandomCloneNote(&g_ModRandomClones[g_ModRandomCloneCount++], chr, false);
+	}
+
+	sysLogPrintf(0, "randomizer: sudden cloning: %d to clone", g_ModRandomCloneCount);
+}
+
+static void modRandomCloneGive(struct chrdata *chr, s32 gunnum, u32 flags)
+{
+	if (gunnum <= WEAPON_NONE || !modRandomChrCanFire(gunnum)) return;
+	const bool eventgrant = g_ModRandomEventGrant;
+	g_ModRandomEventGrant = true; // the guard filters must not swap the original's gun
+	chrGiveWeaponWithAutoModel(chr, gunnum, flags);
+	g_ModRandomEventGrant = eventgrant;
+}
+
+static void modRandomTickCloning(void)
+{
+	s32 made = 0;
+
+	if (g_ModRandomCloneNext >= g_ModRandomCloneCount || g_ModRandomRunOver || !g_Vars.bond
+			|| !g_Vars.bond->prop || g_Vars.currentplayer != g_Vars.bond || g_Vars.bond->isdead
+			|| lvIsPaused() || g_InCutscene) {
+		return;
+	}
+
+	while (made < 2 && g_ModRandomCloneNext < g_ModRandomCloneCount) {
+		struct modrandomclone *c = &g_ModRandomClones[g_ModRandomCloneNext];
+		struct prop *prop;
+		struct chrdata *chr;
+		u32 ailist;
+
+		if (mempGetStageFreeTotal() < MODRANDOM_WARZONE_MEMFLOOR || chrsGetNumFree() <= 1) {
+			g_ModRandomCloneNext = g_ModRandomCloneCount; // no room left: the rest stay single
+			break;
+		}
+
+		if (c->player || c->team == TEAM_ALLY) ailist = GAILIST_INIT_DEFAULT_BUDDY;
+		else if (c->team & TEAM_NONCOMBAT) ailist = GAILIST_IDLE;
+		else ailist = GAILIST_SEARCH_FOR_PLAYER;
+
+		prop = chrSpawnAtCoord(c->body, c->head, &c->pos, c->rooms, c->angle,
+				ailistFindById(ailist), SPAWNFLAG_ALLOWONSCREEN);
+
+		if (!prop || !prop->chr) {
+			if (++g_ModRandomCloneTries > 600) g_ModRandomCloneNext++; // give this one up
+			break;
+		}
+
+		g_ModRandomCloneTries = 0;
+		g_ModRandomCloneNext++;
+		made++;
+		chr = prop->chr;
+		chr->team = c->team;
+		chr->flags |= c->flags;
+		chr->voicebox = modRandomVoiceIsFemale(c->body, c->head) ? VOICEBOX_FEMALE : chr->chrnum % 3;
+
+		if (c->player) {
+			g_ModRandomPhonePartner[chr->chrnum & 1023] = true; // a buddy, like a Friend Phone partner
+			chr->maxdamage *= MODRANDOM_CLONE_PLAYER_HEALTH;
+		} else if (!(c->team & TEAM_NONCOMBAT) && c->team != TEAM_ALLY) {
+			chr->alertness = 90;
+			chr->target = -1;
+		}
+
+		modRandomCloneGive(chr, c->gun[0], 0);
+		if (c->gun[1] != WEAPON_NONE) modRandomCloneGive(chr, c->gun[1], OBJFLAG_WEAPON_LEFTHANDED);
+		if (!chr->weapons_held[0] && !chr->weapons_held[1] && !(c->team & TEAM_NONCOMBAT)) {
+			modRandomGiveAllyGun(chr);
+		}
+
+		modRandomSpawnFadeIn(chr);
+	}
+
+	if (made) {
+		rebuildTeams();
+		rebuildSquadrons();
+	}
+}
+
 static void modRandomEventStart(s32 kind)
 {
 	g_ModRandomEventFired = true;
@@ -10162,6 +10312,11 @@ static void modRandomEventStart(s32 kind)
 		g_ModRandomExplosiveStart60 = g_Vars.lvframe60 + TICKS(10 * 60);
 		g_ModRandomExplosiveEnd60 = g_ModRandomExplosiveStart60 + TICKS(60 * 60);
 		g_ModRandomEventKind = MODEVENT_NONE; // no one arrives: the dead do the work
+	}
+
+	if (kind == MODEVENT_CLONING) {
+		modRandomCloningStart();
+		g_ModRandomEventKind = MODEVENT_NONE; // no one arrives: the twins come from the level itself
 	}
 
 	if (kind == MODEVENT_PURGE) {
@@ -11508,6 +11663,7 @@ static void modRandomTickEvent(void)
 	AIP_TIME(AIP_MODOTHER, modRandomTickHated());
 	AIP_TIME(AIP_MODOTHER, modRandomTickArmedCivs());
 	AIP_TIME(AIP_MODOTHER, modRandomTickSwarmHunters());
+	AIP_TIME(AIP_MODOTHER, modRandomTickCloning());
 
 	if (g_ModRandomEventKind == MODEVENT_ALIEN_WAR || g_ModRandomEventKind == MODEVENT_NONE
 			|| g_ModRandomEventLeft <= 0 || g_ModRandomRunOver

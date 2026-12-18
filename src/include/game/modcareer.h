@@ -49,10 +49,10 @@ extern s32 g_ModAchvLevel[MODACHV_COUNT];
 const char *modAchvName(s32 index);
 const char *modAchvDescription(s32 index);
 extern s32 g_ModCareerHideUnfunMaps;
-#define MODCAREER_NUMEVENTS 7
+#define MODCAREER_NUMEVENTS 8
 #define MODCAREER_BASE_WAVE_SIZE 2
 #define MODCAREER_BASE_RESPAWN_CHANCE 25
-#define MODCAREER_EVENT_SETTINGS_MASK 0x1ff // bit 1 stays reserved for removed Simulant Deathmatch
+#define MODCAREER_EVENT_SETTINGS_MASK 0x3ff // bit 1 stays reserved for removed Simulant Deathmatch
 extern s32 g_ModCareerDebugStart20; // Debug: as Start9, but as if 19 missions were cleared
 extern s32 g_ModCareerDebugStart9;   // Debug: start the gauntlet as if mission 9 (buffs, modifiers and permanent boons of 8 cleared missions)
 extern s32 g_ModCareerDebugAlienWar; // Debug: add Alien War to the special events
