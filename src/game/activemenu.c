@@ -523,7 +523,7 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 						s32 left = modCareerChargesLeft(wn);
 
 						if (wn == WEAPON_TESTER || wn == WEAPON_PRESIDENTSCANNER) {
-							sprintf(label, "%s x%d", wn == WEAPON_TESTER ? "Phone" : "Riot", left > 0 ? (int)left : 1);
+							sprintf(label, "%s x%d", wn == WEAPON_TESTER ? "Friend" : "Riot", left > 0 ? (int)left : 1);
 						} else {
 							strcpy(label, wn == WEAPON_DISGUISE40 ? "Maian Backup"
 								: wn == WEAPON_DISGUISE41 ? "Skedar Swarm" : "Gadget");
