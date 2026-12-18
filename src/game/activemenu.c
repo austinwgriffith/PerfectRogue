@@ -520,8 +520,8 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 					static int fblogs = 0;
 					strncpy(label, bgunGetName(wn), 31);
 					if (label[0] == '\0' || label[0] == '\n') {
-						strcpy(label, wn == WEAPON_TESTER ? "Tester"
-							: wn == WEAPON_PRESIDENTSCANNER ? "Scanner" : "Gadget");
+						strcpy(label, wn == WEAPON_TESTER ? "Friend Phone"
+							: wn == WEAPON_PRESIDENTSCANNER ? "Riot Button" : "Gadget");
 					}
 					if (fblogs < 6) { fblogs++; sysLogPrintf(LOG_NOTE, "MENU: blank label for weapon %d (was len %d), using '%s'", (int)wn, (int)strlen(label), label); }
 				}
