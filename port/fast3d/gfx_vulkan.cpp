@@ -2362,8 +2362,8 @@ bool vk_create_swapchain(void) {
         vkCreateSemaphore(vk_dev, &si, NULL, &vk_swap_done[i]);
     }
     static const char *mode_names[] = { "immediate", "mailbox", "fifo (vsync)", "fifo relaxed (adaptive vsync)" };
-    sysLogPrintf(LOG_NOTE, "Vulkan: swapchain %ux%u, %u images, %s", extent.width, extent.height, count,
-                 (int)ci.presentMode < 4 ? mode_names[ci.presentMode] : "?");
+    sysLogPrintf(LOG_NOTE, "Vulkan: swapchain %ux%u, %u images, %s, format %d colour space %d", extent.width, extent.height, count,
+                 (int)ci.presentMode < 4 ? mode_names[ci.presentMode] : "?", (int)vk_swap_format, (int)vk_swap_colorspace);
     return true;
 }
 
