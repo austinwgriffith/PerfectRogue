@@ -1,0 +1,18 @@
+# CE v3 merge: the same tests and pictures on both renderers (the job runner's
+# "ce3tests 1" for Vulkan and "ce3tests 0" for OpenGL, run in the CE3-Test folder).
+# name | arguments. Pictures land in source/test-results/ and are copied to parity-rN/.
+#
+# guard uniforms' fabric shading (custom fit bodies 576+: turnaround shots)
+cm-a51guard | --boot-stage 79 --custommodel-preview --custommodel-force 576 --custommodel-shot source/test-results/cm576
+cm-officeworker2 | --boot-stage 79 --custommodel-preview --custommodel-force 582 --custommodel-shot source/test-results/cm582
+cm-a51trooper | --boot-stage 79 --custommodel-preview --custommodel-force 590 --custommodel-shot source/test-results/cm590
+cm-g5guard | --boot-stage 79 --custommodel-preview --custommodel-force 596 --custommodel-shot source/test-results/cm596
+# generated levels: load test (pictures levelgen-shot-*) and the Complex room tour
+levelgen-load | --selftest-levelgen-load
+levelgen-tour-complex | --levelgen-tour 7 --levelgen-size 1 --levelgen-layout 17
+# a hand-built map
+grid6-shots | --boot-stage 0xe8 --stage-shots source/test/grid6-shots.txt
+# Spawn Customizer, many guards, unlimited decals + corpses (speed)
+spawnedit-pd-defection | --selftest-spawnedit --selftest-stage 0x30
+stress-64 | --selftest-stress 64 --stress-seconds 40
+bench-unlimited | --selftest-bench 80 --bench-decals 1
