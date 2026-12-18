@@ -66,10 +66,10 @@ uintptr_t gfxFramebuffer;
 #define MAX_VERTICES 128
 #define MAX_VERTEX_COLORS 64
 
-// MOD: texture cache size - room for 4096 (a count, not memory: memory is only what's loaded). The
+// MOD: texture cache size - room for 16384 (a count, not memory: memory is only what's loaded). The
 // game's 1024 overflowed with many characters on screen (32 simulants, split screen, mods' textures):
 // every texture past it was evicted and decoded again each frame
-#define TEXTURE_CACHE_MAX_SIZE 4096
+#define TEXTURE_CACHE_MAX_SIZE 16384
 
 #define C0(pos, width) ((cmd->words.w0 >> (pos)) & ((1U << width) - 1))
 #define C1(pos, width) ((cmd->words.w1 >> (pos)) & ((1U << width) - 1))
