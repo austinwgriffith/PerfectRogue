@@ -68,6 +68,7 @@ s32 g_ModCareerEventsOff = 0;
 // Debug menu's "Add Alien War (performance)" is on.
 static const s32 g_ModCareerEventKinds[MODCAREER_NUMEVENTS] = { 1, 3, 4, 5, 7, 8, 9, 10 };
 s32 g_ModCareerDebugAlienWar = 0;
+s32 g_ModCareerDebugAllGrenades = 0; // Debug: every enemy is a grenade thrower
 s32 g_ModCareerDebugStart9 = 0; // Debug: start at mission 9
 s32 g_ModCareerDebugStart20 = 0; // Debug: start at mission 20
 static bool g_ModCareerDebugStarted; // this run began as a debug "mission 9" start: no high score
@@ -442,7 +443,8 @@ void modCareerTickMods(void)
 	s32 i;
 
 	if (!g_ModCareerOn || !player || !player->prop || g_Vars.currentplayer != player || lvIsPaused()
-			|| (!g_ModCareerModOn[MOD_SHIELDED] && !modCareerAkimboChance() && !g_ModCareerModOn[MOD_GRENADIERS])) {
+			|| (!g_ModCareerModOn[MOD_SHIELDED] && !modCareerAkimboChance() && !g_ModCareerModOn[MOD_GRENADIERS]
+				&& !g_ModCareerDebugAllGrenades)) {
 		return;
 	}
 
@@ -476,7 +478,8 @@ void modCareerTickMods(void)
 			chrSetShield(chr, 4.0f);
 		}
 
-		if (g_ModCareerModOn[MOD_GRENADIERS] && modCareerPercent(chr->chrnum, 0x2222, MODCAREER_GRENADIER_PERCENT)) {
+		if (g_ModCareerDebugAllGrenades
+				|| (g_ModCareerModOn[MOD_GRENADIERS] && modCareerPercent(chr->chrnum, 0x2222, MODCAREER_GRENADIER_PERCENT))) {
 			chr->flags |= CHRFLAG0_CAN_THROW_GRENADES;
 			chr->flags2 |= CHRFLAG1_THROWGRENADEFIRST; // the AI only reaches its throw by this flag or the break-cover one
 			g_ModCareerMemo[i].grenadier = true;
@@ -2165,7 +2168,7 @@ bool modCareerChrIsGrenadier(struct chrdata *chr)
 {
 	s32 i = chr - g_ChrSlots;
 
-	return g_ModCareerOn && g_ModCareerModOn[MOD_GRENADIERS] && i >= 0 && i < MODCAREER_MAXMEMO && i < g_NumChrSlots
+	return g_ModCareerOn && (g_ModCareerModOn[MOD_GRENADIERS] || g_ModCareerDebugAllGrenades) && i >= 0 && i < MODCAREER_MAXMEMO && i < g_NumChrSlots
 		&& g_ModCareerMemo[i].chrnum == chr->chrnum && g_ModCareerMemo[i].model == chr->model
 		&& g_ModCareerMemo[i].grenadier;
 }

@@ -409,6 +409,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);
+	configRegisterInt("Mod.GauntletAllGrenadesDebug", &g_ModCareerDebugAllGrenades, 0, 1);
 	configRegisterInt("Mod.GauntletStartMission9", &g_ModCareerDebugStart9, 0, 1);
 	configRegisterInt("Mod.GauntletStartMission20", &g_ModCareerDebugStart20, 0, 1);
 	configRegisterString("Mod.MaleHeads", g_ModHeadChoices[0], sizeof(g_ModHeadChoices[0]));

@@ -2125,6 +2125,13 @@ static MenuItemHandlerResult menuhandlerRandomDebugAlienWar(s32 operation, struc
 	return 0;
 }
 
+static MenuItemHandlerResult menuhandlerRandomDebugAllGrenades(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return g_ModCareerDebugAllGrenades;
+	if (operation == MENUOP_SET) g_ModCareerDebugAllGrenades = data->checkbox.value;
+	return 0;
+}
+
 static struct menuitem g_PerfectRandomDifficultyItems[] = {
 	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Spawn Interval", 0, menuhandlerPerfectRandomSpawns },
@@ -2181,6 +2188,8 @@ static struct menuitem g_PerfectRandomDebugItems[] = {
 		(uintptr_t)"Modded faces only", 0, menuhandlerModdedFacesOnly },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Add Alien War (performance)", 0, menuhandlerRandomDebugAlienWar },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Everyone throws grenades", 0, menuhandlerRandomDebugAllGrenades },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Start at mission 9", 0, menuhandlerRandomDebugStart9 },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
