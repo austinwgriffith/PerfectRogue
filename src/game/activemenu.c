@@ -512,7 +512,12 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 						p++;
 					}
 					if (*p == '\0') {
-						strncpy(label, invGetNameByIndex(g_AmMenus[g_AmIndex].invindexes[slot]), 31);
+						{
+						s32 wn = invGetWeaponNumByIndex(g_AmMenus[g_AmIndex].invindexes[slot]);
+						static int fblogs = 0;
+						strncpy(label, bgunGetName(wn), 31);
+						if (fblogs < 6) { fblogs++; sysLogPrintf(LOG_NOTE, "MENU: blank short name for weapon %d, using '%s'", (int)wn, label); }
+					}
 						label[31] = '\0';
 					}
 				}
