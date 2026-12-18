@@ -7,11 +7,18 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "video.h" // MOD: Video.UnlimitedDecals
+#include <stdlib.h>
+#include <string.h>
+#define DECALS_HARDCAP (1 << 20) // MOD: unlimited decals - the most slots the pool grows to (124 MB of address space, only the used part is touched)
 extern s32 g_BenchStockBlood; // MOD: bench - modstress.c: --bench-decals 2 leaves the stock blood limits
 #endif
 
 u16 *g_WallhitCountsPerRoom;
 s32 g_WallhitsMax;
+s32 g_WallhitsCap; // MOD: unlimited decals - slots the pool can grow to (0: a fixed pool); g_WallhitsMax is how many exist now
+#ifndef PLATFORM_N64
+static struct wallhit *g_WallhitsHeap; // MOD: unlimited decals - the grown pool's memory (malloc, not the stage pool)
+#endif
 u32 g_WallhitsNumSettled;
 u32 g_WallhitsNumFree;
 u32 g_WallhitsNumUsed;
@@ -37,6 +44,10 @@ void wallhitReset(void)
 	s32 stack;
 	s32 type = 2;
 	s32 i;
+
+#ifndef PLATFORM_N64
+	g_WallhitsCap = 0;
+#endif
 
 	if (IS4MB()) {
 		type = 0;
@@ -149,8 +160,15 @@ void wallhitReset(void)
 			g_WallhitsMax = fit;
 		}
 
-		g_MaxBgWallhitsPerRoom = g_WallhitsMax;
-		g_MaxPropWallhits = g_WallhitsMax;
+		if (g_WallhitsMax < DECALS_MAX) {
+			g_WallhitsMax = DECALS_MAX; // the pool starts at 8192 slots whatever the stage pool's room
+		}
+
+		// no limit: the pool grows as decals go up (wallhitGrow, wallhit.c), the room and prop
+		// limits are the whole of it
+		g_WallhitsCap = DECALS_HARDCAP;
+		g_MaxBgWallhitsPerRoom = DECALS_HARDCAP;
+		g_MaxPropWallhits = DECALS_HARDCAP;
 	}
 #endif
 
@@ -168,6 +186,9 @@ void wallhitReset(void)
 	if (g_WallhitsMax == 0) {
 		g_Wallhits = NULL;
 #ifndef PLATFORM_N64
+		free(g_WallhitsHeap);
+		g_WallhitsHeap = NULL;
+		g_WallhitsCap = 0;
 		// MOD: decal limit - Disable Decals: the last level's lists (in its freed memory) are
 		// dropped too, or a new wallhit was taken from them
 		g_FreeWallhits = NULL;
@@ -187,9 +208,38 @@ void wallhitReset(void)
 		numberssize += 0xf;
 		numberssize &= ~0xf;
 
+#ifndef PLATFORM_N64
+		if (g_WallhitsCap > 0) {
+			// MOD: unlimited decals - the structs are in their own memory, sized for the most the
+			// pool grows to; only the first g_WallhitsMax are set up (the rest by wallhitGrow)
+			free(g_WallhitsHeap);
+			g_WallhitsHeap = (struct wallhit *)malloc((size_t)g_WallhitsCap * sizeof(struct wallhit));
+
+			if (g_WallhitsHeap == NULL) {
+				g_WallhitsCap = 0;
+			} else {
+				memset(g_WallhitsHeap, 0, (size_t)g_WallhitsMax * sizeof(struct wallhit));
+			}
+		} else {
+			free(g_WallhitsHeap);
+			g_WallhitsHeap = NULL;
+		}
+
+		if (g_WallhitsCap > 0) {
+			ptr = mempAlloc(numberssize, MEMPOOL_STAGE);
+		} else {
+			ptr = mempAlloc(structssize + numberssize, MEMPOOL_STAGE);
+		}
+#else
 		ptr = mempAlloc(structssize + numberssize, MEMPOOL_STAGE);
+#endif
 
 		g_WallhitCountsPerRoom = ptr;
+#ifndef PLATFORM_N64
+		if (g_WallhitsCap > 0) {
+			g_Wallhits = g_WallhitsHeap;
+		} else
+#endif
 		g_Wallhits = (struct wallhit *)((uintptr_t)ptr + numberssize);
 		g_FreeWallhits = NULL;
 		g_ActiveWallhits = 0;

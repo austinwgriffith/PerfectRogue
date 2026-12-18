@@ -128,6 +128,51 @@ s16 wallhitFinaliseAxis(f32 value)
 	return value;
 }
 
+#ifndef PLATFORM_N64
+extern s32 g_WallhitsCap;
+
+// MOD: unlimited decals - set up more of the pool's slots (up to g_WallhitsCap): they're
+// free and on the free list, and loops over the pool now take in the new ones
+static void wallhitGrow(s32 wanted)
+{
+	s32 end;
+	s32 i;
+
+	if (g_WallhitsCap <= g_WallhitsMax || g_Wallhits == NULL) {
+		return;
+	}
+
+	end = g_WallhitsMax + wanted;
+
+	if (end > g_WallhitsCap) {
+		end = g_WallhitsCap;
+	}
+
+	memset(&g_Wallhits[g_WallhitsMax], 0, (size_t)(end - g_WallhitsMax) * sizeof(struct wallhit));
+
+	for (i = g_WallhitsMax; i < end; i++) {
+		g_Wallhits[i].timermax = 0;
+		g_Wallhits[i].timercur = 0;
+		g_Wallhits[i].createdframe = 0;
+		g_Wallhits[i].inuse = false;
+		g_Wallhits[i].fading = false;
+		g_Wallhits[i].expanding = false;
+		g_Wallhits[i].roomnum = -1;
+		g_Wallhits[i].chrprop = NULL;
+		g_Wallhits[i].objprop = NULL;
+		g_Wallhits[i].vertices2 = NULL;
+		g_Wallhits[i].localnext = NULL;
+
+		g_WallhitsNumFree++;
+
+		g_Wallhits[i].globalnext = g_FreeWallhits;
+		g_FreeWallhits = &g_Wallhits[i];
+	}
+
+	g_WallhitsMax = end;
+}
+#endif
+
 void wallhitFree(struct wallhit *wallhit)
 {
 	struct wallhit *iter;
@@ -477,6 +522,12 @@ void wallhitsTick(void)
 		return;
 	}
 
+	// MOD: unlimited decals - keep a good number of free slots ahead, so the spare limits
+	// below never fade a decal while the pool can still grow
+	if (g_WallhitsCap > g_WallhitsMax && g_WallhitsNumFree < 1024) {
+		wallhitGrow(g_WallhitsMax / 2 > 4096 ? g_WallhitsMax / 2 : 4096);
+	}
+
 	// MOD: wallhit timers - the grow/fade step was rounded per tick (too fast,
 	// or not at all, above 60 FPS): the 60 FPS step once per 60th
 	s32 wallsteps = LV_STEPS240(4);
@@ -819,6 +870,12 @@ void wallhitCreateWith20Args(struct coord *relpos, struct coord *arg1, struct co
 		timermax = TICKS(10);
 	} else {
 		type = g_WallhitTexes[texnum].type;
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	if (g_FreeWallhits == NULL) {
+		wallhitGrow(4096); // MOD: unlimited decals
 	}
 #endif
 
