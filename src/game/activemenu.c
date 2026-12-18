@@ -1416,6 +1416,17 @@ Gfx *amRenderSlot(Gfx *gdl, char *text, s16 x, s16 y, s32 mode, s32 flags)
 		colour = 0x4f4f4f7f;
 	}
 
+#ifndef PLATFORM_N64
+	if (flags & AMSLOTFLAG_BLUE) { // DIAG: blue slots lose their text; log what is drawn (first few frames)
+		static int bluelogs = 0;
+		if (bluelogs < 24) {
+			bluelogs++;
+			sysLogPrintf(LOG_NOTE, "MENU: blue slot text='%s' len=%d flags=0x%x mode=%d textcol=0x%08x alphafrac=%f",
+				text, (int)strlen(text), (unsigned)flags, (int)mode, (unsigned)colour, (double)g_AmMenus[g_AmIndex].alphafrac);
+		}
+	}
+#endif
+
 	gdl = amRenderText(gdl, text, colour, x, y);
 
 	return gdl;
