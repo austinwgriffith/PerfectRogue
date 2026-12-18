@@ -504,26 +504,27 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 				sprintf(label, langGet(L_OPTIONS_491), secs + (modulo > 0 ? 1 : 0)); // "cloak %d"
 			} else {
 				strcpy(label, invGetShortNameByIndex(g_AmMenus[g_AmIndex].invindexes[slot]));
-#ifndef PLATFORM_N64
-				{
-					// MOD: some gadgets' short name is a lone newline; fall back to the full name
-					char *p = label;
-					while (*p == ' ' || *p == '\n' || *p == '\r') {
-						p++;
-					}
-					if (*p == '\0') {
-						{
-						s32 wn = invGetWeaponNumByIndex(g_AmMenus[g_AmIndex].invindexes[slot]);
-						static int fblogs = 0;
-						strncpy(label, bgunGetName(wn), 31);
-						if (fblogs < 6) { fblogs++; sysLogPrintf(LOG_NOTE, "MENU: blank short name for weapon %d, using '%s'", (int)wn, label); }
-					}
-						label[31] = '\0';
-					}
-				}
-#endif
 			}
 		}
+
+#ifndef PLATFORM_N64
+			{
+				// MOD: some gadgets' short name is a lone newline; fall back to the full name
+				char *p = label;
+				while (*p == ' ' || *p == '\n' || *p == '\r') {
+					p++;
+				}
+				if (*p == '\0' && g_AmMenus[g_AmIndex].invindexes[slot] < invGetCount()) {
+					{
+					s32 wn = invGetWeaponNumByIndex(g_AmMenus[g_AmIndex].invindexes[slot]);
+					static int fblogs = 0;
+					strncpy(label, bgunGetName(wn), 31);
+					if (fblogs < 6) { fblogs++; sysLogPrintf(LOG_NOTE, "MENU: blank label for weapon %d (was len %d), using '%s'", (int)wn, (int)strlen(label), label); }
+				}
+					label[31] = '\0';
+				}
+			}
+#endif
 
 		weaponnum = invGetWeaponNumByIndex(g_AmMenus[g_AmIndex].invindexes[slot]);
 
