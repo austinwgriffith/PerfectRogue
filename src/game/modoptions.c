@@ -375,7 +375,9 @@ bool modRandomVoiceIsFemale(s32 bodynum, s32 headnum)
 	// outfit built on a male template body is still flagged male, and a head
 	// of the other sex can land on a body. Human bodies only (not Skedar, Maians
 	// or robots), and not the placeholder head 0.
-	if (headnum > 0 && headnum < NUM_HEADSANDBODIES && !g_HeadsAndBodies[headnum].ismale
+	// (HEAD_WINNER is a man's face that the game's table flags female: it is one of the
+	// mod's extra male heads)
+	if (headnum > 0 && headnum < NUM_HEADSANDBODIES && headnum != HEAD_WINNER && !g_HeadsAndBodies[headnum].ismale
 			&& bodynum >= 0 && bodynum < NUM_HEADSANDBODIES && bodyGetRace(bodynum) == RACE_HUMAN) {
 		return true;
 	}
