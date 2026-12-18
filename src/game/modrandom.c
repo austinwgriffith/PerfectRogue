@@ -311,7 +311,8 @@ bool modRandomAlienWarActive(void)
 #define MODRANDOM_PURGE_WAVE_CIVS  2
 #define MODRANDOM_PURGE_WAVE_TICKS (10 * 60)
 #define MODRANDOM_PURGE_SLOTS      30
-#define MODRANDOM_CIVILIAN_SLOTS   (MODRANDOM_MAX_CIVILIANS + MODRANDOM_PURGE_SLOTS)
+#define MODRANDOM_CLONE_MAX        48 // Sudden cloning
+#define MODRANDOM_CIVILIAN_SLOTS   (MODRANDOM_MAX_CIVILIANS + MODRANDOM_PURGE_SLOTS + MODRANDOM_CLONE_MAX) // the last MODRANDOM_CLONE_MAX are cloned civilians
 
 struct modrandomstream {
 	u32 state;
@@ -4958,11 +4959,14 @@ static void modRandomTickCivilians(void)
 #ifndef PLATFORM_N64
 	if (sysArgCheck("--random-civilian-test")) player->prop->chr->chrflags |= CHRCFLAG_INVINCIBLE;
 #endif
-	for (i = 0; i < MODRANDOM_BASE_CIVILIANS; i++) {
-		struct modrandomcivilian *civilian = &g_ModRandomCivilians[i];
+	for (i = 0; i < MODRANDOM_BASE_CIVILIANS + MODRANDOM_CLONE_MAX; i++) {
+		const bool cloned = i >= MODRANDOM_BASE_CIVILIANS;
+		struct modrandomcivilian *civilian = &g_ModRandomCivilians[cloned
+				? MODRANDOM_MAX_CIVILIANS + MODRANDOM_PURGE_SLOTS + (i - MODRANDOM_BASE_CIVILIANS) : i];
 		struct chrdata *chr;
 		f32 dx, dy, dz;
 		if (civilian->dead) continue;
+		if (cloned && civilian->chrnum < 0) continue; // a clone's slot is filled by Sudden cloning
 		if (g_ModRandomHated) continue; // hostile now (modRandomTickHated); no new civilians arrive
 		if (g_ModRandomClimaxStarted || civilian->armed) continue; // armed, and theirs to fight with
 		if (civilian->chrnum < 0) {
@@ -10097,7 +10101,6 @@ void modRandomEventAnnouncementFramePresented(bool presented, bool overlayqueued
 // Sudden cloning: every living NPC and the player get a twin on their own side,
 // carrying the same guns. The sources are noted when the event starts and the
 // twins arrive a couple per frame, so a crowded level does not stall.
-#define MODRANDOM_CLONE_MAX 48
 #define MODRANDOM_CLONE_PLAYER_HEALTH (MODRANDOM_ALLY_HEALTH_MULTIPLIER * 2.0f) // twice a Friend Phone partner
 
 struct modrandomclone {
@@ -10110,9 +10113,12 @@ struct modrandomclone {
 	s32 gun[2];
 	u32 flags;
 	bool player;
+	bool civilian; // a civilian: its clone wanders and runs like one
+	bool armed;
 };
 
 static struct modrandomclone g_ModRandomClones[MODRANDOM_CLONE_MAX];
+static s32 g_ModRandomCloneCivs;
 
 static void modRandomCloneNote(struct modrandomclone *c, struct chrdata *chr, bool player)
 {
@@ -10124,6 +10130,16 @@ static void modRandomCloneNote(struct modrandomclone *c, struct chrdata *chr, bo
 	c->team = chr->team;
 	c->flags = chr->flags & CHRFLAG0_AIVSAI;
 	c->player = player;
+	c->civilian = false;
+	c->armed = false;
+	for (s32 k = 0; !player && k < MODRANDOM_CIVILIAN_SLOTS; k++) {
+		if (g_ModRandomCivilians[k].chrnum >= 0 && g_ModRandomCivilians[k].chrnum == chr->chrnum
+				&& !g_ModRandomCivilians[k].dead) {
+			c->civilian = true;
+			c->armed = g_ModRandomCivilians[k].armed;
+			break;
+		}
+	}
 	c->gun[0] = c->gun[1] = WEAPON_NONE;
 
 	for (s32 hand = 0; hand < 2; hand++) {
@@ -10135,6 +10151,7 @@ static void modRandomCloneNote(struct modrandomclone *c, struct chrdata *chr, bo
 static void modRandomCloningStart(void)
 {
 	g_ModRandomCloneCount = g_ModRandomCloneNext = g_ModRandomCloneTries = 0;
+	g_ModRandomCloneCivs = 0;
 
 	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr && !g_Vars.bond->isdead) {
 		struct chrdata *pc = g_Vars.bond->prop->chr;
@@ -10217,6 +10234,18 @@ static void modRandomTickCloning(void)
 		if (c->player) {
 			g_ModRandomPhonePartner[chr->chrnum & 1023] = true; // a buddy, like a Friend Phone partner
 			chr->maxdamage *= MODRANDOM_CLONE_PLAYER_HEALTH;
+		} else if (c->civilian && g_ModRandomCloneCivs < MODRANDOM_CLONE_MAX) {
+			// a civilian's clone is a civilian: the same slot logic runs it
+			struct modrandomcivilian *civ = &g_ModRandomCivilians[MODRANDOM_MAX_CIVILIANS
+					+ MODRANDOM_PURGE_SLOTS + g_ModRandomCloneCivs++];
+			chr->flags &= ~CHRFLAG0_AIVSAI;
+			chr->chrflags |= CHRCFLAG_NEVERSLEEP;
+			chr->target = -1;
+			civ->chrnum = chr->chrnum;
+			civ->destinationPad = -1;
+			civ->nextthink60 = 0;
+			civ->dead = false;
+			civ->armed = c->armed;
 		} else if (!(c->team & TEAM_NONCOMBAT) && c->team != TEAM_ALLY) {
 			chr->alertness = 90;
 			chr->target = -1;
@@ -10517,7 +10546,7 @@ static void modRandomPurgeSpawnCivilians(void)
 /** The purge is over: the civilians it brought leave with it. */
 static void modRandomPurgeRemoveCivilians(void)
 {
-	for (s32 c = MODRANDOM_MAX_CIVILIANS; c < MODRANDOM_CIVILIAN_SLOTS; c++) {
+	for (s32 c = MODRANDOM_MAX_CIVILIANS; c < MODRANDOM_MAX_CIVILIANS + MODRANDOM_PURGE_SLOTS; c++) {
 		struct modrandomcivilian *civilian = &g_ModRandomCivilians[c];
 		struct chrdata *chr;
 

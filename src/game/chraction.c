@@ -12974,6 +12974,7 @@ bool chrDetectDangerousObject(struct chrdata *chr, u8 flags)
 	for (i = 0; i < ARRAYCOUNT(g_DangerousProps); i++) {
 		struct prop *prop = g_DangerousProps[i];
 		bool pass = false;
+		f32 range2 = 1600;
 
 		if (prop) {
 			if ((flags & 1) && prop->weapon &&
@@ -12981,12 +12982,21 @@ bool chrDetectDangerousObject(struct chrdata *chr, u8 flags)
 					prop->weapon->timer240 < TICKS(480)) {
 				pass = true;
 			}
+#ifndef PLATFORM_N64
+			// MOD: a guard gets out of a grenade's blast: from the moment it is thrown, anywhere within
+			// the reach of the explosion (the stock 40 units was too late to run from)
+			if ((flags & 1) && prop->weapon && prop->weapon->weaponnum == WEAPON_GRENADE && !prop->parent
+					&& modRandomIsOn() && !chr->aibot) {
+				pass = true;
+				range2 = 360.0f * 360.0f;
+			}
+#endif
 
 			if ((flags & 2) && prop->type == PROPTYPE_EXPLOSION) {
 				pass = true;
 			}
 
-			if (pass && chrGetSquaredDistanceToCoord(chr, &prop->pos) < 1600) {
+			if (pass && chrGetSquaredDistanceToCoord(chr, &prop->pos) < range2) {
 				chr->runfrompos.x = g_DangerousProps[i]->pos.x;
 				chr->runfrompos.y = g_DangerousProps[i]->pos.y;
 				chr->runfrompos.z = g_DangerousProps[i]->pos.z;
