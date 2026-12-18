@@ -100,8 +100,8 @@ bool modRandomSurrenderBacksUp(struct chrdata *chr); // a disarmed guard that su
 void modRandomOnDisarmed(struct chrdata *chr, bool shotgun); // handle a lost weapon
 // A guard's thrown grenade: it holds this fuse until its first impact, then burns MODRANDOM_GRENADE_LAND_240
 // (1/240 s: 2 s) on the ground. The two sounds are stock game sounds (swap the ids to taste).
-#define MODRANDOM_GRENADE_HOLD      0x40000000
-#define MODRANDOM_GRENADE_HOLD_MIN  0x20000000
+#define MODRANDOM_GRENADE_HOLD      0x7000 // the weapon timer is a 16-bit field
+#define MODRANDOM_GRENADE_HOLD_MIN  0x4000
 #define MODRANDOM_GRENADE_LAND_240  480
 #define MODRANDOM_SFX_GRENADE_PIN   SFX_RELOAD_DEFAULT
 #define MODRANDOM_SFX_GRENADE_LAND  SFX_HIT_METALOBJ_8089
