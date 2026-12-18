@@ -8930,6 +8930,10 @@ bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 #ifndef PLATFORM_N64
 	if (!done) {
 		chrRestoreStashedGun(chr);
+	} else if (modRandomIsOn()) {
+		// the call comes with the start of a throw that is really happening (about two
+		// seconds before release); if he is hit before then, he drops the grenade live
+		modRandomSayGrenadeThrown(chr);
 	}
 #endif
 
@@ -12934,9 +12938,6 @@ void chrTickThrowGrenade(struct chrdata *chr)
 #ifndef PLATFORM_N64
 		if (g_ChrThrowHolding[chr->chrnum & 1023]) {
 			g_ChrThrowHolding[chr->chrnum & 1023] = false;
-			if (modRandomIsOn()) {
-				modRandomSayGrenadeThrown(chr); // the call is made as it leaves his hand: it is really thrown
-			}
 		}
 #endif
 		chr->hidden |= CHRHFLAG_DROPPINGITEM;
