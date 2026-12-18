@@ -36,8 +36,10 @@
 #include <math.h>
 
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -575,6 +577,7 @@ struct VkProgram {
     uint8_t num_floats = 0, num_attribs = 0;
     uint8_t attrib_sizes[16], attrib_packed[16];
     std::vector<std::pair<uint32_t, VkPipeline>> pipelines;
+    std::vector<std::pair<uint32_t, std::shared_future<VkPipeline>>> pending; // (built off the draw path)
 };
 
 std::map<std::pair<uint64_t, uint32_t>, VkProgram> vk_programs;
@@ -1257,6 +1260,13 @@ void vk_destroy_pipelines(void) {
             vk_defer([=]() { vkDestroyPipeline(vk_dev, p, NULL); });
         }
         kv.second.pipelines.clear();
+        for (auto &pe : kv.second.pending) {
+            const VkPipeline p = pe.second.get(); // (waits for the build)
+            if (p) {
+                vk_defer([=]() { vkDestroyPipeline(vk_dev, p, NULL); });
+            }
+        }
+        kv.second.pending.clear();
     }
     vk_bound_pipeline = VK_NULL_HANDLE;
 }
@@ -1417,6 +1427,20 @@ VkPipeline vk_get_pipeline(void) {
             return pp.second;
         }
     }
+    // MOD: a pipeline being built on another thread: not drawn with until it is done
+    for (size_t i = 0; i < prg->pending.size(); i++) {
+        if (prg->pending[i].first == key) {
+            if (prg->pending[i].second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                return VK_NULL_HANDLE;
+            }
+            const VkPipeline done = prg->pending[i].second.get();
+            prg->pending.erase(prg->pending.begin() + (long)i);
+            if (done) {
+                prg->pipelines.push_back({ key, done });
+            }
+            return done;
+        }
+    }
     VkVertexInputBindingDescription binding = { 0, (uint32_t)prg->num_floats * 4, VK_VERTEX_INPUT_RATE_VERTEX };
     VkVertexInputAttributeDescription attrs[16];
     uint32_t off = 0;
@@ -1431,6 +1455,45 @@ VkPipeline vk_get_pipeline(void) {
                             : prg->attrib_sizes[i] == 2 ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R32_SFLOAT;
         }
         off += prg->attrib_sizes[i] * 4;
+    }
+    if (vk_frame_count > 600) {
+        // MOD: a pipeline no one has built yet takes ~75 ms: it is built on another thread (the cache
+        // makes later runs instant) and what uses it is left out of the few frames until it is ready
+        struct vkpipeargs {
+            VkShaderModule vs, fs;
+            VkVertexInputBindingDescription binding;
+            VkVertexInputAttributeDescription attrs[16];
+            uint32_t num_attribs;
+            int blend;
+            bool dtest, dwrite;
+            VkCompareOp dop;
+            bool bias;
+            int rclass;
+            uint32_t samples;
+            int stencil;
+            bool cwrites;
+        };
+        auto a = std::make_shared<vkpipeargs>();
+        a->vs = prg->vs;
+        a->fs = prg->fs;
+        a->binding = binding;
+        memcpy(a->attrs, attrs, sizeof(attrs));
+        a->num_attribs = (uint32_t)prg->num_attribs;
+        a->blend = vk_blend;
+        a->dtest = vk_depth_test;
+        a->dwrite = vk_depth_write;
+        a->dop = vk_depth_op;
+        a->bias = vk_depth_bias;
+        a->rclass = vk_rendering_class;
+        a->samples = vk_rendering_samples;
+        a->stencil = vk_stencil_mode;
+        a->cwrites = vk_color_writes;
+        std::shared_future<VkPipeline> f = std::async(std::launch::async, [a]() {
+            return vk_create_pipeline(a->vs, a->fs, &a->binding, a->attrs, a->num_attribs, a->blend, a->dtest, a->dwrite,
+                                      a->dop, a->bias, a->rclass, a->samples, a->stencil, a->cwrites);
+        }).share();
+        prg->pending.push_back({ key, f });
+        return VK_NULL_HANDLE;
     }
     VkPipeline p = vk_create_pipeline(prg->vs, prg->fs, &binding, attrs, prg->num_attribs, vk_blend, vk_depth_test,
                                       vk_depth_write, vk_depth_op, vk_depth_bias, vk_rendering_class, vk_rendering_samples,
@@ -2893,6 +2956,12 @@ bool vk_init(SDL_Window *window) {
 
 // a start that failed part way: everything made so far let go of (the window is made again for OpenGL)
 void vk_shutdown(void) {
+    for (auto &kv : vk_programs) {
+        for (auto &pe : kv.second.pending) {
+            pe.second.wait(); // (a pipeline still being built on its thread)
+        }
+        kv.second.pending.clear();
+    }
     if (vk_dev) {
         vkDeviceWaitIdle(vk_dev);
         vkDestroyDevice(vk_dev, NULL); // (whatever is left on it goes with it)
