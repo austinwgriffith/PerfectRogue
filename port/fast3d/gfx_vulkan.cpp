@@ -292,7 +292,7 @@ struct VkBuf {
     VkDeviceSize size = 0, used = 0;
 };
 
-bool vk_buffer_create(VkBuf &b, VkDeviceSize size, VkBufferUsageFlags usage) {
+bool vk_buffer_create(VkBuf &b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback = false) {
     VkBufferCreateInfo ci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     ci.size = size;
     ci.usage = usage;
@@ -302,7 +302,13 @@ bool vk_buffer_create(VkBuf &b, VkDeviceSize size, VkBufferUsageFlags usage) {
     }
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(vk_dev, b.buf, &req);
-    int type = vk_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    int type = -1;
+    if (readback) { // (Perfect Rogue: a buffer the CPU reads: cached memory, which reads far faster)
+        type = vk_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    }
+    if (type < 0) {
+        type = vk_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    }
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = (uint32_t)type;
@@ -2944,7 +2950,7 @@ int vk_screenshot(int fb_id, const char *path, uint32_t maxw) {
         return 0;
     }
     VkBuf buf;
-    if (!vk_buffer_create(buf, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+    if (!vk_buffer_create(buf, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) {
         sysLogPrintf(LOG_WARNING, "Vulkan: no memory for a %ux%u screenshot", w, h);
         return 0;
     }
@@ -2958,9 +2964,10 @@ int vk_screenshot(int fb_id, const char *path, uint32_t maxw) {
     vk_wait_idle(); // (the frame so far submitted: what comes after it is recorded anew)
 
     const bool bgr = img.format == VK_FORMAT_B8G8R8A8_UNORM || img.format == VK_FORMAT_B8G8R8A8_SRGB;
-    std::vector<uint8_t> rgb((size_t)w * h * 3);
+    std::vector<uint8_t> rgba((size_t)w * h * 4), rgb((size_t)w * h * 3);
+    memcpy(rgba.data(), buf.mapped, rgba.size()); // (one bulk read: the memory may be uncached)
     for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
-        const uint8_t *q = buf.mapped + i * 4;
+        const uint8_t *q = rgba.data() + i * 4;
         rgb[i * 3 + 0] = bgr ? q[2] : q[0];
         rgb[i * 3 + 1] = q[1];
         rgb[i * 3 + 2] = bgr ? q[0] : q[2];
