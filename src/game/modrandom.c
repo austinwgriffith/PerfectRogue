@@ -6920,6 +6920,14 @@ static void modRandomTickRounds(void)
 		if (!target->pacify && (modRandomGetVersion() >= 19 ? modCareerObjectiveShield() : g_ModRandomCleared == 2)) {
 			chrSetShield(chr, 8.0f);
 		}
+		// Objective akimbo: the target holds a second one of her gun in the left hand (not the Farsight)
+		if (modCareerObjectiveAkimbo() && chr->weapons_held[HAND_RIGHT] && !chr->weapons_held[HAND_LEFT]) {
+			const s32 gun = chr->weapons_held[HAND_RIGHT]->weapon->weaponnum;
+
+			if (gun != WEAPON_FARSIGHT && modCanAkimbo(gun)) {
+				chrGiveWeaponWithAutoModel(chr, gun, OBJFLAG_WEAPON_LEFTHANDED);
+			}
+		}
 		g_ModRandomTargetActive60 = g_Vars.lvframe60;
 		target->nextcheck60 = g_Vars.lvframe60 + TICKS(300); // the path check runs again in 5 seconds
 #ifndef PLATFORM_N64

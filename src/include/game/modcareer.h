@@ -203,6 +203,7 @@ void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct pro
 // The player is about to psychosis an NPC (call before the flag is set).
 void modCareerNoteSurrender(struct chrdata *chr);
 void modCareerNotePsychosis(struct chrdata *chr, struct prop *aprop);
+bool modCareerObjectiveAkimbo(void);   // the modifier makes every kill target dual wield (not the Farsight)
 bool modCareerObjectiveShield(void);   // the modifier gives kill targets shields
 void modCareerModsText(char *buf, size_t size); // "Modifiers: ..." for the briefing
 void modCareerTickMods(void);          // once a frame: the enemy modifiers

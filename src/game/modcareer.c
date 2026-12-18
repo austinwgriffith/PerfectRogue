@@ -347,13 +347,13 @@ void modCareerBriefAck(void)
 // Every third mission the gauntlet adds a permanent modifier, drawn from this
 // list without repeats; they stay for the rest of the run.
 #define MODCAREER_GRENADIER_PERCENT 10 // share of guards that may throw grenades (the Grenadiers modifier)
-enum { MOD_OBJECTIVE_SHIELD, MOD_SHIELDED, MOD_GRENADIERS, MOD_COUNT };
+enum { MOD_OBJECTIVE_SHIELD, MOD_SHIELDED, MOD_GRENADIERS, MOD_OBJECTIVE_AKIMBO, MOD_COUNT };
 static const char *g_ModCareerModNames[MOD_COUNT] = {
-	"Objective shields", "Shielded enemies", "10% grenadiers",
+	"Objective shields", "Shielded enemies", "10% grenadiers", "Objective akimbo",
 };
 static const char *g_ModCareerModAnnounce[MOD_COUNT] = {
 	"Objective gets shields", "Some enemies get shields",
-	"10% of enemies throw grenades",
+	"10% of enemies throw grenades", "Objectives dual wield",
 };
 static bool g_ModCareerModOn[MOD_COUNT];
 static const char *g_ModCareerModNew;
@@ -383,6 +383,11 @@ static void modCareerRollMod(void)
 		g_ModCareerModNew = g_ModCareerModAnnounce[pick];
 		sysLogPrintf(LOG_NOTE, "gauntlet: mission %d adds modifier %d", g_ModCareerMission + 1, pick);
 	}
+}
+
+bool modCareerObjectiveAkimbo(void)
+{
+	return g_ModCareerOn && g_ModCareerModOn[MOD_OBJECTIVE_AKIMBO];
 }
 
 bool modCareerObjectiveShield(void)

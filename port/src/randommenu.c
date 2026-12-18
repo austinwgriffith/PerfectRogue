@@ -1307,6 +1307,7 @@ bool randomMenuBriefShow(void)
 		}
 
 		BRIEFADD("Objective shields: %s\n", modCareerObjectiveShield() ? "yes" : "no");
+		BRIEFADD("Objective akimbo: %s\n", modCareerObjectiveAkimbo() ? "yes" : "no");
 #undef BRIEFADD
 
 		for (s32 i = n; i < BRIEF_LINES; i++) {
