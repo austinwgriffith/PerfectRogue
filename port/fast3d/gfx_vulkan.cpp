@@ -50,6 +50,11 @@
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+// MOD: frame-time log - what a Vulkan call that can stall the renderer cost (logged past 4 ms)
+static double vk_ms_since(uint64_t start) {
+    return (double)(SDL_GetPerformanceCounter() - start) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+}
+
 #ifndef _LANGUAGE_C
 #define _LANGUAGE_C
 #endif
@@ -226,8 +231,12 @@ bool vk_alloc(const VkMemoryRequirements &req, VkAlloc *out) {
                 ai.allocationSize = VK_BLOCK_SIZE;
                 ai.memoryTypeIndex = (uint32_t)type;
                 VkMemBlock blk;
+                const uint64_t t0 = SDL_GetPerformanceCounter();
                 if (vkAllocateMemory(vk_dev, &ai, NULL, &blk.mem) != VK_SUCCESS) {
                     break;
+                }
+                if (vk_ms_since(t0) > 4.0) {
+                    sysLogPrintf(LOG_NOTE, "Vulkan: a %u MB memory block took %.1f ms", (unsigned)(VK_BLOCK_SIZE >> 20), vk_ms_since(t0));
                 }
                 blk.type = (uint32_t)type;
                 blk.size = VK_BLOCK_SIZE;
@@ -242,7 +251,12 @@ bool vk_alloc(const VkMemoryRequirements &req, VkAlloc *out) {
     out->offset = 0;
     out->size = req.size;
     out->block = -1;
-    return vkAllocateMemory(vk_dev, &ai, NULL, &out->mem) == VK_SUCCESS;
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    const bool ok = vkAllocateMemory(vk_dev, &ai, NULL, &out->mem) == VK_SUCCESS;
+    if (vk_ms_since(t0) > 4.0) {
+        sysLogPrintf(LOG_NOTE, "Vulkan: a %u MB memory allocation took %.1f ms", (unsigned)(req.size >> 20), vk_ms_since(t0));
+    }
+    return ok;
 }
 
 void vk_free(const VkAlloc &a) {
@@ -1370,9 +1384,13 @@ VkPipeline vk_create_pipeline(VkShaderModule vsm, VkShaderModule fsm, const VkVe
     ci.layout = vk_layout;
 
     VkPipeline p = VK_NULL_HANDLE;
+    const uint64_t t0 = SDL_GetPerformanceCounter();
     if (vkCreateGraphicsPipelines(vk_dev, vk_pcache, 1, &ci, NULL, &p) != VK_SUCCESS) {
         vk_fail("vkCreateGraphicsPipelines failed");
         return VK_NULL_HANDLE;
+    }
+    if (vk_ms_since(t0) > 4.0) {
+        sysLogPrintf(LOG_NOTE, "Vulkan: a pipeline took %.1f ms to build", vk_ms_since(t0));
     }
     vk_pcache_dirty = true;
     return p;
