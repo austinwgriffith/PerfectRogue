@@ -9,7 +9,7 @@
 #include "video.h" // MOD: Video.UnlimitedDecals
 #include <stdlib.h>
 #include <string.h>
-#define DECALS_HARDCAP (1 << 20) // MOD: unlimited decals - the most slots the pool grows to (124 MB of address space, only the used part is touched)
+#define DECALS_HARDCAP (1 << 22) // MOD: unlimited decals - the most slots the pool grows to (about 500 MB of address space, only the used part is touched); past it new decals stop, none is recycled
 extern s32 g_BenchStockBlood; // MOD: bench - modstress.c: --bench-decals 2 leaves the stock blood limits
 #endif
 
@@ -167,6 +167,8 @@ void wallhitReset(void)
 		// no limit: the pool grows as decals go up (wallhitGrow, wallhit.c), the room and prop
 		// limits are the whole of it
 		g_WallhitsCap = DECALS_HARDCAP;
+		g_WallhitsCriticalSpareLimit = 0; // no decal is faded to make room (wallhitsTick): the pool just grows
+		g_WallhitsGoalSpareLimit = 0;
 		g_MaxBgWallhitsPerRoom = DECALS_HARDCAP;
 		g_MaxPropWallhits = DECALS_HARDCAP;
 	}
