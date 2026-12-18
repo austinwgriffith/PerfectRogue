@@ -13571,6 +13571,13 @@ void bgunQuickGetLabel(s32 index, char *buf, s32 size, s32 *count, bool shortnam
 			: index == QUICK_POCKET_SENTRY ? "Pocket Sentry" : bgunGetName(g_QuickWeapons[index]);
 	s32 have = bgunQuickCount(index);
 
+	// the port-registered names (Psychosis Knives) can come back blank: fall back to a fixed one
+	if (name[strspn(name, " \r\n")] == '\0') {
+		name = index == QUICK_POCKET_SENTRY ? "Pocket Sentry"
+			: g_QuickWeapons[index] == WEAPON_PSYCHOSIS_KNIFE ? (shortname ? "Psycho" : "Psychosis Knives")
+			: index < (s32)ARRAYCOUNT(pickernames) ? pickernames[index] : "Throwable";
+	}
+
 	if (index == QUICK_POCKET_SENTRY && !modCareerPocketSentryOwned()) {
 		buf[0] = '\0'; // not owned: no slot
 		have = 0;
