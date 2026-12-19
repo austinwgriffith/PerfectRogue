@@ -12,8 +12,21 @@ LOCAL_DIRS = {
 }
 
 
+# Files upstream (Perfect Dark CE) tracks inside port/mods. They are source, not
+# local content, and the release packaging never copies them (the publish job
+# still fails on any mod other than HD Text).
+UPSTREAM_MOD_FILES = {
+    "port/mods/modding.txt",
+    "port/mods/readme.txt",
+    "port/mods/pd_clocktown/mod.ini",
+    "port/mods/xbla_voices/perfect dark xbla mp3 v1.xdelta",
+}
+
+
 def is_local_file(filename):
     path = PurePosixPath(filename.casefold())
+    if str(path) in UPSTREAM_MOD_FILES:
+        return False
     return (
         any(part in LOCAL_DIRS for part in path.parts[:-1])
         or (len(path.parts) > 1 and path.parts[0].startswith(("build-", "build_")))

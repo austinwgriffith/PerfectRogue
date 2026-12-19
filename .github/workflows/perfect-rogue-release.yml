@@ -162,5 +162,5 @@ jobs:
           tag_name: build-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           name: Perfect Rogue beta build ${{ github.run_number }}
-          body_path: RELEASE_NOTES_2026-12-14.md
+          body_path: RELEASE_NOTES_2026-12-18.md
           files: releases/*
