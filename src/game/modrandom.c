@@ -10159,9 +10159,17 @@ static void modRandomCloningStart(void)
 
 		modRandomCloneNote(c, pc, true);
 		c->angle = atan2f(-g_Vars.bond->bond2.unk00.x, g_Vars.bond->bond2.unk00.z);
-		c->body = BODY_DARK_COMBAT;
-		c->head = HEAD_VD;
-		modRandomNpcLook(MOD_MODEL_PARTNER, &c->body, &c->head);
+		// her own head and body, as the game dresses the player
+		{
+			const s32 previousPlayer = g_Vars.currentplayernum;
+			s32 body = c->body, head = c->head;
+
+			setCurrentPlayerNum(g_Vars.bondplayernum);
+			playerChooseBodyAndHead(&body, &head, NULL);
+			setCurrentPlayerNum(previousPlayer);
+			c->body = body;
+			c->head = head;
+		}
 		c->team = TEAM_ALLY;
 		c->gun[0] = bgunGetWeaponNum(HAND_RIGHT);
 		c->gun[1] = bgunGetWeaponNum(HAND_LEFT);
