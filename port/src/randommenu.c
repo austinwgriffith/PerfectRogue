@@ -766,15 +766,37 @@ static char *menutextGauntletBest(struct menuitem *item)
 	return text;
 }
 
-/** Starting Mission: shown once "Proved your worth" is earned. Mission 9 starts as the debug option does. */
+/**
+ * Starting Mission: shown once "Proved your worth" is earned. Mission 9 starts as the debug option does;
+ * "Gauntlet Enjoyer" adds mission 15 and "Gauntlet Master" mission 20.
+ */
+static s32 gauntletStartOptions(s32 *options)
+{
+	s32 n = 0;
+
+	for (s32 o = 0; o < 4; o++) {
+		if (modCareerStartOptionUnlocked(o)) options[n++] = o;
+	}
+
+	return n;
+}
+
 static MenuItemHandlerResult menuhandlerGauntletStartMission(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-	static const char *const names[] = { "Mission 1", "Mission 9" };
+	static const char *const names[] = { "Mission 1", "Mission 9", "Mission 15", "Mission 20" };
+	s32 options[4];
+	const s32 n = gauntletStartOptions(options);
+
 	if (operation == MENUOP_CHECKHIDDEN) return !modCareerStartMissionUnlocked();
-	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = ARRAYCOUNT(names);
-	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)names[data->dropdown.value];
-	else if (operation == MENUOP_SET) g_ModCareerStartMission = data->dropdown.value;
-	else if (operation == MENUOP_GETSELECTEDINDEX) data->dropdown.value = g_ModCareerStartMission == 1 ? 1 : 0;
+	if (operation == MENUOP_GETOPTIONCOUNT) data->dropdown.value = n;
+	else if (operation == MENUOP_GETOPTIONTEXT) return (intptr_t)names[options[data->dropdown.value < n ? data->dropdown.value : 0]];
+	else if (operation == MENUOP_SET) g_ModCareerStartMission = options[data->dropdown.value < n ? data->dropdown.value : 0];
+	else if (operation == MENUOP_GETSELECTEDINDEX) {
+		data->dropdown.value = 0;
+		for (s32 i = 0; i < n; i++) {
+			if (options[i] == g_ModCareerStartMission) data->dropdown.value = i;
+		}
+	}
 	return 0;
 }
 

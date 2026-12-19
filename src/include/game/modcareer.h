@@ -42,8 +42,12 @@ extern s32 g_ModCareerBest;         // most missions cleared in one Perfect Agen
 #define MODACHV_WORTH      4 // "Proved your worth": clear mission 10; unlocks the Gauntlet's Starting Mission option
 #define MODACHV_ACTAGE     5 // "Act your age": shoot the same guard in the butt 3 times in a row
 #define MODACHV_PERFECTGAUNTLET 6 // "Perfect Gauntlet": a Gauntlet run that has seen every fun map
-#define MODACHV_COUNT      7
-extern s32 g_ModCareerStartMission; // the Gauntlet's Starting Mission option: 0 = mission 1, 1 = mission 9 (needs Proved your worth)
+#define MODACHV_ENJOYER    7 // "Gauntlet Enjoyer": clear mission 18; unlocks starting at mission 15
+#define MODACHV_MASTER     8 // "Gauntlet Master": clear mission 25; unlocks starting at mission 20
+#define MODACHV_COUNT      9
+extern s32 g_ModCareerStartMission; // the Gauntlet's Starting Mission option: 0 = mission 1, 1 = mission 9 (needs Proved your worth), 2 = mission 15 (Gauntlet Enjoyer), 3 = mission 20 (Gauntlet Master)
+s32 modCareerStartMissionNumber(s32 option); // the mission an option starts at
+bool modCareerStartOptionUnlocked(s32 option);
 bool modCareerStartMissionUnlocked(void);
 extern s32 g_ModAchvLevel[MODACHV_COUNT];
 const char *modAchvName(s32 index);

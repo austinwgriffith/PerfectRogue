@@ -2639,6 +2639,38 @@ static u32 achvIconPixel(s32 icon, s32 px, s32 py)
 		}
 		return 0;
 	}
+	case MODACHV_ENJOYER: {
+		// a silver medal on a V of ribbon
+		const f32 ax = x < 0 ? -x : x;
+		const f32 dy = y - 2.5f;
+		const f32 dd = sqrtf(x * x + dy * dy);
+		const f32 ady = dy < 0 ? -dy : dy;
+		if (dd < 5.0f) {
+			if (ax + ady < 2.0f) return 0xffffffff;
+			if (dd > 3.7f) return 0x8a8e96ff;
+			return 0xd0d4dcff;
+		}
+		if (y < -1.0f) {
+			const f32 c = 1.2f + (y + 8.0f) * 0.4f;
+			if (ax > c - 1.4f && ax < c + 1.4f) return 0x3060d0ff;
+		}
+		return 0;
+	}
+	case MODACHV_MASTER: {
+		// a gold crown: a band and three points, a red jewel in the band
+		const f32 ax = x < 0 ? -x : x;
+		if (y >= 1.0f && y <= 4.6f && ax < 6.2f) {
+			if (ax < 1.0f && y > 1.8f && y < 3.8f) return 0xd02840ff;
+			return y > 4.0f ? 0xc89010ff : 0xffd21eff;
+		}
+		if (y < 1.0f && y > -5.6f) {
+			const f32 hw = (y + 5.6f) * 0.55f;
+			const f32 a0 = ax < 0.0f ? 0.0f : ax;
+			if (a0 < hw) return 0xffd21eff;
+			if (x < 0 ? (x + 5.0f < hw && x + 5.0f > -hw) : (x - 5.0f < hw && x - 5.0f > -hw)) return 0xffd21eff;
+		}
+		return 0;
+	}
 	case MODACHV_ACTAGE: {
 		// a pair of peach-pink cheeks
 		const f32 lx = x + 3.1f, rx = x - 3.1f, cy = y - 1.0f;

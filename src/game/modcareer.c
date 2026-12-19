@@ -94,18 +94,41 @@ static const struct { const char *name; const char *desc; } g_ModAchvInfo[MODACH
 	{ "Proved your worth", "Complete mission 10." },
 	{ "Act your age", "So many animations for such a small target" },
 	{ "Perfect Gauntlet", "Play a gauntlet game that sees every map. (Make sure all default maps are active)" },
+	{ "Gauntlet Enjoyer", "Complete mission 18." },
+	{ "Gauntlet Master", "Complete mission 25." },
 };
 #define MODACHV_BUTT_SHOTS 3
 static s32 g_ModAchvButtChr = -1;  // the guard whose butt the player has been shooting
 static s32 g_ModAchvButtCount;     // hits in a row on it
 static u32 g_ModAchvButtFrame;     // the frame of the last one (a shotgun blast's pellets are one hit)
 #define MODACHV_WORTH_MISSION 10
+#define MODACHV_ENJOYER_MISSION 18
+#define MODACHV_MASTER_MISSION 25
 s32 g_ModCareerStartMission = 0;
 static s32 g_ModAchvNew[MODACHV_COUNT]; // earned (or upgraded) since the last mission began: the intermission lists them
 
 bool modCareerStartMissionUnlocked(void)
 {
 	return g_ModAchvLevel[MODACHV_WORTH] > 0;
+}
+
+/** The Starting Mission options: Mission 1, 9 (Proved your worth), 15 (Gauntlet Enjoyer), 20 (Gauntlet Master). */
+s32 modCareerStartMissionNumber(s32 option)
+{
+	static const s32 missions[] = { 1, 9, 15, 20 };
+
+	return option >= 0 && option < 4 ? missions[option] : 1;
+}
+
+bool modCareerStartOptionUnlocked(s32 option)
+{
+	switch (option) {
+	case 1: return g_ModAchvLevel[MODACHV_WORTH] > 0;
+	case 2: return g_ModAchvLevel[MODACHV_ENJOYER] > 0;
+	case 3: return g_ModAchvLevel[MODACHV_MASTER] > 0;
+	}
+
+	return option == 0;
 }
 static s32 g_ModAchvMissionKills;    // this mission: the player's kills of anyone who is not an objective
 static s32 g_ModAchvMissionCivs;     // this mission: civilians the player killed
@@ -206,6 +229,14 @@ static void modAchvMissionCleared(void)
 
 	if (g_ModCareerMission + 1 >= MODACHV_WORTH_MISSION) {
 		modAchvAward(MODACHV_WORTH);
+	}
+
+	if (g_ModCareerMission + 1 >= MODACHV_ENJOYER_MISSION) {
+		modAchvAward(MODACHV_ENJOYER);
+	}
+
+	if (g_ModCareerMission + 1 >= MODACHV_MASTER_MISSION) {
+		modAchvAward(MODACHV_MASTER);
 	}
 
 	modAchvStartMission();
@@ -2516,13 +2547,14 @@ void modCareerStart(void)
 	g_ModCareerDebugStarted = false;
 	g_ModCareerStartOption = false;
 	g_ModCareerPermOwed = 0;
-	// The Starting Mission option (earned with "Proved your worth") starts at
-	// mission 9 exactly as the debug option does: the buffs, modifiers and
+	// The Starting Mission option (earned with "Proved your worth", "Gauntlet Enjoyer"
+	// and "Gauntlet Master": missions 9, 15, 20) starts at that mission exactly as the debug option does: the buffs, modifiers and
 	// permanent boons of the eight missions skipped, no high score, and no
 	// achievements in that run.
 	if (g_ModCareerDebugStart9 || g_ModCareerDebugStart20
-			|| (g_ModCareerStartMission == 1 && modCareerStartMissionUnlocked())) {
-		const s32 startat = g_ModCareerDebugStart20 ? 20 : 9;
+			|| (g_ModCareerStartMission >= 1 && modCareerStartOptionUnlocked(g_ModCareerStartMission))) {
+		const s32 startat = g_ModCareerDebugStart20 ? 20
+				: g_ModCareerDebugStart9 ? 9 : modCareerStartMissionNumber(g_ModCareerStartMission);
 
 		// Debug: start as if missions 1-8 had been cleared: their enemy buffs,
 		// modifiers and permanent boons (the picks before missions 4 and 7 are

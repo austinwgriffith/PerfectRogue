@@ -405,7 +405,9 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.AchvWorth", &g_ModAchvLevel[MODACHV_WORTH], 0, 3);
 	configRegisterInt("Mod.AchvActAge", &g_ModAchvLevel[MODACHV_ACTAGE], 0, 3);
 	configRegisterInt("Mod.AchvPerfectGauntlet", &g_ModAchvLevel[MODACHV_PERFECTGAUNTLET], 0, 3);
-	configRegisterInt("Mod.GauntletStartAt9", &g_ModCareerStartMission, 0, 1);
+	configRegisterInt("Mod.AchvEnjoyer", &g_ModAchvLevel[MODACHV_ENJOYER], 0, 3);
+	configRegisterInt("Mod.AchvMaster", &g_ModAchvLevel[MODACHV_MASTER], 0, 3);
+	configRegisterInt("Mod.GauntletStartAt9", &g_ModCareerStartMission, 0, 3);
 	configRegisterInt("Mod.HideUnfunMaps", &g_ModCareerHideUnfunMaps, 0, 1);
 	configRegisterInt("Mod.GauntletEventsOff", &g_ModCareerEventsOff, 0, MODCAREER_EVENT_SETTINGS_MASK);
 	configRegisterInt("Mod.GauntletAlienWarDebug", &g_ModCareerDebugAlienWar, 0, 1);
