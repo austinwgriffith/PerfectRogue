@@ -315,7 +315,9 @@ static void splatsCreateForChrHitSized(struct prop *prop, struct shotdata *shotd
 	if (splattype == 0) {
 		// MOD: gore - a headshot throws 3-5 splats (stock 0-2), at the
 		// stock size (0.8), that last half again as long.
-		const u32 qty = headshot ? 3 + rngRandom() % 3 : rngRandom() % 3;
+		// MOD: gore - a hit by a chr (chr2 is not the player) always throws at least one
+		const bool bychr = chr2 && chr2 != g_Vars.currentplayer->prop->chr;
+		const u32 qty = headshot ? 3 + rngRandom() % 3 : (bychr ? 1 + rngRandom() % 2 : rngRandom() % 3);
 		const s32 timermax = headshot ? TICKS(75) : TICKS(50);
 		const struct coord direction = shotdata->gundir3d;
 		s32 dropped = 0;

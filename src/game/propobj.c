@@ -24188,6 +24188,7 @@ void projectileCreate(struct prop *fromprop, struct fireslotthing *arg1, struct 
 						}
 
 						chrEmitSparks(chr, obstacle, hitpart, &endpos, dir, NULL);
+						chrShotBlood(chr, obstacle, pos, &endpos, dir, NULL); // MOD: gore - a gun's shot (sentry) bleeds its victim too
 
 						if (drug) {
 							chr->blurdrugamount = TICKS(5000);
