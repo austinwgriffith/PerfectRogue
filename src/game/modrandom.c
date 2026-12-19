@@ -6440,13 +6440,12 @@ done:
  * the waypoint nearest the player to the one nearest the objective. Nothing
  * walks it, it is only checked that there is one. An objective is also refused
  * when the waypoint nearest it is far above or below it (it is under the
- * floor, or in the void), or - once it has been out - when it has dropped well
- * below the spot it appeared on.
+ * floor, or in the void). (One that has fallen off a ledge is not refused for that: only the
+ * route and waypoint checks decide whether it is moved.)
  */
 #define MODRANDOM_SANITY_ROUTE    512
 #define MODRANDOM_SANITY_MAXDY    300.0f   // how far above or below its nearest waypoint an objective may be
 #define MODRANDOM_SANITY_MAXXZ    2500.0f  // and how far from it on the floor
-#define MODRANDOM_SANITY_FALL     150.0f   // how far an objective may drop below where it appeared
 #define MODRANDOM_SANITY_MAXFAILS 12       // after this many refusals an objective is taken as it is, never fail a mission
 
 static bool modRandomObjectiveSanity(const struct modrandomtarget *target, struct prop *prop, bool live, const char **why)
@@ -6461,11 +6460,6 @@ static bool modRandomObjectiveSanity(const struct modrandomtarget *target, struc
 	if (!prop || !g_Vars.bond || !g_Vars.bond->prop || !g_StageSetup.waypoints || !g_StageSetup.waygroups
 			|| customLevelsIsMeridian(mainGetStageNum())) {
 		return true; // nothing to check against
-	}
-
-	if (live && prop->pos.y < target->spawnpos.y - MODRANDOM_SANITY_FALL) {
-		*why = "it has dropped through the floor";
-		return false;
 	}
 
 	to = waypointFindClosestToPos(&prop->pos, prop->rooms);
