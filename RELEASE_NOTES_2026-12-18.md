@@ -27,6 +27,8 @@ This build moves Perfect Rogue onto **Perfect Dark CE v3.0** (the Vulkan rendere
 - **Melee between NPCs finally lands.** Fists reach 220 units and the facing allowance is wider, so NPCs no longer stand side by side swinging and missing. Co-op partners one-shot the NPCs they hit; regular NPC melee damage is unchanged.
 - **Grenades:** live grenades blink red in their last 2 seconds; guards run from any live grenade within 3.6 m of landing (never from their own); the grenade call is only said when the throw really starts; a throw cut short drops the live grenade at his feet; akimbo guards can throw grenades; the fuse timer no longer truncates (grenades used to explode at once).
 - Winner (black male guard face) keeps a male voice.
+- **Blood:** sentry shots now make NPCs bleed, and a hit by an NPC always throws at least one splat.
+- **Pocket Sentry:** damage halved again, and 25% more rounds (every 5th shot is free).
 
 ## Known gaps
 
