@@ -346,6 +346,10 @@ struct modrandomtarget {
 	s32 planfirst60; // when that spot first failed, 0 while it has not
 	s32 sanityfails; // times the path check rejected this objective's spot
 	s32 nextcheck60; // when the path check runs next, while the objective is out
+	s32 guardswanted; // 2 or 3 guards that stand with her
+	s32 guardsmade;
+	s32 guardtries;
+	s32 nextguard60;
 };
 
 struct modrandomprofile {
@@ -542,6 +546,8 @@ static s32 g_ModRandomPacifyFailAt60; // when a killed pacify target ends the mi
 #define MODRANDOM_HATE_WAVE_COUNT 50
 #define MODRANDOM_HATE_WAVE_TICKS (120 * 60) // two minutes, in 60ths
 static bool g_ModRandomHated; // the player killed a pacify target
+static s32 g_ModRandomObjGuardFor[1024]; // chrnum & 1023: the chrnum of the objective this guard stands with, or 0
+static struct model *g_ModRandomObjGuardModel[1024];
 static u8 g_ModRandomPhonePartner[1024]; // chrnum & 1023: a Friend Phone partner (stays friendly)
 static u8 g_ModRandomHatedCiv[1024]; // chrnum & 1023: a civilian turned hostile (driven by modRandomTickHated)
 static bool g_ModRandomMarkPhone; // set while the Friend Phone spawns its partners
@@ -3586,6 +3592,10 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 		g_ModRandomTargets[i].planfirst60 = 0;
 		g_ModRandomTargets[i].sanityfails = 0;
 		g_ModRandomTargets[i].nextcheck60 = 0;
+		g_ModRandomTargets[i].guardswanted = 0;
+		g_ModRandomTargets[i].guardsmade = 0;
+		g_ModRandomTargets[i].guardtries = 0;
+		g_ModRandomTargets[i].nextguard60 = 0;
 		if (modRandomHasReinforcements() && !modRandomIsEndless() && !modRunIsOn()
 				&& modRandomGetVersion() >= 14) {
 			// Each eligible target has a 20% chance to be Pacify.
@@ -3980,6 +3990,8 @@ void modRandomRoll(s32 stagenum)
 	g_ModRandomPacifyFailAt60 = 0;
 	g_ModRandomHated = false;
 	memset(g_ModRandomPhonePartner, 0, sizeof(g_ModRandomPhonePartner));
+	memset(g_ModRandomObjGuardFor, 0, sizeof(g_ModRandomObjGuardFor));
+	memset(g_ModRandomObjGuardModel, 0, sizeof(g_ModRandomObjGuardModel));
 	memset(g_ModRandomHatedCiv, 0, sizeof(g_ModRandomHatedCiv));
 	g_ModRandomMarkPhone = false;
 	g_ModRandomCloneCount = g_ModRandomCloneNext = g_ModRandomCloneTries = 0;
@@ -6923,6 +6935,15 @@ static void modRandomTickRounds(void)
 		chr->aishotlist = GAILIST_ROGUE_OBJECTIVE_WAIT;
 		target->spawned = true;
 		target->spawnpos = chr->prop->pos;
+		if (target->guardswanted == 0) {
+			struct modrandomstream guardrng;
+
+			modRandomOpen(&guardrng, 0x47554152, g_ModRandomCleared); // "GUAR"
+			target->guardswanted = 2 + (s32)modRandomBelow(&guardrng, 2); // 2 or 3
+			target->guardsmade = 0;
+			target->guardtries = 0;
+			target->nextguard60 = g_Vars.lvframe60 + TICKS(30);
+		}
 		target->nextFacingAt60 = g_Vars.lvframe60;
 		target->facingAngle = chrGetInverseTheta(chr);
 		if (!chr->weapons_held[HAND_RIGHT]) modRandomGiveCassandraGun(chr);
@@ -8948,6 +8969,32 @@ static void modRandomTickPost(struct chrdata *chr, struct prop *player, struct p
 
 static void modRandomDefendWarzoneAlly(struct chrdata *chr);
 
+/**
+ * An objective's guard: the objective she stands with, while she lives. Once she is dead the guard
+ * is let go and fights as any guard does.
+ */
+static struct prop *modRandomObjectiveGuardOf(struct chrdata *chr)
+{
+	const s32 id = chr->chrnum & 1023;
+	struct chrdata *objective;
+
+	if (g_ModRandomObjGuardFor[id] == 0 || g_ModRandomObjGuardModel[id] != chr->model) {
+		return NULL;
+	}
+
+	objective = chrFindByLiteralId(g_ModRandomObjGuardFor[id] - 1);
+
+	if (!objective || !objective->prop || !objective->model || chrIsDead(objective)) {
+		g_ModRandomObjGuardFor[id] = 0;
+		g_ModRandomObjGuardModel[id] = NULL;
+		return NULL;
+	}
+
+	return objective->prop;
+}
+
+#define MODRANDOM_OBJGUARD_LEASH 600.0f // how far from her a guard strays before he is sent back
+
 static void modRandomTickTactics(void)
 {
 	struct player *player = g_Vars.bond;
@@ -9044,7 +9091,34 @@ static void modRandomTickTactics(void)
 			continue;
 		}
 
-		if (!punishment && g_ModRandomPosts[chr->chrnum & 1023].model == chr->model) {
+		struct prop *guardof = punishment ? NULL : modRandomObjectiveGuardOf(chr);
+
+		if (guardof) {
+			// stands with her: no retreats, no posts, no flanking, no wandering off
+			const s32 gid = chr->chrnum & 1023;
+			const f32 gx = chr->prop->pos.x - guardof->pos.x;
+			const f32 gz = chr->prop->pos.z - guardof->pos.z;
+
+			g_ModRandomRetreat[gid] = NULL;
+			g_ModRandomFlanker[gid] = NULL;
+			g_ModRandomPosts[gid].model = NULL;
+			g_ModRandomPosts[gid].pad = -1;
+			g_ModRandomHold[gid] = 0;
+
+			if (gx * gx + gz * gz > MODRANDOM_OBJGUARD_LEASH * MODRANDOM_OBJGUARD_LEASH
+					|| fabsf(chr->prop->pos.y - guardof->pos.y) > 250.0f) {
+				// back to her
+				g_ModRandomRole[gid] = TACTICS_DEFENDER;
+
+				if (modRandomTacticsCanGiveOrder(chr) && chr->actiontype != ACT_GOPOS) {
+					chrGoToProp(chr, guardof, GOPOSFLAG_JOG);
+				}
+
+				continue;
+			}
+		}
+
+		if (!punishment && !guardof && g_ModRandomPosts[chr->chrnum & 1023].model == chr->model) {
 			modRandomTickPost(chr, player->prop, objective);
 			continue;
 		}
@@ -9182,7 +9256,7 @@ static void modRandomTickTactics(void)
 					const s32 q = (pool[i]->hidden2 & CHRH2FLAG_PUNISHMENT) ? 2
 							: (cat == MODDBG_REINF || cat == MODDBG_EVENT) ? 1 : 0;
 
-					if (!chosen[i] && q == queue && (best < 0 || dist[i] < dist[best])) {
+					if (!chosen[i] && q == queue && !modRandomObjectiveGuardOf(pool[i]) && (best < 0 || dist[i] < dist[best])) {
 						best = i;
 					}
 				}
@@ -9257,12 +9331,13 @@ static void modRandomTickTactics(void)
 		if (g_ModRandomRole[chr->chrnum & 1023] != TACTICS_DEFENDER) {
 			s32 id = chr->chrnum & 1023;
 			bool punishment = (chr->hidden2 & CHRH2FLAG_PUNISHMENT) != 0;
-			g_ModRandomHold[id] = !punishment && rngRandom() % MODRANDOM_HOLD_CHANCE == 0;
+			const bool objguard = modRandomObjectiveGuardOf(chr) != NULL;
+			g_ModRandomHold[id] = !punishment && !objguard && rngRandom() % MODRANDOM_HOLD_CHANCE == 0;
 			g_ModRandomHoldUntil60[id] = 0;
 			g_ModRandomRole[id] = g_ModRandomHold[id] ? TACTICS_HOLD_POSITION : TACTICS_DEFENDER;
 			g_ModRandomDefCover[id] = 0;
 
-			if (!punishment && rngRandom() % MODRANDOM_PRONE_CHANCE == 0 && modRandomChrHasAutomaticWeapon(chr)) {
+			if (!punishment && !objguard && rngRandom() % MODRANDOM_PRONE_CHANCE == 0 && modRandomChrHasAutomaticWeapon(chr)) {
 				// this one lies down instead, for two minutes
 				g_ModRandomRole[chr->chrnum & 1023] = TACTICS_PRONE;
 				modRandomTacticsIdle(chr);
@@ -11718,8 +11793,116 @@ static void modRandomTickGrenadeWarn(void)
 	}
 }
 
+/**
+ * Each objective comes with 2 or 3 guards on the ground beside her (a spot 1.2 to 5 m from her, in
+ * her room, spreading out to 9 m if there are none): armed, standing, and from then on her
+ * defenders (modRandomObjectiveGuardOf) until she is dead. One a second until they are all there.
+ */
+static void modRandomTickObjectiveGuards(void)
+{
+	struct modrandomtarget *target;
+	struct chrdata *objective;
+	struct modrandomstream rng;
+	s32 candidates[24];
+	s32 numcandidates = 0;
+	f32 radius, mindist;
+	struct prop *prop;
+	struct chrdata *chr;
+	s32 body, head, wn, mn, p;
+
+	if (!modRandomIsOn() || !modRandomSequential() || g_ModRandomRunOver || g_InCutscene || lvIsPaused() || !g_PadsFile
+			|| !g_ModRandomReached || !g_Vars.bond || !g_Vars.bond->prop || g_Vars.bond->isdead
+			|| g_Vars.currentplayer != g_Vars.bond || g_ModRandomCleared >= g_ModRandomNumTargets) {
+		return;
+	}
+
+	target = &g_ModRandomTargets[g_ModRandomCleared];
+
+	if (!target->spawned || target->complete || target->guardsmade >= target->guardswanted
+			|| target->guardtries > 60 || g_Vars.lvframe60 < (u32)target->nextguard60) {
+		return;
+	}
+
+	objective = chrFindByLiteralId(target->chrnum);
+
+	if (!objective || !objective->prop || !objective->model || chrIsDead(objective)) {
+		return;
+	}
+
+	target->nextguard60 = g_Vars.lvframe60 + TICKS(60);
+
+	if (chrsGetNumFree() < 4 || mempGetStageFreeTotal() < MODRANDOM_WARZONE_MEMFLOOR) {
+		return;
+	}
+
+	target->guardtries++;
+	radius = 500.0f + 200.0f * (f32)(target->guardtries / 6 < 2 ? target->guardtries / 6 : 2); // 5 m, then wider
+	mindist = 120.0f;
+
+	for (p = 0; p < g_PadsFile->numpads && numcandidates < ARRAYCOUNT(candidates); p++) {
+		struct pad pad;
+		f32 dx, dz;
+
+		if (modRandomPadIsBad(p) || !modRandomPadCanSpawn(p)) continue;
+
+		padUnpack(p, PADFIELD_POS | PADFIELD_ROOM, &pad);
+
+		if (pad.room <= 0 || pad.room >= g_Vars.roomcount || !g_ModRandomReached[pad.room]) continue;
+
+		dx = pad.pos.x - objective->prop->pos.x;
+		dz = pad.pos.z - objective->prop->pos.z;
+
+		if (dx * dx + dz * dz < mindist * mindist || dx * dx + dz * dz > radius * radius
+				|| fabsf(pad.pos.y - objective->prop->pos.y) > 100.0f
+				|| (target->guardtries < 6 && pad.room != objective->prop->rooms[0])) continue;
+
+		candidates[numcandidates++] = p;
+	}
+
+	if (numcandidates == 0) {
+		return;
+	}
+
+	modRandomOpen(&rng, 0x47554153, g_ModRandomCleared * 16 + target->guardtries);
+	p = candidates[modRandomBelow(&rng, numcandidates)];
+	modRandomGuardLook(0, &body, &head);
+	prop = modRandomSpawnRoundNpc(p, body, head, TEAM_ENEMY);
+
+	if (!prop || !prop->chr) {
+		return;
+	}
+
+	chr = prop->chr;
+	chr->alertness = 0;
+	chr->target = -1;
+	chr->ailist = ailistFindById(GAILIST_UNALERTED);
+	chr->aioffset = 0;
+	chr->aireturnlist = -1;
+	chr->aishotlist = -1;
+	chrStand(chr);
+	modRandomFallbackGun(chr->chrnum, &wn, &mn);
+	chrGiveWeapon(chr, mn, wn, 0);
+	// she is where they look
+	{
+		const f32 angle = atan2f(objective->prop->pos.x - prop->pos.x, objective->prop->pos.z - prop->pos.z);
+
+		chrMoveToCheckedPos(chr, &prop->pos, prop->rooms, angle + M_PI);
+	}
+	g_ModRandomObjGuardFor[chr->chrnum & 1023] = objective->chrnum + 1;
+	g_ModRandomObjGuardModel[chr->chrnum & 1023] = chr->model;
+	modRandomDebugSpawn(chr, MODDBG_ROUND);
+	target->guardsmade++;
+	target->guardtries = 0;
+	target->nextguard60 = g_Vars.lvframe60 + TICKS(30);
+	rebuildTeams();
+	rebuildSquadrons();
+	sysLogPrintf(0, "randomizer: objective %d: guard %d/%d is chr %d at pad %d", g_ModRandomCleared + 1,
+			target->guardsmade, target->guardswanted, chr->chrnum, p);
+}
+
 static void modRandomTickEvent(void)
 {
+	AIP_TIME(AIP_MODOTHER, modRandomTickObjectiveGuards());
 	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.currentplayer == g_Vars.bond
 			&& !g_Vars.bond->isdead && !g_ModRandomRunOver && !g_InCutscene && !lvIsPaused()) {
 		AIP_TIME(AIP_EVENTS, modRandomTickNewEvents());
