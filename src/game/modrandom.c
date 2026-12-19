@@ -11368,7 +11368,7 @@ static void modRandomTickSwarmHunters(void)
 		f32 nearest = FLT_MAX;
 
 		if (!chr || !chr->prop || !chr->model || chrIsDead(chr) || chr->team != TEAM_ALLY
-				|| (g_Vars.lvframe60 + chr->chrnum) % 30 >= g_Vars.lvupdate60 || !modRandomTacticsCanGiveOrder(chr)) {
+				|| (g_Vars.lvframe60 + chr->chrnum) % 12 >= g_Vars.lvupdate60 || !modRandomTacticsCanGiveOrder(chr)) {
 			continue;
 		}
 
@@ -11408,8 +11408,25 @@ static void modRandomTickSwarmHunters(void)
 
 		if (armed && nearest <= MODRANDOM_WARZONE_RANGE_SQ && visible) {
 			chrTryAttackStand(chr, ATTACKFLAG_AIMATTARGET, 0);
-		} else if (!armed && nearest <= 220.0f * 220.0f && visible) {
-			chrTryPunch(chr, 0);
+		} else if (!armed && nearest <= 260.0f * 260.0f && visible) {
+			// A blow only lands within the fist's reach (120, a claw's 200) of the target *when
+			// the hit frame comes*, and facing it (within about 28 degrees): so close in to
+			// that, turn to face, and only then swing - and never restart a swing already under way
+			const bool skedar = CHRRACE(chr) == RACE_SKEDAR;
+			const f32 reach = skedar ? 150.0f : 85.0f;
+
+			if (chr->actiontype == ACT_PUNCH) {
+				// let it land
+			} else if (nearest > reach * reach) {
+				if (chr->actiontype != ACT_GOPOS || changed
+						|| chrGetSquaredDistanceToCoord(target->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f) {
+					chrGoToProp(chr, target, GOPOSFLAG_RUN);
+				}
+			} else if (!chrIsTargetInFov(chr, 20, false)) {
+				chrFaceEntity(chr, ATTACKFLAG_AIMATTARGET, 0);
+			} else {
+				chrTryPunch(chr, 0);
+			}
 		} else if (chr->actiontype != ACT_GOPOS || changed
 				|| chrGetSquaredDistanceToCoord(target->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f) {
 			chrGoToProp(chr, target, GOPOSFLAG_RUN);

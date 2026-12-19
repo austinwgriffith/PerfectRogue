@@ -8983,7 +8983,7 @@ void chrPunchInflictDamage(struct chrdata *chr, s32 damage, s32 range, u8 revers
 		gset.weaponfunc = chr->aibot->gunfunc;
 	}
 
-	if (chrIsTargetInFov(chr, 20, reverse)
+	if (chrIsTargetInFov(chr, modRandomIsOn() && targetprop->type == PROPTYPE_CHR ? 40 : 20, reverse) // MOD: a swing at another chr is not lost to a few degrees of turn
 			&& chrGetDistanceToTarget(chr) < range
 			&& cdTestLos04(&chr->prop->pos, chr->prop->rooms, &targetprop->pos,
 				CDTYPE_OBJS | CDTYPE_DOORS | CDTYPE_PATHBLOCKER | CDTYPE_BG)) {
