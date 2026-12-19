@@ -5,30 +5,6 @@ vec3 alternateTop(int id,vec3 p,vec3 tone){
     const double x=p.x,y=p.y,w=abs(x);
     const bool front=p.z>0;
     const vec3 steel(.64,.70,.75),gold(.89,.66,.24),ink(.069,.064,.09);
-    // Hem, neckline depth, opening angle and edge width in rest coordinates.
-    struct Cut { double hem,neck,slope,edge; };
-    static const Cut cuts[]={
-        {185,244,.55,12},{204,228,.46,10},{178,239,.42,9},{},
-        {197,244,.55,6},{201,221,.48,16},{186,227,.40,15},{178,232,.43,16},
-        {190,219,.46,13},{183,222,.48,9},{202,235,.52,8},{190,245,.51,11},
-        {172,217,.43,20},{186,225,.49,18},{207,237,.46,15},{183,226,.42,12},
-        {},{197,221,.43,16},{198,236,.51,8},{176,221,.45,18},
-        {185,242,.50,8},{204,243,.52,12},{181,233,.47,11},{174,232,.54,17},
-        {201,242,.43,9},{186,225,.45,14},{},{179,231,.46,11}
-    };
-    Cut cut=cuts[id];
-    bool tie=id==5||id==6||id==14||id==17;
-    bool blazer=id==7||id==8||id==12||id==13||id==19||id==25;
-    bool strap=id==1||id==4||id==11||id==18||id==21||id==24;
-    bool military=id==2||id==9||id==10||id==20||id==22||id==27;
-    double hem=y-cut.hem-(tie?13*sin(w*.025):.085*w);
-    double opening=w-(y-cut.neck)*cut.slope;
-    if(strap||id==23) opening=cut.neck+.014*w*w-y;
-    if(id==4||id==24) opening=max(251.-y,abs(w-45.)*.87+302.-y);
-    if(id==20) opening=238+.009*w*w-y;
-    if(!front)opening=(strap?301.:397.)-y+.003*w*w;
-    double arm=strap?112.-w-.31*(y-300):500.;
-    if(strap && !front)arm=max(arm,12.-abs(w-.76*abs(y-332.)));
     double skin=.98+.035*cos(.045*x);
     if(front){
         skin-=.26*wash(x,7)*wash(y-291,42);
@@ -36,9 +12,6 @@ vec3 alternateTop(int id,vec3 p,vec3 tone){
         skin+=.09*wash(x,9)*wash(y-107,5);
     }else skin-=.08*wash(x,9)*wash(y-260,130);
     vec3 bare=tone*skin;
-    vec3 accent=(id==6||id==8||id==14||id==15||id==17||id==25)?gold:steel;
-    vec3 c=paint(id,p,0);
-    // Replace the high collar, shirt insert and old opening with new fabric.
     static const vec3 cloth[]={
         {.41,.236,.12},{.31,.207,.16},{.115,.21,.39},{},
         {.065,.062,.091},{.83,.86,.86},{.37,.262,.20},{.84,.84,.78},
@@ -49,83 +22,169 @@ vec3 alternateTop(int id,vec3 p,vec3 tone){
         {.40,.205,.42},{.14,.23,.355},{},{.175,.245,.385}
     };
     vec3 base=cloth[id];
-    double weave=.95+.08*cos(.055*x+.012*y)+crease(hem-17-.22*w,8)
-        +.7*crease(w-95+.14*(y-240),9);
-    if(front && (w<86 || blazer || strap || tie || y>345))c=base*weave;
-    if(!front && (strap||blazer||tie))c=base*(weave+crease(x,6));
-    if(id==0 && front && w<114-.44*abs(y-284))c=steel*(1+crease(y-259-.14*w,6));
-    if(id==1){
-        c=base*(weave+crease(w-78,7)+crease(y-264,6))*1.48;
-        if(hem>29 && opening<38)c=vec3(.57,.62,.62)*weave;
-        if(front && w<39 && y<245)c=base*(1.2+crease(y-237,4));
+
+    const vec3 white(.84,.86,.86), navy(.12,.19,.32), blue(.39,.56,.77);
+    const double sweet=278+36*wash(w-55,42)-.25*max(0,w-82);
+    const double v=front?w-.47*(y-217):400-y;
+    const double scoop=front?260+.009*w*w-y:317+.004*w*w-y;
+    const double fold=.97+.069*cos(.052*x+.019*y)+crease(w-93+.12*(y-240),8)
+        +crease(y-117-.19*w,9)+.6*crease(y-168+.11*w,7);
+    const double rib=.09*cos(.19*x);
+    vec3 c=base*fold;
+    // Distances are positive inside the fabric. Trim follows each cut.
+    auto edge=[&](double d,vec3 trim,double width=6.){
+        if(d<0)c=bare;
+        else if(d<width)c=trim*fold;
+        else c*=1+crease(d-width-2,4);
+    };
+    auto badge=[&](double u,vec3 metal){
+        if(front&&abs(x-u)<21&&abs(y-281)<25)
+            c=y>295?metal:abs(x-u+6)<8?navy:white*.83;
+    };
+    double d;
+    switch(id){
+    case 0: // Asymmetric biker dress
+        d=x-.39*(y-215);
+        if(front){
+            if(abs(d)<5)c=gold;
+            if(y>235 && abs(d)<.84*(y-235))c=vec3(.66,.4,.19)*fold;
+            if(y>240 && w<.54*(y-240))c=bare;
+            if(hypot(w-76,y-331)<7)c=gold;
+        }
+        edge(min(132-w-.28*(y-300),408-y),ink);
+        break;
+    case 1: // Single suspender over a ribbed bandeau
+        if(y>176)c=steel*(fold+rib);
+        edge(306-y,white);
+        if(y<213&&w<73)c=base*(fold+crease(y-198,6)+crease(w-63,5));
+        break;
+    case 2: // Racing suit with articulated side panels
+        d=w-84-.0015*(y-166)*(y-166);
+        if(d>0)c=navy*(fold+.19*cos(.17*y));
+        if(abs(d)<6)c=vec3(.22,.46,.91);
+        edge(front?w-.23*(y-201):415-y,steel,5);
+        break;
+    case 4: // Radiating stripes and a single shoulder
+        c=cos(12*atan2(y-201,x+123))>0?white*fold:ink*fold;
+        edge(306+.56*x-y,ink,12);
+        break;
+    case 5: case 14: { // Knotted shirts, rolled sleeves
+        double h=id==5?177:208;
+        c*=1+crease(w-39-.17*(y-245),6);
+        if(id==14&&abs(w-89)<30&&abs(y-281)<28)c*=1+crease(y-291,5)+crease(w-65,5);
+        edge(min(v,y-h-.16*w),base*.75);
+        if(front&&v>0&&v<28&&y>264)c=base*1.14;
+        if(front&&((abs(y-h+.85*w)<12&&w<55)||hypot(x,y-h)<16))
+            c=base*(1+.23*cos(.17*x));
+        break;
     }
-    if(id==4)c=paint(id,p,0);
-    if(id==20)c=fieldTop(id,x,y,p.z,0);
-    if(id==21){
-        if(w>73+.09*(y-280))c=vec3(.86,.86,.80);
-        if(abs(w-67-.125*(y-280))<15)c=base*(1+crease(w-63,4));
-        if(front&&abs(w-70)<12&&abs(y-295)<9)c=gold;
+    case 6: // Off-shoulder blouse and laced waist
+        if(y>213-.19*w)c=vec3(.14,.39,.41)*(fold+rib);
+        else if(front&&w<27)c=abs(w-abs(mod(y,32)-16)*1.5)<4?gold:ink;
+        edge(307-y,navy,11);
+        break;
+    case 7: // Open lab coat and cropped tank
+        if(front){
+            d=w-67-.16*abs(y-239);
+            if(d<0){
+                c=blue*(fold+rib*.5);
+                edge(min(y-169,scoop),blue*.78);
+            }else if(d<6)c=navy;
+            else if(d<30&&y>265)c=white*1.1;
+            badge(103,navy);
+        }
+        break;
+    case 8: case 9:
+        if(front){
+            if(id==9)c*=1+crease(w-74,6)+.08*cos(.13*y);
+            edge(id==8?w-.36*(y-213):max(w-67.,274.-y),steel,5);
+            if(y<(id==8?213:274)&&w<5)c=steel;
+            if(abs(x-81)+abs(y-292)*.8<23)c=id==8?gold:steel;
+            if(id==9&&abs(x+91)<18&&abs(y-337)<31)c=ink*(1.3+.48*cos(.29*y));
+        }
+        break;
+    case 10:
+        c=vec3(.28,.31,.17)*(fold+crease(mod(y,39)-8,6));
+        if(front&&abs(x+39)<15)c=abs(x+39)>10||mod(y,39)<7?steel:ink;
+        edge(309-y,ink);
+        break;
+    case 11:
+        edge(min(112-w-.57*(y-286),sweet-y),white);
+        if(y>290&&y<407&&abs(w-.85*(393-y))<18)c=white;
+        if(front&&w<18&&abs(y-378)<18&&(w<6||abs(y-378)<6))c=vec3(.8,.05,.05);
+        break;
+    case 12:
+        if(front){
+            edge(v,white,29);
+            if(y<218&&abs(x-.41*(y-218))<4)c=ink;
+            if(hypot(x,y-201)<11)c=gold;
+            badge(96,white);
+        }
+        break;
+    case 13:
+        c=blue*(fold+crease(scoop-21,10)+crease(scoop-46,8));
+        edge(min(scoop,105-w),blue*.78);
+        if(y>290&&y<410&&abs(w-83)<6)c=blue;
+        if(abs(x-96)<15&&y<386)c=base*(fold+crease(y-311,7));
+        if(front&&abs(x-94)<29&&abs(y-218)<48)c=ink*(1.6+crease(y-241,5));
+        break;
+    case 15: case 21:
+        c=white*(fold+rib*.65);
+        edge(min(min(scoop+(id==15?18:0),119-w-.21*(y-310)),y-(id==15?178:201)),white*.83);
+        if(id==15&&front&&abs(w-.44*(393-y))<3&&y>274&&y<390)c=steel*.6;
+        if(id==15&&y<103-.22*w)c=navy*(fold+.21*sin(.09*x+.12*y));
+        if(id==15&&front&&abs(x-48)<10&&abs(y-266)<18)c=steel*.66;
+        break;
+
+    case 17: case 25:
+        edge(sweet-y,id==17?navy:gold,10);
+        if(front&&hypot(w-45,mod(y-120,45)-22)<7&&y<260)c=gold;
+        if(id==17&&(abs(y-394)<16||(front&&abs(x-83+.83*(y-356))<18&&y>323&&y<390)))c=navy;
+        if(id==25&&abs(w-79+.48*(y-308))<4&&y>290&&y<415)c=gold;
+        break;
+    case 18:
+        edge(min(min(y-199,scoop+21),110-w),ink);
+        if(abs(w-.91*abs(y-289))<15&&y>199&&y<413)c=vec3(.17,.103,.078)*fold;
+        if(front&&abs(x-89)<26&&abs(y-219)<46)c=ink*(1.5+crease(y-245,7));
+        break;
+    case 19:
+        if(front&&w<69+.19*(y-175)){
+            c=ink*(1.16+rib);
+            edge(sweet-y+7,ink*.52,15);
+        }else if(front&&w<91+.19*(y-175))c=base*1.39;
+        break;
+    case 20:
+        c*=1+rib*2;
+        edge(117-w-.68*(y-289),navy);
+        break;
+    case 22:
+        c=steel*(.65*fold+crease(mod(y,55)-11,6)+crease(w-79,7));
+        if(w<11)c=ink;
+        if(w<4)c=gold;
+        edge(min(y-181,113-w),ink,9);
+        break;
+    case 23:
+        if((w>72&&y>259)||(y>sweet&&y<sweet+42))c=white*(fold+.11*sin(x*.26)*cos(y*.31));
+        if(y>sweet+42&&w<=72)c=bare;
+        if(y<244)c*=1+rib;
+        break;
+    case 24:
+        d=min(104-w+.43*abs(y-164)-46.,sweet-y);
+        edge(d,base*.59);
+        if(y>273&&y<417&&abs(w-.92*abs(y-350))<16)c=base*fold;
+        break;
+    case 27:
+        if(x>86+.17*(y-189))c=steel*fold;
+        if(front&&w<5)c=steel;
+        edge(126-w-.48*(y-290),navy);
+        break;
     }
-    if(id==22&&front)c=base*(weave+.19*cos(.117*(y-.16*w)));
-    if(id==23 && y>339-.27*w)c=vec3(.78,.84,.88)*weave;
-    if(id==24 && hem<46)c=vec3(.204,.168,.233)*(weave+.1*cos(.25*x));
-    if(id==18 && abs(w-(front?91:.72*abs(y-278)))<13)c=ink;
-    if(id==6&&abs(w-82)<13)c=vec3(.16,.36,.37);
-    if(front && blazer && opening<cut.edge+22){
-        c=base*(1.3+crease(opening-24,6));
-        if(id==19||id==12||id==13)c=mix(c,ink,.35);
-    }
-    if(front && military && w<87 && id!=20)c*=1+.15*cos(.15*(y-.23*w));
-    if(front && (military||blazer||id==15||id==17||id==14)){
-        if(abs(x+91)<23 && abs(y-297)<10)c=accent;
-        if((id==2||id==10||id==9)&&abs(x-88)+abs(y-278)<22)c=steel;
-        if((id==12||id==13||id==7||id==19||id==8)&&abs(x+92)<20&&abs(y-264)<26)
-            c=abs(x+92)<12&&abs(y-267)<14?ink:steel;
-    }
-    double border=min(opening,min(arm,hem));
-    if(border<cut.edge)c=mix(c,ink,.48);
-    if(abs(border-4)<2.3)c=mix(c,accent,.76);
-    if(front && !strap && w<4 && y<cut.neck)c=military?steel:ink;
-    if(front && abs(x-10)<4 && y<cut.neck && mod(y-10,29.)<7)c=accent;
-    if(border<0)c=bare;
-    // Suspender hardware and the shoulder harness run outside the bodice.
-    if((id==1||id==18||id==21||id==11) && y>249 && y<380){
-        double strapLine=front?w-72-.26*(y-284):w-.88*abs(y-330);
-        if(abs(strapLine)<(id==1?17:12)){
-            c=(id==18?ink:base)*(1.15+crease(abs(strapLine)-8,3));
-            if(id==1 && abs(strapLine)>12)c=steel*.82;
-            if(abs(y-304)<9 && (abs(strapLine)>7 || abs(y-304)>5))c=steel;
+    if((id==1||id==21)&&y<407){
+        double u=x-66-.135*(y-246);
+        if(abs(u)<17){
+            c=base*(fold+crease(abs(u)-12,4));
+            if(abs(y-303)<12&&(abs(u)>10||abs(y-303)>7))c=gold;
         }
     }
-    if(id==18 && front){
-        double u=x-90+.19*(y-206);
-        if(abs(u+12)<20 && y>249 && y<297)c=ink*(1.4+.25*cos(.35*y));
-        double pouch=max(abs(u)-36+.13*(217-y),abs(y-207)-62);
-        if(pouch<0){
-            c=vec3(.14,.104,.102)*(1.1+crease(pouch+7,5)+.23*cos(u*.09));
-            if(abs(y-247)<9)c=ink;
-            if(hypot(u,y-247)<6)c=steel;
-        }
-    }
-    if(front && (id==4||id==24) && y>292 && y<406){
-        double line=w-68+.44*(y-310);
-        if(abs(line)<8)c=id==4?steel:base;
-    }
-    if(front && (id==15||id==25) && hem>10 && opening>15){
-        if(hypot(w-42,mod(y-202,38.)-19)<5)c=gold;
-        if(id==25 && y>303 && abs(x-82)+abs(y-316)*2<38)c=gold;
-    }
-    if(front && id==9 && hem>15 && abs(w-88)<32 && abs(y-248)<34)
-        c=base*(1.45+.18*cos(.32*w)+crease(y-264,5));
-    if(front && id==27 && opening>0 && opening<17)c=steel;
-    if(front && id==7 && abs(x-90)<24 && abs(y-267)<4)c=ink;
-    if(tie && front){
-        double bow=abs(y-cut.hem+.42*w)-(.23*w+6);
-        if((bow<0&&w<45)||hypot(x,y-cut.hem)<12)c=base*(1.06+.32*sin(x*.19));
-    }
-    // A narrow band and charm echo the original collar or neck scarf.
-    if((id==4||id==6||id==11||id==15||id==17||id==24||id==25)&&abs(y-405)<10)
-        c=id==11?steel:id==6||id==17?vec3(.12,.19,.28):base;
-    if(front && (id==6||id==15||id==17||id==25)&&w+abs(y-394)<12)c=gold;
     return c;
 }

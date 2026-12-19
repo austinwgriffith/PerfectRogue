@@ -23,6 +23,8 @@
 #include "gelevels.h"
 #include "game/lv.h" // MOD: wallhit timers - LV_STEPS240
 #include "game/camera.h"
+#include "game/bg.h"
+#include "lib/collision.h"
 #endif
 
 #define WALLHITTYPE_SOFT   0
@@ -34,6 +36,7 @@
 #define IS_BLOOD_DROP(texnum) (texnum >= WALLHITTEX_BLOOD4 && texnum <= WALLHITTEX_BLOOD4)
 
 #ifndef PLATFORM_N64
+#include "system.h" // MOD: sysLogPrintf (the decal test's log)
 // Keep Depot's stored marks and bound the draw work in its dense firefights.
 enum {
 	WALLHIT_BG_VIEW_BUDGET = 384,
@@ -41,12 +44,30 @@ enum {
 	WALLHIT_BG_LAYER_BUDGET = 96,
 	WALLHIT_PROP_LAYER_BUDGET = 48,
 };
+// MOD: decal reserve - decals stop when this much of the frame's display list and vertex memory is
+// left, for everything drawn after them (the other rooms, props, characters, effects, the HUD). With
+// the limit off a level can hold millions of decals, and drawing them all ran the frame's display
+// list to its end (the --selftest-decals crash: "Unknown GBI opcode", with the list 18 KB over).
+// (the characters, ragdolls and effects drawn after the decals flickered, or dropped out, with the decals
+// up to 96 KB of the end: a crowd of them takes a megabyte or more of vertices)
+#define WALLHIT_GFX_RESERVE 131072         // commands (1 MB)
+#define WALLHIT_VTX_RESERVE (1536 * 1024)  // bytes
+// MOD: decal draw limit - the most decals drawn in one view of one frame (the frame's display list and
+// vertex memory are sized for this many: DECALS_EXTRA_GFX/VTX, video.h); the rest of the rooms' decals
+// wait for a frame they're nearer the list's front in. Was no limit but the memory
+#define WALLHIT_DRAW_LIMIT 10000
+#define WALLHIT_GROW_VTX_RESERVE (2048 * 1024) // bytes: growing decals stop here, before drawing's own reserve
+
 static s32 g_WallhitBgDrawsLeft = WALLHIT_BG_VIEW_BUDGET;
 static s32 g_WallhitPropDrawsLeft = WALLHIT_PROP_VIEW_BUDGET;
 static bool g_WallhitUseDrawBudget;
 
+void decalClipFrameStart(void); // MOD: decalclip.c - the decals drawn counter
+s32 decalClipDrawnThisFrame(void);
+
 void wallhitBeginViewport(void)
 {
+	decalClipFrameStart();
 	const char *levelname = gelevelsName(g_Vars.stagenum);
 	g_WallhitUseDrawBudget = levelname && strcmp(levelname, "Depot") == 0;
 	g_WallhitBgDrawsLeft = WALLHIT_BG_VIEW_BUDGET;
@@ -162,6 +183,7 @@ static void wallhitGrow(s32 wanted)
 		g_Wallhits[i].objprop = NULL;
 		g_Wallhits[i].vertices2 = NULL;
 		g_Wallhits[i].localnext = NULL;
+		g_Wallhits[i].localprev = NULL;
 
 		g_WallhitsNumFree++;
 
@@ -173,95 +195,133 @@ static void wallhitGrow(s32 wanted)
 }
 #endif
 
+#ifndef PLATFORM_N64
+// MOD: wallhit perf - decals that still change (growing, fading, expanding) are kept in a list of
+// their own, so wallhitsTick() walks those and not every slot of a pool that can hold millions
+// (a settled decal is finished once, when it comes off the list). Entries remember their place
+// (animslot, 1-based, 0: not on it) so one comes off in O(1) by swapping the last into its place.
+// The decals on props are kept the same way (propslot): wallhitsRecolour() visits those and the
+// lists of the rooms whose light changed, not every slot.
+static struct wallhit **g_WallhitsAnim = NULL;
+static s32 g_WallhitsAnimCount = 0;
+static s32 g_WallhitsAnimCap = 0;
+static struct wallhit **g_WallhitsOnProps = NULL;
+static s32 g_WallhitsOnPropsCount = 0;
+static s32 g_WallhitsOnPropsCap = 0;
+
+static bool wallhitListAdd(struct wallhit ***list, s32 *count, s32 *cap)
+{
+	if (*count >= *cap) {
+		s32 newcap = *cap ? *cap * 2 : 1024;
+		struct wallhit **grown = (struct wallhit **)realloc(*list, (size_t)newcap * sizeof(struct wallhit *));
+
+		if (grown == NULL) {
+			return false;
+		}
+
+		*list = grown;
+		*cap = newcap;
+	}
+
+	return true;
+}
+
+static void wallhitAnimAdd(struct wallhit *wallhit)
+{
+	if (wallhit->animslot != 0 || !wallhitListAdd(&g_WallhitsAnim, &g_WallhitsAnimCount, &g_WallhitsAnimCap)) {
+		return;
+	}
+
+	g_WallhitsAnim[g_WallhitsAnimCount++] = wallhit;
+	wallhit->animslot = g_WallhitsAnimCount;
+}
+
+static void wallhitAnimRemove(struct wallhit *wallhit)
+{
+	s32 index = wallhit->animslot - 1;
+
+	if (index < 0 || index >= g_WallhitsAnimCount) {
+		wallhit->animslot = 0;
+		return;
+	}
+
+	g_WallhitsAnim[index] = g_WallhitsAnim[--g_WallhitsAnimCount];
+	g_WallhitsAnim[index]->animslot = index + 1;
+	wallhit->animslot = 0;
+}
+
+static void wallhitPropAdd(struct wallhit *wallhit)
+{
+	if (wallhit->propslot != 0 || !wallhitListAdd(&g_WallhitsOnProps, &g_WallhitsOnPropsCount, &g_WallhitsOnPropsCap)) {
+		return;
+	}
+
+	g_WallhitsOnProps[g_WallhitsOnPropsCount++] = wallhit;
+	wallhit->propslot = g_WallhitsOnPropsCount;
+}
+
+static void wallhitPropRemove(struct wallhit *wallhit)
+{
+	s32 index = wallhit->propslot - 1;
+
+	if (index < 0 || index >= g_WallhitsOnPropsCount) {
+		wallhit->propslot = 0;
+		return;
+	}
+
+	g_WallhitsOnProps[index] = g_WallhitsOnProps[--g_WallhitsOnPropsCount];
+	g_WallhitsOnProps[index]->propslot = index + 1;
+	wallhit->propslot = 0;
+}
+
+// wallhitreset.c: a new stage has a new pool, none of the old entries is valid
+void wallhitListsReset(void)
+{
+	g_WallhitsAnimCount = 0;
+	g_WallhitsOnPropsCount = 0;
+}
+#endif
+
 void wallhitFree(struct wallhit *wallhit)
 {
-	struct wallhit *iter;
 	s32 i;
 
 	wallhit->timermax = 0;
 	wallhit->timercur = 0;
 	wallhit->inuse = false;
 
-	// Update the global list
-	if (wallhit == g_ActiveWallhits) {
-		g_ActiveWallhits = wallhit->globalnext;
-		wallhit->globalnext = NULL;
-	} else {
-		iter = g_ActiveWallhits;
+#ifndef PLATFORM_N64
+	wallhitAnimRemove(wallhit); // MOD: wallhit perf
+	wallhitPropRemove(wallhit);
+#endif
 
-		while (wallhit != iter->globalnext) {
-			iter = iter->globalnext;
-		}
-
-		iter->globalnext = wallhit->globalnext;
-	}
-
+	// MOD: wallhit perf - there is no list of the active decals any more (nothing read it; taking
+	// one off walked it from the start): a freed decal only goes on the free list
 	wallhit->globalnext = g_FreeWallhits;
 	g_FreeWallhits = wallhit;
 
-	// Update the room/prop's wallhit list
-	if (wallhit->objprop == NULL) {
-		if (wallhit->xlu) {
-			if (wallhit == g_Rooms[wallhit->roomnum].xluwallhits) {
-				g_Rooms[wallhit->roomnum].xluwallhits = wallhit->localnext;
-			} else {
-				iter = g_Rooms[wallhit->roomnum].xluwallhits;
+	// Update the room/prop's wallhit list (MOD: wallhit perf - doubly linked: off in O(1))
+	{
+		struct wallhit **head;
 
-				while (wallhit != iter->localnext) {
-					iter = iter->localnext;
-				}
-
-				iter->localnext = wallhit->localnext;
-			}
-
-			wallhit->localnext = NULL;
+		if (wallhit->objprop == NULL) {
+			head = wallhit->xlu ? &g_Rooms[wallhit->roomnum].xluwallhits : &g_Rooms[wallhit->roomnum].opawallhits;
 		} else {
-			if (wallhit == g_Rooms[wallhit->roomnum].opawallhits) {
-				g_Rooms[wallhit->roomnum].opawallhits = wallhit->localnext;
-			} else {
-				iter = g_Rooms[wallhit->roomnum].opawallhits;
-
-				while (wallhit != iter->localnext) {
-					iter = iter->localnext;
-				}
-
-				iter->localnext = wallhit->localnext;
-			}
-
-			wallhit->localnext = NULL;
+			head = wallhit->xlu ? &wallhit->objprop->xluwallhits : &wallhit->objprop->opawallhits;
 		}
-	} else {
-		struct prop *prop = wallhit->objprop;
 
-		if (wallhit->xlu) {
-			if (wallhit == prop->xluwallhits) {
-				prop->xluwallhits = wallhit->localnext;
-			} else {
-				iter = prop->xluwallhits;
-
-				while (wallhit != iter->localnext) {
-					iter = iter->localnext;
-				}
-
-				iter->localnext = wallhit->localnext;
-			}
-
-			wallhit->localnext = NULL;
-		} else {
-			if (wallhit == prop->opawallhits) {
-				prop->opawallhits = wallhit->localnext;
-			} else {
-				iter = prop->opawallhits;
-
-				while (wallhit != iter->localnext) {
-					iter = iter->localnext;
-				}
-
-				iter->localnext = wallhit->localnext;
-			}
-
-			wallhit->localnext = NULL;
+		if (wallhit->localprev != NULL) {
+			wallhit->localprev->localnext = wallhit->localnext;
+		} else if (*head == wallhit) {
+			*head = wallhit->localnext;
 		}
+
+		if (wallhit->localnext != NULL) {
+			wallhit->localnext->localprev = wallhit->localprev;
+		}
+
+		wallhit->localnext = NULL;
+		wallhit->localprev = NULL;
 	}
 
 	wallhit->objprop = NULL;
@@ -337,6 +397,10 @@ void wallhitFade(struct wallhit *wallhit, u32 arg1)
 		}
 
 		wallhit->fading = true;
+
+#ifndef PLATFORM_N64
+		wallhitAnimAdd(wallhit); // MOD: wallhit perf - it fades from here
+#endif
 
 		g_WallhitsNumSettled--;
 		g_WallhitsNumUsed++;
@@ -570,12 +634,15 @@ void wallhitsTick(void)
 		}
 	}
 
-	wallhit = g_Wallhits;
-
-	for (i = 0; i < g_WallhitsMax; i++, wallhit++) {
+	// MOD: wallhit perf - only the decals still changing (from the end: one that settles or is
+	// freed has the last one swapped into its place, which was done this tick already)
+	for (i = g_WallhitsAnimCount - 1; i >= 0; i--) {
 		f32 f0 = sp12c;
 
+		wallhit = g_WallhitsAnim[i];
+
 		if (!wallhit->inuse) {
+			wallhitAnimRemove(wallhit);
 			continue;
 		}
 
@@ -626,6 +693,16 @@ void wallhitsTick(void)
 					f30 = (1.0f - frac) * sinf(tmp);
 					f22 = 1.0f - tmp + 0.6f;
 
+#ifndef PLATFORM_N64
+					// MOD: decal reserve - a growing decal takes 4 vertices from the frame's memory
+					// every tick; with huge numbers of them growing at once that ran the frame's
+					// vertex memory out (--selftest-decals). Out of room, it's drawn at its full
+					// size (vertices2 NULL) and left its colour as it was
+					if (gfxGetFreeVtx() < WALLHIT_GROW_VTX_RESERVE) {
+						wallhit->vertices2 = NULL;
+						goto growskipped;
+					}
+#endif
 					wallhit->vertices2 = gfxAllocateVertices(4);
 
 					midx = var800845dc.x; \
@@ -675,6 +752,7 @@ void wallhitsTick(void)
 						wallhit->vertices2[j2].colour = wallhit->vertices[j].colour;
 					}
 
+					growskipped:
 					f24 *= 2.0f;
 
 					if (f24 > 1.0f) {
@@ -713,6 +791,11 @@ void wallhitsTick(void)
 		}
 
 		wallhit->unk6f_05 = true;
+
+		// Settled: finished above (full alpha, no expanding vertices), nothing left to tick
+		if (wallhit->timermax == 0) {
+			wallhitAnimRemove(wallhit);
+		}
 	}
 }
 
@@ -915,33 +998,31 @@ void wallhitCreateWith20Args(struct coord *relpos, struct coord *arg1, struct co
 		// Remove the head of the free list and prepend it to the active list
 		wallhit = g_FreeWallhits;
 		g_FreeWallhits = wallhit->globalnext;
-		wallhit->globalnext = g_ActiveWallhits;
-		g_ActiveWallhits = wallhit;
+		wallhit->globalnext = NULL; // MOD: wallhit perf - no list of active decals
 
 		wallhit->xlu = xlu;
 		wallhit->localnext = NULL;
+		wallhit->localprev = NULL;
 
 		// Prepend to the prop-local or room-local list
-		if (objprop != NULL) {
-			if (xlu) {
-				wallhit->localnext = objprop->xluwallhits;
-				objprop->xluwallhits = wallhit;
+		{
+			struct wallhit **head;
+
+			if (objprop != NULL) {
+				head = xlu ? &objprop->xluwallhits : &objprop->opawallhits;
+				wallhit->objprop = objprop;
 			} else {
-				wallhit->localnext = objprop->opawallhits;
-				objprop->opawallhits = wallhit;
+				head = xlu ? &g_Rooms[room].xluwallhits : &g_Rooms[room].opawallhits;
+				wallhit->objprop = NULL;
 			}
 
-			wallhit->objprop = objprop;
-		} else {
-			if (xlu) {
-				wallhit->localnext = g_Rooms[room].xluwallhits;
-				g_Rooms[room].xluwallhits = wallhit;
-			} else {
-				wallhit->localnext = g_Rooms[room].opawallhits;
-				g_Rooms[room].opawallhits = wallhit;
+			wallhit->localnext = *head;
+
+			if (*head != NULL) {
+				(*head)->localprev = wallhit; // MOD: wallhit perf
 			}
 
-			wallhit->objprop = NULL;
+			*head = wallhit;
 		}
 
 		sp1ac.f[0] = relpos->x;
@@ -1150,7 +1231,17 @@ void wallhitCreateWith20Args(struct coord *relpos, struct coord *arg1, struct co
 		wallhit->expanding = true;
 		wallhit->timerspeed = timerspeed ? timerspeed : 8;
 		wallhit->createdframe = g_Vars.lvframenum;
-		wallhit->unk6f_05 = false;
+		// MOD: wallhit perf - one with a timer is made drawable by its first tick (it grows in);
+		// one without is already as that tick leaves it (full alpha), so it is drawable now
+		wallhit->unk6f_05 = wallhit->timermax == 0;
+
+		if (wallhit->timermax != 0) {
+			wallhitAnimAdd(wallhit);
+		}
+
+		if (objprop != NULL) {
+			wallhitPropAdd(wallhit);
+		}
 
 		for (i = 0; i < ARRAYCOUNT(sp17c); i++) {
 			struct coord sp58;
@@ -1413,7 +1504,8 @@ Gfx *wallhitRenderOpaBgHits(s32 roomnum, Gfx *gdl)
 #endif
 #ifndef PLATFORM_N64
 		// MOD: split-screen decals - never past the frame's display list or vertex memory
-		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+		if (gfxGetFreeGfx(gdl) < WALLHIT_GFX_RESERVE || gfxGetFreeVtx() < WALLHIT_VTX_RESERVE
+				|| decalClipDrawnThisFrame() >= WALLHIT_DRAW_LIMIT) {
 			break;
 		}
 #endif
@@ -1529,7 +1621,8 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 #endif
 #ifndef PLATFORM_N64
 		// MOD: split-screen decals - never past the frame's display list or vertex memory
-		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+		if (gfxGetFreeGfx(gdl) < WALLHIT_GFX_RESERVE || gfxGetFreeVtx() < WALLHIT_VTX_RESERVE
+				|| decalClipDrawnThisFrame() >= WALLHIT_DRAW_LIMIT) {
 			break;
 		}
 #endif
@@ -1610,14 +1703,25 @@ Gfx *wallhitRenderXluBgHits(s32 roomnum, Gfx *gdl)
 
 static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu);
 
+// MOD: the time the decal drawing takes (building their display lists), for the perf log: cumulative microseconds
+static u64 g_WallhitRenderUs;
+
+u64 wallhitRenderMicroseconds(void)
+{
+	return g_WallhitRenderUs;
+}
+
 // MOD: decal edge clamp - wallhits on props are clamped too
 Gfx *wallhitRenderPropHits(Gfx *gdl, struct prop *prop, bool xlu)
 {
+	const u64 t0 = sysGetMicroseconds();
+
 	gSPDecalClampEXT(gdl++, true);
 	gSPPropMaskEXT(gdl++, G_PROPMASK_USE); // MOD: object decals - on the object's own pixels only
 	gdl = wallhitRenderPropHitsInner(gdl, prop, xlu);
 	gSPPropMaskEXT(gdl++, G_PROPMASK_OFF);
 	gSPDecalClampEXT(gdl++, false);
+	g_WallhitRenderUs += sysGetMicroseconds() - t0;
 
 	return gdl;
 }
@@ -1659,7 +1763,8 @@ static Gfx *wallhitRenderPropHitsInner(Gfx *gdl, struct prop *prop, bool xlu)
 	while (wallhit) {
 #ifndef PLATFORM_N64
 		// MOD: split-screen decals - never past the frame's display list or vertex memory
-		if (gfxGetFreeGfx(gdl) < 64 || gfxGetFreeVtx() < 256) {
+		if (gfxGetFreeGfx(gdl) < WALLHIT_GFX_RESERVE || gfxGetFreeVtx() < WALLHIT_VTX_RESERVE
+				|| decalClipDrawnThisFrame() >= WALLHIT_DRAW_LIMIT) {
 			break;
 		}
 #endif
@@ -1759,6 +1864,8 @@ Gfx *wallhitRenderBgHits(s32 roomnum, Gfx *gdl)
 		return gdl;
 	}
 #endif
+	const u64 t0 = sysGetMicroseconds();
+
 	gSPDecalClampEXT(gdl++, true); // MOD: decal edge clamp
 
 	if (g_Rooms[roomnum].opawallhits != NULL) {
@@ -1770,72 +1877,86 @@ Gfx *wallhitRenderBgHits(s32 roomnum, Gfx *gdl)
 	}
 
 	gSPDecalClampEXT(gdl++, false); // MOD: decal edge clamp
+	g_WallhitRenderUs += sysGetMicroseconds() - t0;
 
 	return gdl;
 }
 
+// MOD: wallhit perf - one decal in a room whose light changed (room > 0), as wallhitsRecolour() did
+// for every slot
+static void wallhitRecolourOne(struct wallhit *wallhit, s32 room)
+{
+	f32 r = g_Rooms[room].highlightfrac_r;
+	f32 g = g_Rooms[room].highlightfrac_g;
+	f32 b = g_Rooms[room].highlightfrac_b;
+	s32 j;
+
+#ifndef PLATFORM_N64
+	// MOD: split-screen night vision - recoloured as the room's light changes: with the
+	// room's own light and flash in split screen, not the goggles' of the player whose
+	// turn worked the room's light out (as when made: wallhitCreateWith...)
+	if (PLAYERCOUNT() > 1 && g_Rooms[room].lightop != LIGHTOP_HIGHLIGHT) {
+		s32 brightness = g_Rooms[room].br_flash + g_Rooms[room].br_settled_regional;
+
+		r = g = b = (brightness > 255 ? 255 : brightness < 0 ? 0 : brightness) * (1.0f / 255.0f);
+	}
+#endif
+
+	for (j = 0; j < ARRAYCOUNT(wallhit->basecolours); j++) {
+		wallhit->finalcolours[j].r = wallhit->basecolours[j].r * r;
+		wallhit->finalcolours[j].g = wallhit->basecolours[j].g * g;
+		wallhit->finalcolours[j].b = wallhit->basecolours[j].b * b;
+	}
+}
+
+/**
+ * Called when room lighting has changed: the decals in the rooms flagged ROOMFLAG_NEEDRESHADE are
+ * recoloured, those on the level from the room's own lists and those on props from the list of
+ * them (a prop's decals follow the first of the rooms it is in that changed).
+ */
 void wallhitsRecolour(void)
 {
 	s32 i;
 	s32 j;
-	u32 stack;
-	struct wallhit *wallhit;
-	f32 r;
-	f32 g;
-	f32 b;
 
-	for (i = 0, wallhit = g_Wallhits; i < g_WallhitsMax; i++) {
-		if (wallhit->roomnum > 0) {
-			s32 room = -1;
+	if (g_WallhitsMax == 0 || g_Wallhits == NULL) {
+		return;
+	}
 
-			if (wallhit->objprop != NULL) {
-				struct prop *prop = wallhit->objprop;
+	for (i = 1; i < g_Vars.roomcount; i++) {
+		struct wallhit *wallhit;
 
-				while (prop->parent) {
-					prop = prop->parent;
-				}
-
-				for (j = 0; prop->rooms[j] != -1; j++) {
-					if (g_Rooms[prop->rooms[j]].flags & ROOMFLAG_NEEDRESHADE) {
-						room = prop->rooms[j];
-
-						r = g_Rooms[room].highlightfrac_r;
-						g = g_Rooms[room].highlightfrac_g;
-						b = g_Rooms[room].highlightfrac_b;
-						break;
-					}
-				}
-			} else {
-				if (g_Rooms[wallhit->roomnum].flags & ROOMFLAG_NEEDRESHADE) {
-					room = wallhit->roomnum;
-
-					r = g_Rooms[room].highlightfrac_r;
-					g = g_Rooms[room].highlightfrac_g;
-					b = g_Rooms[room].highlightfrac_b;
-				}
-			}
-
-#ifndef PLATFORM_N64
-			// MOD: split-screen night vision - recoloured as the room's light changes: with the
-			// room's own light and flash in split screen, not the goggles' of the player whose
-			// turn worked the room's light out (as when made: wallhitCreateWith...)
-			if (room > 0 && PLAYERCOUNT() > 1 && g_Rooms[room].lightop != LIGHTOP_HIGHLIGHT) {
-				s32 brightness = g_Rooms[room].br_flash + g_Rooms[room].br_settled_regional;
-
-				r = g = b = (brightness > 255 ? 255 : brightness < 0 ? 0 : brightness) * (1.0f / 255.0f);
-			}
-#endif
-
-			if (room > 0) {
-				for (j = 0; j < ARRAYCOUNT(wallhit->basecolours); j++) {
-					wallhit->finalcolours[j].r = wallhit->basecolours[j].r * r;
-					wallhit->finalcolours[j].g = wallhit->basecolours[j].g * g;
-					wallhit->finalcolours[j].b = wallhit->basecolours[j].b * b;
-				}
-			}
+		if (!(g_Rooms[i].flags & ROOMFLAG_NEEDRESHADE)) {
+			continue;
 		}
 
-		wallhit++;
+		for (wallhit = g_Rooms[i].opawallhits; wallhit; wallhit = wallhit->localnext) {
+			wallhitRecolourOne(wallhit, i);
+		}
+
+		for (wallhit = g_Rooms[i].xluwallhits; wallhit; wallhit = wallhit->localnext) {
+			wallhitRecolourOne(wallhit, i);
+		}
+	}
+
+	for (i = 0; i < g_WallhitsOnPropsCount; i++) {
+		struct wallhit *wallhit = g_WallhitsOnProps[i];
+		struct prop *prop = wallhit->objprop;
+
+		if (prop == NULL || wallhit->roomnum <= 0) {
+			continue;
+		}
+
+		while (prop->parent) {
+			prop = prop->parent;
+		}
+
+		for (j = 0; prop->rooms[j] != -1; j++) {
+			if (g_Rooms[prop->rooms[j]].flags & ROOMFLAG_NEEDRESHADE) {
+				wallhitRecolourOne(wallhit, prop->rooms[j]);
+				break;
+			}
+		}
 	}
 }
 
@@ -1892,3 +2013,416 @@ Gfx *wallhit0f141814(Gfx *gdl, s32 arg1)
 {
 	return gdl;
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: decal regression test (modstress.c, --selftest-decals): finds surfaces over the whole level and
+ * makes decals on them by the game's own wallhitCreateWith20Args(), up to a million and more.
+ *
+ * wallhitTestScout() collects surface samples: a floor under a random point of a random room (the
+ * collision floor, which every room has, loaded or not) and a wall by a ray along the level's own
+ * geometry (rooms whose geometry is loaded). wallhitTestSpawn() makes decals on random samples,
+ * a little off each so they are spread over the surface and not piled on one spot.
+ */
+#define WH_TEST_MAXSAMPLES 20000
+
+static struct whsample {
+	f32 pos[3];
+	f32 n[3];
+	s16 room;
+} *g_WhSamples = NULL;
+
+static s32 g_WhNumSamples = 0;
+static s32 g_WhFreeCursor = 0;
+static f32 g_WhSizeScale = 1.0f; // --decals-play: bigger decals, to see them
+static f32 g_WhCx = 0.0f, g_WhCz = 0.0f, g_WhRadius = 0.0f; // > 0: only this far (x, z) from the centre
+static s32 g_WhOnlyRoom = 0; // > 0: only this room is scouted (--decals-play: the room the player is in)
+
+static f32 whRand01(void)
+{
+	return (rngRandom() & 0xffff) / 65536.0f;
+}
+
+s32 wallhitTestScout(s32 attempts)
+{
+	s32 i;
+
+	if (g_WhSamples == NULL) {
+		g_WhSamples = (struct whsample *)malloc(sizeof(struct whsample) * WH_TEST_MAXSAMPLES);
+		g_WhNumSamples = 0;
+	}
+
+	if (g_WhSamples == NULL || g_Vars.roomcount < 2) {
+		return 0;
+	}
+
+	for (i = 0; i < attempts && g_WhNumSamples < (g_WhOnlyRoom > 0 ? 6000 : WH_TEST_MAXSAMPLES); i++) {
+		s32 room = g_WhOnlyRoom > 0 ? g_WhOnlyRoom : 1 + (s32)(rngRandom() % (u32)(g_Vars.roomcount - 1));
+		struct room *r = &g_Rooms[room];
+		struct coord pos;
+		struct whsample *smp;
+
+		if (r->bbmax[0] <= r->bbmin[0] || r->bbmax[2] <= r->bbmin[2]) {
+			continue;
+		}
+
+		{
+			f32 x0 = r->bbmin[0], x1 = r->bbmax[0], z0 = r->bbmin[2], z1 = r->bbmax[2];
+
+			if (g_WhRadius > 0.0f) {
+				// (around the player: the room's whole box can be a hundred metres across)
+				if (x0 < g_WhCx - g_WhRadius) x0 = g_WhCx - g_WhRadius;
+				if (x1 > g_WhCx + g_WhRadius) x1 = g_WhCx + g_WhRadius;
+				if (z0 < g_WhCz - g_WhRadius) z0 = g_WhCz - g_WhRadius;
+				if (z1 > g_WhCz + g_WhRadius) z1 = g_WhCz + g_WhRadius;
+
+				if (x1 <= x0 || z1 <= z0) {
+					continue;
+				}
+			}
+
+			pos.x = x0 + whRand01() * (x1 - x0);
+			pos.y = r->bbmax[1];
+			pos.z = z0 + whRand01() * (z1 - z0);
+		}
+
+		if ((i & 1) == 0) {
+			// a floor
+			RoomNum rooms[2];
+			struct coord floor = pos;
+			struct coord n = {0, 0, 0};
+			struct prop *floorprop = NULL;
+			RoomNum found;
+
+			rooms[0] = room;
+			rooms[1] = -1;
+			found = cdFindFloorRoomYColourNormalPropAtPos(&pos, rooms, &floor.y, NULL, &n, &floorprop);
+
+			if (found <= 0 || found >= g_Vars.roomcount || floorprop != NULL
+					|| floor.y > r->bbmax[1] + 1.0f || floor.y < r->bbmin[1] - 1.0f) {
+				continue;
+			}
+
+			if (n.x == 0.0f && n.y == 0.0f && n.z == 0.0f) {
+				n.y = 1.0f;
+			}
+
+			if (n.y < 0.0f) {
+				n.x = -n.x;
+				n.y = -n.y;
+				n.z = -n.z;
+			}
+
+			if (n.y < 0.5f) {
+				continue;
+			}
+
+			smp = &g_WhSamples[g_WhNumSamples++];
+			smp->pos[0] = floor.x;
+			smp->pos[1] = floor.y + 0.5f;
+			smp->pos[2] = floor.z;
+			smp->n[0] = n.x;
+			smp->n[1] = n.y;
+			smp->n[2] = n.z;
+			smp->room = found;
+		} else if (r->vtxbatches != NULL) {
+			// a wall: a ray along the room's own geometry
+			struct hitthing hit;
+			struct coord from = pos;
+			struct coord to;
+			f32 angle = whRand01() * 6.2831853f;
+			f32 dx = cosf(angle);
+			f32 dz = sinf(angle);
+			f32 dot;
+
+			from.y = r->bbmin[1] + whRand01() * (r->bbmax[1] - r->bbmin[1]);
+			to.x = from.x + dx * 400.0f;
+			to.y = from.y;
+			to.z = from.z + dz * 400.0f;
+
+			if (!bgTestHitInRoom(&from, &to, room, &hit) || hit.unk0c.y > 0.5f || hit.unk0c.y < -0.5f) {
+				continue;
+			}
+
+			dot = hit.unk0c.x * dx + hit.unk0c.z * dz;
+			smp = &g_WhSamples[g_WhNumSamples++];
+			smp->pos[0] = hit.pos.x;
+			smp->pos[1] = hit.pos.y;
+			smp->pos[2] = hit.pos.z;
+			smp->n[0] = dot > 0.0f ? -hit.unk0c.x : hit.unk0c.x;
+			smp->n[1] = dot > 0.0f ? -hit.unk0c.y : hit.unk0c.y;
+			smp->n[2] = dot > 0.0f ? -hit.unk0c.z : hit.unk0c.z;
+			smp->room = room;
+		}
+	}
+
+	return g_WhNumSamples;
+}
+
+void wallhitTestSetSize(f32 scale)
+{
+	g_WhSizeScale = scale;
+}
+
+/** How many decals (opaque and translucent) are in a room, for the play mode's counter. */
+s32 wallhitTestRoomCount(s32 room)
+{
+	struct wallhit *w;
+	s32 total = 0;
+
+	if (room <= 0 || room >= g_Vars.roomcount) {
+		return 0;
+	}
+
+	for (w = g_Rooms[room].opawallhits; w != NULL && total < (1 << 22); w = w->localnext) {
+		total++;
+	}
+
+	for (w = g_Rooms[room].xluwallhits; w != NULL && total < (1 << 22); w = w->localnext) {
+		total++;
+	}
+
+	return total;
+}
+
+/** Logs what the decals of room are like: how many, how many drawable, their alpha, how near the eye. */
+void wallhitTestDescribe(s32 room, const struct coord *eye)
+{
+	s32 layer;
+
+	if (room <= 0 || room >= g_Vars.roomcount) {
+		return;
+	}
+
+	for (layer = 0; layer < 2; layer++) {
+		struct wallhit *w = layer ? g_Rooms[room].xluwallhits : g_Rooms[room].opawallhits;
+		s32 total = 0, drawable = 0, visiblealpha = 0, within500 = 0, within2000 = 0, onprop = 0;
+		f32 nearest = 1e9f;
+		struct wallhit *nw = NULL;
+
+		for (; w != NULL && total < (1 << 22); w = w->localnext) {
+			f32 dx = w->relpos.x - eye->x, dy = w->relpos.y - eye->y, dz = w->relpos.z - eye->z;
+			f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+
+			total++;
+
+			if (w->inuse && w->unk6f_05) {
+				drawable++;
+			}
+
+			if (w->finalcolours[0].a > 0) {
+				visiblealpha++;
+			}
+
+			if (w->vertices2 != NULL) {
+				onprop++;
+			}
+
+			if (d < 500.0f) {
+				within500++;
+			}
+
+			if (d < 2000.0f) {
+				within2000++;
+			}
+
+			if (d < nearest) {
+				nearest = d;
+				nw = w;
+			}
+		}
+
+		{
+			// the newest (the head of the list): how far from the eye, and where
+			struct wallhit *h = layer ? g_Rooms[room].xluwallhits : g_Rooms[room].opawallhits;
+			struct coord *rp = roomGetPosPtr(room);
+			f32 sum = 0.0f, mn = 1e9f, mx = 0.0f;
+			s32 k = 0;
+
+			if (h != NULL) {
+				for (; h != NULL && k < 200; h = h->localnext, k++) {
+					f32 dx = h->relpos.x - eye->x, dy = h->relpos.y - eye->y, dz = h->relpos.z - eye->z;
+					f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+
+					sum += d;
+					mn = d < mn ? d : mn;
+					mx = d > mx ? d : mx;
+				}
+
+				h = layer ? g_Rooms[room].xluwallhits : g_Rooms[room].opawallhits;
+				sysLogPrintf(LOG_NOTE, "DECALS PLAY: room %d %s: the newest %d are %.0f to %.0f from the eye (%.0f avg); newest at %.0f %.0f %.0f (relpos), room at %.0f %.0f %.0f, eye %.0f %.0f %.0f",
+						room, layer ? "xlu" : "opa", k, mn, mx, sum / (k ? k : 1), h->relpos.x, h->relpos.y, h->relpos.z,
+						rp->x, rp->y, rp->z, eye->x, eye->y, eye->z);
+			}
+		}
+
+		if (total > 0 && nw != NULL) {
+			sysLogPrintf(LOG_NOTE, "DECALS PLAY: room %d %s: %d decals, %d drawable, %d with alpha, %d growing, %d within 5 m, %d within 20 m; nearest %.0f away (tex %d, alpha %d, base alpha %d, inuse %d, fading %d, size %.0f)",
+					room, layer ? "xlu" : "opa", total, drawable, visiblealpha, onprop, within500, within2000, nearest,
+					nw->texturenum, nw->finalcolours[0].a, nw->basecolours[0].a, nw->inuse, nw->fading,
+					sqrtf((nw->vertices[0].x - nw->vertices[2].x) * (nw->vertices[0].x - nw->vertices[2].x)
+							+ (nw->vertices[0].y - nw->vertices[2].y) * (nw->vertices[0].y - nw->vertices[2].y)
+							+ (nw->vertices[0].z - nw->vertices[2].z) * (nw->vertices[0].z - nw->vertices[2].z)));
+		} else {
+			sysLogPrintf(LOG_NOTE, "DECALS PLAY: room %d %s: no decals", room, layer ? "xlu" : "opa");
+		}
+	}
+}
+
+/** Scouts only room (> 0) from now on, from no samples; 0: the whole level again. */
+void wallhitTestSetRoom(s32 room, f32 cx, f32 cz, f32 radius)
+{
+	g_WhOnlyRoom = (room > 0 && room < g_Vars.roomcount) ? room : 0;
+	g_WhCx = cx;
+	g_WhCz = cz;
+	g_WhRadius = radius;
+	g_WhNumSamples = 0;
+}
+
+/** Makes count decals (every timeredper-th one with a grow-in timer, 0: none); returns how many were made. */
+s32 wallhitTestSpawn(s32 count, s32 timeredper)
+{
+	const u32 before = g_WallhitsNumSettled + g_WallhitsNumUsed;
+	s32 i;
+
+	if (g_WhSamples == NULL || g_WhNumSamples <= 0) {
+		return 0;
+	}
+
+	wallhitChooseBloodColour(NULL);
+
+	for (i = 0; i < count; i++) {
+		const struct whsample *smp = &g_WhSamples[rngRandom() % (u32)g_WhNumSamples];
+		struct coord relpos;
+		struct coord n;
+		struct coord t1;
+		struct coord t2;
+		f32 a = (whRand01() - 0.5f) * 50.0f;
+		f32 b = (whRand01() - 0.5f) * 50.0f;
+		f32 len;
+		f32 width = (4.0f + whRand01() * 10.0f) * g_WhSizeScale;
+		f32 height = (4.0f + whRand01() * 10.0f) * g_WhSizeScale;
+		s16 texnum = WALLHITTEX_BLOOD1 + (rngRandom() % 3);
+		u32 timermax = (timeredper > 0 && i % timeredper == 0) ? TICKS(100) : 0;
+
+		n.x = smp->n[0];
+		n.y = smp->n[1];
+		n.z = smp->n[2];
+
+		// two directions along the surface
+		if (n.y > 0.9f || n.y < -0.9f) {
+			t1.x = 1.0f; t1.y = 0.0f; t1.z = 0.0f;
+		} else {
+			t1.x = 0.0f; t1.y = 1.0f; t1.z = 0.0f;
+		}
+
+		t2.x = n.y * t1.z - n.z * t1.y;
+		t2.y = n.z * t1.x - n.x * t1.z;
+		t2.z = n.x * t1.y - n.y * t1.x;
+		len = sqrtf(t2.x * t2.x + t2.y * t2.y + t2.z * t2.z);
+
+		if (len < 0.0001f) {
+			continue;
+		}
+
+		t2.x /= len; t2.y /= len; t2.z /= len;
+		t1.x = n.y * t2.z - n.z * t2.y;
+		t1.y = n.z * t2.x - n.x * t2.z;
+		t1.z = n.x * t2.y - n.y * t2.x;
+
+		relpos.x = smp->pos[0] + t1.x * a + t2.x * b;
+		relpos.y = smp->pos[1] + t1.y * a + t2.y * b;
+		relpos.z = smp->pos[2] + t1.z * a + t2.z * b;
+
+		wallhitCreateWith20Args(&relpos, &n, NULL, NULL, NULL, texnum, smp->room, NULL, NULL,
+				0, 0, NULL, width, height, 0xc0, 0xff, rngRandom() % 360, timermax, 0, false);
+	}
+
+	return (s32)(g_WallhitsNumSettled + g_WallhitsNumUsed - before);
+}
+
+/**
+ * The room lists, walked both ways: returns how many decals they hold, and counts a decal that is
+ * not in use, in the wrong room, or whose localprev is not the one before it as a fault in *faults.
+ * *slots is how many slots of the pool are in use.
+ */
+s32 wallhitTestCheckLists(s32 *faults, s32 *slots)
+{
+	s32 total = 0;
+	s32 bad = 0;
+	s32 room;
+	s32 i;
+
+	for (room = 1; room < g_Vars.roomcount; room++) {
+		s32 layer;
+
+		for (layer = 0; layer < 2; layer++) {
+			struct wallhit *prev = NULL;
+			struct wallhit *w = layer ? g_Rooms[room].xluwallhits : g_Rooms[room].opawallhits;
+			s32 guard = 0;
+
+			for (; w != NULL && guard < (1 << 23); w = w->localnext, guard++) {
+				if (w->localprev != prev || !w->inuse || w->roomnum != room || (s32)w->xlu != layer) {
+					bad++;
+				}
+
+				prev = w;
+				total++;
+			}
+
+			if (guard >= (1 << 23)) {
+				bad++; // a loop
+			}
+		}
+	}
+
+	if (slots) {
+		s32 used = 0;
+
+		for (i = 0; i < g_WallhitsMax; i++) {
+			if (g_Wallhits[i].inuse) {
+				used++;
+			}
+		}
+
+		*slots = used;
+	}
+
+	if (faults) {
+		*faults = bad;
+	}
+
+	return total;
+}
+
+/** Decals on the list of those still growing or fading. */
+s32 wallhitTestAnimating(void)
+{
+	return g_WallhitsAnimCount;
+}
+
+/** Frees up to max in-use decals (as wallhitsFreeByProp() does: fade, then free); returns how many are left. */
+s32 wallhitTestFreeSome(s32 max)
+{
+	s32 freed = 0;
+
+	while (g_WhFreeCursor < g_WallhitsMax && freed < max) {
+		struct wallhit *w = &g_Wallhits[g_WhFreeCursor++];
+
+		if (w->inuse) {
+			if (!w->fading) {
+				wallhitFade(w, 1);
+			}
+
+			wallhitFree(w);
+			freed++;
+		}
+	}
+
+	if (g_WhFreeCursor >= g_WallhitsMax) {
+		g_WhFreeCursor = 0;
+	}
+
+	return (s32)(g_WallhitsNumSettled + g_WallhitsNumUsed);
+}
+#endif

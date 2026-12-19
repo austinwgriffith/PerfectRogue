@@ -59,7 +59,11 @@ extern Gfx *bgScissorToRoomEXT(Gfx *gdl, s32 roomnum, bool *drawn);
 #define DC_FACING 0.94f   // and facing the same way (about 20 degrees)
 #define DC_LAYER 1.5f     // and the nearest of them (planes this far apart are one surface)
 #define DC_SCALE 16.0f    // the pieces' units: a 16th of the level's
-#define DC_BUILDSPERFRAME 256
+// MOD: decal builds - a tick's cutting of decals to the level is bounded by the time it takes (a few ms, spread
+// over the ticks a crowd of new decals comes in over), and by a count as the last resort; the 256 a tick it was
+// left thousands of decals in view uncut and not drawn at all, for as long as they kept coming
+#define DC_BUILDSPERFRAME 4096
+#define DC_BUILDUS 3000
 
 struct dcpiece {
 	u8 n;
@@ -87,6 +91,11 @@ static s32 g_ShadowConform = 1; // Video.ShadowConform (pd.ini): shadows laid on
 static s32 g_DecalDebug = 0; // Video.DecalDebug (pd.ini): decals tinted by how they're drawn (cut: green, onto the next room: yellow; whole: magenta, on objects: cyan), the camera logged
 static s32 g_DcSkipped = 0; // not drawn for a frame (out of builds or memory) instead of whole
 static s32 g_DcWhole = 0; // drawn whole: the rooms' triangles not known yet
+// why decals were or weren't drawn in a frame (--decals-play's counters): [0] cut and drawn, [1] drawn whole, [2] left
+// out for want of builds, [3] left out for want of memory, [4] no surface under it (not drawn), [5] cut pieces built
+static s32 g_DcStatCur[8], g_DcStatLast[8]; // [6] the room triangles' version, [7] microseconds spent building
+static s32 g_DcSkipCur = 0, g_DcSkipLast = 0; // decals left out of a frame (counted with the drawn)
+static s32 g_DcDrawnCur = 0, g_DcDrawnLast = 0; // decals drawn in a frame (--decals-play's counter), this one's and the last's
 static s32 g_DcOnObjects = 0; // on objects (doors, crates): drawn whole, clamped to edges only
 
 // Each room's triangles' bounds (world), for finding the rooms a decal reaches
@@ -726,6 +735,9 @@ void decalClipDrawnWhole(Col *colours, s32 onobject)
 {
 	s32 i;
 
+	g_DcDrawnCur++;
+	g_DcStatCur[1]++;
+
 	if (onobject) {
 		g_DcOnObjects++;
 	} else if (g_DecalClip) {
@@ -839,20 +851,27 @@ s32 decalClipRender(Gfx **gdlptr, struct wallhit *wallhit, Col *corners, s32 roo
 		// (a few a frame: a room's triangles coming in all at once would rebuild every decal
 		// there in one frame; the rest are drawn as before meanwhile)
 		static s32 frame = -1, built = 0;
+		static u64 spentus = 0;
 
 		if (frame != g_Vars.lvframenum) {
 			frame = g_Vars.lvframenum;
 			built = 0;
+			spentus = 0;
 		}
 
-		if (built >= DC_BUILDSPERFRAME) {
+		if (built >= DC_BUILDSPERFRAME || spentus >= DC_BUILDUS) {
 			if (!stale) {
 				// (not this frame: drawn whole, it hung past the edges it was on)
 				g_DcSkipped++;
+		g_DcSkipCur++;
+				g_DcStatCur[2]++;
 				return true;
 			}
 		} else {
 			built++;
+			g_DcStatCur[5]++;
+			const u64 t0 = sysGetMicroseconds();
+
 			c->key = key;
 			c->version = g_ClipRoomTrisVersion;
 
@@ -860,18 +879,27 @@ s32 decalClipRender(Gfx **gdlptr, struct wallhit *wallhit, Col *corners, s32 roo
 				g_DcLogged++;
 				sysLogPrintf(LOG_NOTE, "DECALS: a decal in room %d found no drawn triangle under it: not drawn", wallhit->roomnum);
 			}
+
+			spentus += sysGetMicroseconds() - t0;
+			g_DcStatCur[7] += (s32)(sysGetMicroseconds() - t0);
 		}
 	}
 
 	if (c->numpieces <= 0) {
 		// None of the room's drawn triangles under it: it's on a surface that isn't drawn there
 		// (a corner wrap or a splat found on the level's collision inside a wall): not drawn
+		if (c->numpieces < 0 && c->key == key) {
+			g_DcStatCur[4]++;
+		}
+
 		return c->numpieces < 0 && c->key == key;
 	}
 
 	if (gfxGetFreeVtx() < c->numpieces * (DC_MAXPV * (sizeof(Vtx) + sizeof(Col)) + 32) + sizeof(Mtx) + 64 || gfxGetFreeGfx(gdl) < c->numpieces * 13 + 32) {
 		// (the frame's out of memory for it: not drawn, rather than whole)
 		g_DcSkipped++;
+		g_DcSkipCur++;
+		g_DcStatCur[3]++;
 		return true;
 	}
 
@@ -972,7 +1000,61 @@ s32 decalClipRender(Gfx **gdlptr, struct wallhit *wallhit, Col *corners, s32 roo
 	}
 
 	*gdlptr = gdl;
+	g_DcDrawnCur++;
+	g_DcStatCur[0]++;
 	return true;
+}
+
+/** A viewport's drawing begins: the last one's count is kept to show. */
+// cumulative, for the perf log's decal line (modrandom.c): decals drawn and left out, builds and their time, frames
+static u64 g_DcTotDrawn, g_DcTotSkip, g_DcTotBuildUs, g_DcTotBuilt, g_DcTotFrames;
+
+void decalClipTotals(u64 *drawn, u64 *skipped, u64 *builtus, u64 *built, u64 *frames)
+{
+	*drawn = g_DcTotDrawn;
+	*skipped = g_DcTotSkip;
+	*builtus = g_DcTotBuildUs;
+	*built = g_DcTotBuilt;
+	*frames = g_DcTotFrames;
+}
+
+void decalClipFrameStart(void)
+{
+	g_DcTotDrawn += g_DcDrawnCur;
+	g_DcTotSkip += g_DcSkipCur;
+	g_DcTotBuildUs += g_DcStatCur[7];
+	g_DcTotBuilt += g_DcStatCur[5];
+	g_DcTotFrames++;
+	g_DcDrawnLast = g_DcDrawnCur;
+	g_DcDrawnCur = 0;
+	g_DcSkipLast = g_DcSkipCur;
+	g_DcSkipCur = 0;
+	memcpy(g_DcStatLast, g_DcStatCur, sizeof(g_DcStatCur));
+	memset(g_DcStatCur, 0, sizeof(g_DcStatCur));
+}
+
+s32 decalClipStatLastFrame(s32 which)
+{
+	if (which == 6) {
+		return g_ClipRoomTrisVersion;
+	}
+
+	return which >= 0 && which < 8 ? g_DcStatLast[which] : 0;
+}
+
+s32 decalClipSkippedLastFrame(void)
+{
+	return g_DcSkipLast;
+}
+
+s32 decalClipDrawnThisFrame(void)
+{
+	return g_DcDrawnCur;
+}
+
+s32 decalClipDrawnLastFrame(void)
+{
+	return g_DcDrawnLast;
 }
 
 
@@ -1236,6 +1318,35 @@ s32 decalClipActive(void)
 
 void decalClipDrawnWhole(Col *colours, s32 onobject)
 {
+}
+
+void decalClipFrameStart(void)
+{
+}
+
+void decalClipTotals(u64 *drawn, u64 *skipped, u64 *builtus, u64 *built, u64 *frames)
+{
+	*drawn = *skipped = *builtus = *built = *frames = 0;
+}
+
+s32 decalClipSkippedLastFrame(void)
+{
+	return 0;
+}
+
+s32 decalClipStatLastFrame(s32 which)
+{
+	return 0;
+}
+
+s32 decalClipDrawnThisFrame(void)
+{
+	return 0;
+}
+
+s32 decalClipDrawnLastFrame(void)
+{
+	return 0;
 }
 
 s32 decalClipShadow(Gfx **gdlptr, Mtxf *local2world, f32 radius, u32 colour, s32 texw, s32 texh)

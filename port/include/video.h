@@ -100,8 +100,10 @@ extern s32 g_DecalLimit;
 
 // The extra per-frame display list / vertex buffer bytes for Unlimited (gfxmemory.c), x2 buffers;
 // the smaller limits get their share
-#define DECALS_EXTRA_GFX (2048 * 1024)
-#define DECALS_EXTRA_VTX (512 * 1024)
+// Sized for the decal draw limit (WALLHIT_DRAW_LIMIT, wallhit.c: 10000 a frame): about 750 bytes of
+// display list and 375 of vertices for each, a decal cut into several pieces taking the most
+#define DECALS_EXTRA_GFX (7500 * 1024) // (was 2048 before the draw limit)
+#define DECALS_EXTRA_VTX (3750 * 1024) // (was 512)
 s32 videoDecalLimitCount(void); // the decals the setting keeps (0: none)
 
 // MOD: extra memp heap (MB) added to Game.MemorySize (main.c): the decals'

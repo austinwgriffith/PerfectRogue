@@ -126,6 +126,7 @@ s32 modRandomGetCleared(void);
 s32 modRandomGetVersion(void);
 s32 modRandomGetAllyReserve(void);
 void modRandomBenchStart(s32 perside); // MOD: bench (modstress.c)
+void modRandomBenchStop(void);
 void modRandomBenchCounts(s32 *allies, s32 *enemies, s32 *corpses, struct coord *centre);
 s32 modRandomGetWarzoneReserve(void);
 s32 modRandomGetStartingWeapon(void);

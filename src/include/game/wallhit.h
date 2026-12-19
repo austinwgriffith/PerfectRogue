@@ -36,4 +36,17 @@ void wallhitsRecolour(void);
 void wallhitFadeSplatsForRemovedChr(struct prop *chrprop);
 void wallhitRemoveOldestWoundedSplatByChr(struct prop *chrprop);
 
+#ifndef PLATFORM_N64
+// MOD: decal regression test (modstress.c, --selftest-decals)
+s32 wallhitTestScout(s32 attempts);
+void wallhitTestSetRoom(s32 room, f32 cx, f32 cz, f32 radius);
+s32 wallhitTestRoomCount(s32 room);
+void wallhitTestDescribe(s32 room, const struct coord *eye);
+void wallhitTestSetSize(f32 scale);
+s32 wallhitTestSpawn(s32 count, s32 timeredper);
+s32 wallhitTestCheckLists(s32 *faults, s32 *slots);
+s32 wallhitTestAnimating(void);
+s32 wallhitTestFreeSome(s32 max);
+#endif
+
 #endif

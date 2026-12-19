@@ -457,8 +457,9 @@ struct ragdoll {
 	s32 trailcount;                    // MOD: gore - blood trail: splats left so far
 	bool trailset;                     // ... trailpos is where the last was left
 	f32 trailpos[3];
-	s32 headsplat60;                   // MOD: gore - a cut-off head's blood splats: time since the last
-	f32 headprev[3];                   // ... and where the head was then
+	s32 flysplat60;                    // MOD: gore - a flying part's blood splats (cut-off parts, a flung body): time since the last
+	f32 flyprev[RD_NUMPARTS][3];       // ... and where each part was then
+	u32 flyprevset;                    // ... bit per part: flyprev holds a position
 	s32 numdisccaps;                   // caps that had to fall back to a disc
 	f32 torso;                         // spine length at death (world units)
 	bool blending;                     // following the death animation
@@ -776,6 +777,7 @@ extern s32 g_RagdollBloodFx;
 void ragdollBloodAtDeath(struct ragdoll *rd, struct coord *dir, s32 hitpart, f32 damage, struct gset *gset);
 void ragdollBloodOnShot(struct ragdoll *rd, struct coord *dir, s32 hitpart, f32 damage, struct gset *gset);
 void ragdollBloodOnImpact(struct ragdoll *rd, s32 part, f32 impact, f32 normaly);
+void ragdollBloodOnBlast(struct ragdoll *rd);
 void ragdollBloodTick(struct ragdoll *rd);
 
 #endif // PD_PHYSICS

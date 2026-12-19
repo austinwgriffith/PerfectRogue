@@ -174,6 +174,13 @@ void wallhitReset(void)
 	}
 #endif
 
+#ifndef PLATFORM_N64
+	{
+		extern void wallhitListsReset(void); // MOD: wallhit perf - wallhit.c
+		wallhitListsReset();
+	}
+#endif
+
 	g_WallhitCountsPerRoom = NULL;
 	g_WallhitsNumSettled = 0;
 	g_WallhitsNumFree = 0;
@@ -255,6 +262,10 @@ void wallhitReset(void)
 			g_Wallhits[i].roomnum = -1;
 			g_Wallhits[i].chrprop = NULL;
 			g_Wallhits[i].objprop = NULL;
+			g_Wallhits[i].localnext = NULL;
+			g_Wallhits[i].localprev = NULL;
+			g_Wallhits[i].animslot = 0;
+			g_Wallhits[i].propslot = 0;
 
 			g_WallhitsNumFree++;
 

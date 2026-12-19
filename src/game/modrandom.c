@@ -2881,6 +2881,88 @@ static Gfx *modRandomDebugSeeHunters(Gfx *gdl)
 	return gdl;
 }
 
+/**
+ * --decals-play (modstress.c) only: the decal counters on the screen - decals drawn the last frame,
+ * decals in the player's room, and decals in all.
+ */
+extern bool g_DecalPlay;
+extern s32 decalClipDrawnLastFrame(void);
+extern s32 decalClipSkippedLastFrame(void);
+extern s32 decalClipStatLastFrame(s32 which);
+extern s32 wallhitTestRoomCount(s32 room);
+extern void ragdollCountBodies(s32 *active, s32 *stiff, s32 *asleep);
+
+static Gfx *modDecalPlayRender(Gfx *gdl)
+{
+	char text[96];
+	s32 left;
+	s32 y = viGetViewTop() + 24;
+	s32 i, living = 0, distant = 0;
+	s32 active, stiff, asleep;
+
+	if (!g_DecalPlay || lvIsPaused()) {
+		return gdl;
+	}
+
+	// (the characters are counted a few times a second: it is a walk of every slot)
+	{
+		static s32 lastcount = -1000;
+		static s32 s_living, s_distant;
+
+		if (g_Vars.lvframenum - lastcount >= 15 || g_Vars.lvframenum < lastcount) {
+			lastcount = g_Vars.lvframenum;
+			s_living = s_distant = 0;
+
+			for (i = 0; i < g_NumChrSlots; i++) {
+				struct chrdata *chr = &g_ChrSlots[i];
+
+				if (chr->chrnum >= 0 && chr->prop && chr->model && !chrIsDead(chr)) {
+					s_living++;
+
+					if (!chrIsNearOrVisibleToPlayer(chr->prop)) {
+						s_distant++;
+					}
+				}
+			}
+		}
+
+		living = s_living;
+		distant = s_distant;
+	}
+
+	ragdollCountBodies(&active, &stiff, &asleep);
+
+	g_ScaleX = g_ViRes == VIRES_HI ? 2 : 1;
+	left = viGetViewLeft() / g_ScaleX + 8;
+
+	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeL);
+	gdl = text0f153628(gdl);
+
+	snprintf(text, sizeof(text), "Decals drawn  %d", decalClipDrawnLastFrame());
+	gdl = modRandomDebugLine(gdl, left, y, text, 0x00ff00ff);
+	y += 8;
+	snprintf(text, sizeof(text), "Total decals  %u", g_WallhitsNumSettled + g_WallhitsNumUsed);
+	gdl = modRandomDebugLine(gdl, left, y, text, 0xffffffff);
+	y += 8;
+	snprintf(text, sizeof(text), "Living NPCs  %d", living);
+	gdl = modRandomDebugLine(gdl, left, y, text, 0xffff00ff);
+	y += 8;
+	snprintf(text, sizeof(text), "Active ragdolls  %d", active);
+	gdl = modRandomDebugLine(gdl, left, y, text, 0xff8000ff);
+	y += 8;
+	snprintf(text, sizeof(text), "Stiff ragdolls  %d", stiff);
+	gdl = modRandomDebugLine(gdl, left, y, text, 0x80c0ffff);
+	y += 8;
+	snprintf(text, sizeof(text), "Distant NPCs  %d", distant);
+	gdl = modRandomDebugLine(gdl, left, y, text, 0xc080ffff);
+
+	gdl = text0f153780(gdl);
+	gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+	g_ScaleX = 1;
+
+	return gdl;
+}
+
 Gfx *modRandomDebugRender(Gfx *gdl)
 {
 	s32 living[MODDBG_COUNT] = {0};
@@ -2889,6 +2971,10 @@ Gfx *modRandomDebugRender(Gfx *gdl)
 	s32 y = viGetViewTop() + 24;
 	s32 i, first;
 	bool showstates = g_ModRandomDebugStateCount && modRandomTacticsOn();
+
+	if (g_DecalPlay) {
+		return modDecalPlayRender(gdl); // --decals-play: its own counters
+	}
 
 	if ((!g_ModRandomDebug && !showstates && !g_ModRandomDebugSeeHunters) || !modRandomIsOn() || lvIsPaused()) {
 		return gdl;
@@ -11648,6 +11734,15 @@ void modRandomBenchStart(s32 perside)
 	g_ModRandomWarzone.next60 = g_Vars.lvframe60;
 }
 
+/** Ends the benchmark's hold on Warzone (the Stress Test left its level): the event is the game's again. */
+void modRandomBenchStop(void)
+{
+	g_ModRandomBenchPerSide = 0;
+	g_ModRandomWarzone.active = false;
+	g_ModRandomEventKind = MODEVENT_NONE;
+	g_ModRandomEventLeft = 0;
+}
+
 /** The benchmark's live partners and enemies, every body lying about, and the middle of the fighters. */
 void modRandomBenchCounts(s32 *allies, s32 *enemies, s32 *corpses, struct coord *centre)
 {
@@ -12648,6 +12743,32 @@ void modRandomTick(void)
 							g_ModPerfUs[37] / sf, g_ModPerfUs[34] / sf, g_ModPerfUs[35] / sf, g_ModPerfUs[36] / sf,
 							g_ModPerfUs[42] / sf, (g_ModPerfUs[0] > parts ? g_ModPerfUs[0] - parts : 0) / sf,
 							g_ModPerfUs[43] / sf, g_ModPerfUs[44] / sf, (f32)g_ModPerfUs[45] / sampleframes);
+				}
+
+				if (modRandomIsOn()) {
+					// MOD: perf log - the decals: how many there are, how many a frame are drawn and left out, and what
+					// the drawing and the cutting to the level cost a frame (so a slowdown can be told from the ragdolls')
+					extern void decalClipTotals(u64 *drawn, u64 *skipped, u64 *builtus, u64 *built, u64 *frames);
+					extern u64 wallhitRenderMicroseconds(void);
+					static u64 prevdrawn, prevskip, prevbuildus, prevbuilt, prevframes, prevrender;
+					u64 drawn, skip, buildus, built, frames;
+					const u64 render = wallhitRenderMicroseconds();
+					f32 fr;
+
+					decalClipTotals(&drawn, &skip, &buildus, &built, &frames);
+					fr = frames > prevframes ? (f32)(frames - prevframes) : 1.0f;
+					sysLogPrintf(0, "perfD: decals %u stored (%u settled, %u in use), a frame: %.0f drawn, %.0f left out, "
+							"decal drawing %.2f ms, %.1f built in %.2f ms (limit %d)",
+							g_WallhitsNumSettled + g_WallhitsNumUsed, g_WallhitsNumSettled, g_WallhitsNumUsed,
+							(f32)(drawn - prevdrawn) / fr, (f32)(skip - prevskip) / fr,
+							(f32)(render - prevrender) / 1000.0f / fr,
+							(f32)(built - prevbuilt) / fr, (f32)(buildus - prevbuildus) / 1000.0f / fr, (s32)videoDecalLimitCount());
+					prevdrawn = drawn;
+					prevskip = skip;
+					prevbuildus = buildus;
+					prevbuilt = built;
+					prevframes = frames;
+					prevrender = render;
 				}
 
 				if (modRandomIsOn()) {

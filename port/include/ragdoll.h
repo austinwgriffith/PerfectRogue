@@ -252,6 +252,7 @@ s32 ragdollShotNearCutPiece(struct chrdata *chr, struct coord *gunpos, struct co
 
 // Extra chr/model slots to reserve per level (setup.c), for corpses and test spawns
 s32 ragdollGetExtraChrSlots(void);
+void ragdollCountBodies(s32 *active, s32 *stiff, s32 *asleep);
 
 // Model matrix hooks (src/lib/model.c)
 s32 ragdollModelHasPose(struct model *model);

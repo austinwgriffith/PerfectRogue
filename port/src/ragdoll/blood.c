@@ -344,6 +344,17 @@ void ragdollBloodOnShot(struct ragdoll *rd, struct coord *dir, s32 hitpart, f32 
 	rdBloodShot(rd, dir, hitpart, damage, gset, false);
 }
 
+// ragdollOnExplosion: a body a blast reaches bleeds from its torso (a blast makes no shot wound,
+// so without this nothing pooled under bodies the explosions killed)
+void ragdollBloodOnBlast(struct ragdoll *rd)
+{
+	if (rd == NULL || rd->knockedout || !rdBleeds(rd)) {
+		return;
+	}
+
+	rdWoundAdd(rd, 1);
+}
+
 // A part (skeleton part, or -1) started touching something at impact units/s
 void ragdollBloodOnImpact(struct ragdoll *rd, s32 part, f32 impact, f32 normaly)
 {

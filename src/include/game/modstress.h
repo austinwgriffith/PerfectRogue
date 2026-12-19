@@ -17,4 +17,20 @@ extern s32 g_BenchStage;
 extern s32 g_BenchDecals;
 void modBenchTick(void);
 
+
+// Million-decal regression test (modstress.c), run with --selftest-decals [COUNT]
+extern s32 g_DecalTestCount;
+extern s32 g_DecalTestStage;
+extern s32 g_DecalTestMaxMs;
+extern bool g_DecalPlay;
+extern s32 g_DecalPlayLimit;
+extern s32 g_DecalPlayRate;
+void modDecalTestTick(void);
+s32 modDecalStageCount(void);
+const char *modDecalStageName(s32 index);
+s32 modDecalStageNumber(s32 index);
+s32 modDecalStageFromName(const char *name); // -1 if there is none
+void modDecalPlayStart(s32 stage, s32 decallimit); // decallimit: a decal count (0 none ... DECALS_MAX) // the debug menu's Stress Test: --decals-play on a level
+void modDecalTestRestore(void); // at exit: --decals-play's changes to the settings put back
+
 #endif

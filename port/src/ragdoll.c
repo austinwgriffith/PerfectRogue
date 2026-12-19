@@ -2210,7 +2210,7 @@ static void ragdollUpdateFloor(struct ragdoll *rd)
  * the explosion's first frame (after the damage, so chrs it kills are
  * already ragdolls). Throws the body away from the blast centre.
  */
-#define RD_BLAST_SPEEDSCALE 3.0f // MOD: blasts throw bodies this many times as fast as the original numbers
+#define RD_BLAST_SPEEDSCALE 2.1f // MOD: blasts throw bodies this many times as fast as the original numbers (was 3.0, cut 30%)
 
 void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f32 damage)
 {
@@ -2227,6 +2227,9 @@ void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f
 	rd->pendingyeet = false;
 	rd->blending = false; // blasts are pure physics
 	rd->lastexplosion60 = g_Vars.lvframe60;
+
+	// MOD: ragdoll blood - a blast leaves a wound to pool under (blood.c)
+	ragdollBloodOnBlast(rd);
 
 	if (!ragdollUnfreeze(rd)) {
 		return;
@@ -2733,6 +2736,9 @@ static void ragdollTickAll(void)
 				rd->firstsleep60 = RD_MAX(rd->age60, 1);
 			}
 
+			// MOD: ragdoll blood - a solid body still pools under its wounds (it goes solid
+			// ~0.3 s after it lies still, well before the pools have grown)
+			ragdollBloodTick(rd);
 			ragdollBleed(rd);
 			continue;
 		}
@@ -2992,6 +2998,31 @@ static void ragdollTickAll(void)
 s32 ragdollGetExtraChrSlots(void)
 {
 	return g_RagdollsEnabled ? RD_EXTRACHRSLOTS : 0;
+}
+
+/** The simulating bodies by what they are doing: moving (stepping in the physics), asleep (at rest in the
+ * physics, still simulated) and stiff (turned solid: static, lying still for good). --decals-play's counters. */
+void ragdollCountBodies(s32 *active, s32 *stiff, s32 *asleep)
+{
+	s32 i;
+
+	*active = *stiff = *asleep = 0;
+
+	for (i = 0; i < RD_MAXRAGDOLLS; i++) {
+		const struct ragdoll *rd = &g_Ragdolls[i];
+
+		if (rd->state != RDSTATE_SIMULATING) {
+			continue;
+		}
+
+		if (rd->solid) {
+			(*stiff)++;
+		} else if (rd->sleeping) {
+			(*asleep)++;
+		} else {
+			(*active)++;
+		}
+	}
 }
 
 bool ragdollIsChrRagdolled(struct chrdata *chr)
@@ -3628,6 +3659,7 @@ bool ragdollOnCombatantRespawn(struct chrdata *chr, struct player *player) { ret
 void ragdollOnChrRemoved(struct chrdata *chr) {}
 void ragdollOnChrShot(struct chrdata *chr, s32 hitpart, struct coord *dir, struct gset *gset) {}
 s32 ragdollGetExtraChrSlots(void) { return 0; }
+void ragdollCountBodies(s32 *active, s32 *stiff, s32 *asleep) { *active = *stiff = *asleep = 0; }
 void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f32 damage) {}
 void ragdollOnChrYeet(struct chrdata *chr, struct coord *exppos) {}
 s32 ragdollOnBikeHitChr(struct chrdata *chr, struct prop *bike, f32 speedx, f32 speedz, f32 recentdist) { return false; }

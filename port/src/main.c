@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <strings.h>
 #include <PR/ultratypes.h>
 #include <PR/ultrasched.h>
 #include <PR/os_message.h>
@@ -109,6 +111,10 @@ static void gameInit(void)
 static void cleanup(void)
 {
 	sysLogPrintf(LOG_NOTE, "shutdown");
+	{
+		extern void modDecalTestRestore(void);
+		modDecalTestRestore(); // MOD: --decals-play puts back the settings it changed, before they are saved
+	}
 	inputSaveBinds();
 	configSave(CONFIG_PATH);
 	// MOD: render thread - stopped (done with the frame it was drawing) before anything that
@@ -266,6 +272,63 @@ int main(int argc, const char **argv)
 		g_BenchSeconds = sysArgGetInt("--bench-seconds", 90);
 		g_BenchStage = sysArgGetInt("--bench-stage", 0x32);
 		g_BenchDecals = sysArgGetInt("--bench-decals", -1);
+	}
+	// --selftest-decals [COUNT] [--decals-stage 0x32] [--decals-maxms 40]: the million-decal regression test (modstress.c)
+	{
+		extern s32 g_DecalTestCount;
+		extern s32 g_DecalTestStage;
+		extern s32 g_DecalTestMaxMs;
+		g_DecalTestCount = sysArgCheck("--selftest-decals") ? sysArgGetInt("--selftest-decals", 1000000) : 0;
+		if (g_DecalTestCount <= 0 && sysArgCheck("--selftest-decals")) {
+			g_DecalTestCount = 1000000;
+		}
+		// --decals-stage takes a number (0x45, 69) or a level's name: villa, dam, grid, aztec, generated ...
+		{
+			extern s32 modDecalStageCount(void);
+			extern const char *modDecalStageName(s32 index);
+			extern s32 modDecalStageFromName(const char *name);
+			const char *arg = sysArgGetString("--decals-stage");
+
+			g_DecalTestStage = 0x32;
+
+			if (arg != NULL && arg[0] >= '0' && arg[0] <= '9') {
+				g_DecalTestStage = (s32)strtol(arg, NULL, 0);
+			} else if (arg != NULL) {
+				const s32 named = modDecalStageFromName(arg);
+
+				if (named >= 0) {
+					g_DecalTestStage = named;
+				} else {
+					s32 i;
+
+					fprintf(stderr, "--decals-stage: no level called \"%s\" (use its number, or one of:", arg);
+					for (i = 0; i < modDecalStageCount(); i++) {
+						fprintf(stderr, " %s", modDecalStageName(i));
+					}
+					fprintf(stderr, ")\n");
+					exit(1);
+				}
+			}
+		}
+		g_DecalTestMaxMs = sysArgGetInt("--decals-maxms", 40);
+		// --decals-limit N: the decal limit the play mode runs with (0 none, 360 vanilla, 8192 unlimited), to compare
+		{
+			extern s32 g_DecalPlayLimit;
+			g_DecalPlayLimit = sysArgGetInt("--decals-limit", g_DecalPlayLimit);
+		}
+		// --decals-play [RATE]: the same, but you play it - the decals go up RATE a frame (2000) in view, no checks, no exit
+		if (sysArgCheck("--decals-play")) {
+			extern bool g_DecalPlay;
+			extern s32 g_DecalPlayRate;
+			g_DecalPlay = true;
+			g_DecalPlayRate = sysArgGetInt("--decals-play", 2000);
+			if (g_DecalPlayRate <= 0) {
+				g_DecalPlayRate = 2000;
+			}
+			if (g_DecalTestCount <= 0) {
+				g_DecalTestCount = 1000000;
+			}
+		}
 	}
 	// --selftest-bounds: the bounds-fix regression test (modbounds.c); --boot-stage picks the level
 	{

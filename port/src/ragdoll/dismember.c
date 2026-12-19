@@ -2269,7 +2269,8 @@ void ragdollBleed(struct ragdoll *rd)
 	bool dosplat;
 	s32 i;
 
-	if (rd->numcaps == 0 || rd->chr->noblood || rd->state != RDSTATE_SIMULATING) {
+	// (a body with no cut ends still sprays while flying, if it was wounded)
+	if ((rd->numcaps == 0 && rd->chr->woundmask == 0) || rd->chr->noblood || rd->state != RDSTATE_SIMULATING) {
 		return;
 	}
 
@@ -2279,7 +2280,7 @@ void ragdollBleed(struct ragdoll *rd)
 
 	rd->bleed60 += g_Vars.lvupdate60;
 	rd->splat60 += g_Vars.lvupdate60;
-	rd->headsplat60 += g_Vars.lvupdate60;
+	rd->flysplat60 += g_Vars.lvupdate60;
 
 	if (rd->bleed60 < 4) {
 		return;
@@ -2296,70 +2297,96 @@ void ragdollBleed(struct ragdoll *rd)
 		budgetframe = g_Vars.lvframe60;
 		budget = 6;
 		splatbudget = 2;
-		headbudget = 3;
+		headbudget = 6;
 	}
 
-	// MOD: gore - a cut-off head in flight sprays the walls near it and, as
-	// it tumbles, the floor under it. The game's own splat code does the
-	// finding: a ray from the head that ends on the level within ~1.8 m
-	// leaves a decal there, so a head across the room from every wall leaves
-	// none. Moving only (a head lying still, against a wall too, is done
+	// MOD: gore - anything of a body that is flying sprays the walls near it
+	// and, as it tumbles, the floor under it: every cut-off part (head, arms,
+	// legs, ...) and the main body of a ragdoll that has been shot or blown
+	// (part 0), a blast sending it flying included. The game's own splat code
+	// does the finding: a ray from the part that ends on the level within
+	// ~0.7 m leaves a decal there, so a part across the room from every wall
+	// leaves none. Moving only (a part lying still, against a wall too, is done
 	// bleeding), every ~0.15 s, a wall in a random direction and the floor.
-	{
-		s32 headpart = rdHitpartPart(rd, HITPART_HEAD);
+	if (rd->flysplat60 >= 5) {
+		s32 ticks = rd->flysplat60;
+		extern f32 g_SplatMaxDistance;
+		f32 savedmax = g_SplatMaxDistance;
+		s32 p;
 
-		if (headpart > 0 && (rd->severed & (1u << headpart)) && rd->headsplat60 >= 5) {
+		rd->flysplat60 = 0;
+
+		// short reach: only surfaces close to the part get blood
+		g_SplatMaxDistance = 70.0f;
+
+		for (p = 0; p < rd->numparts; p++) {
 			f32 moved[3];
 			struct coord hp;
+			f32 minspeed; // units a tick: a cut part drips as it drifts, the body only when flung
+			s32 k;
 
-			hp.x = rd->world[headpart].m[3][0];
-			hp.y = rd->world[headpart].m[3][1];
-			hp.z = rd->world[headpart].m[3][2];
-
-			rdVecSet(moved, hp.x - rd->headprev[0], hp.y - rd->headprev[1], hp.z - rd->headprev[2]);
-			rd->headsplat60 = 0;
-			rd->headprev[0] = hp.x;
-			rd->headprev[1] = hp.y;
-			rd->headprev[2] = hp.z;
-
-			if (rdVecLen(moved) > 2.5f && !rd->cutpaint[headpart]) {
-				s32 k;
-				extern f32 g_SplatMaxDistance;
-				f32 savedmax = g_SplatMaxDistance;
-
-				// short reach: only surfaces close to the head get blood
-				g_SplatMaxDistance = 70.0f;
-
-				for (k = 0; k < 2 && headbudget > 0; k++) {
-					struct shotdata sd;
-					f32 d[3];
-
-					if (k == 0) {
-						// a wall: any of eight ways round, a little downwards
-						f32 a = (s32)(rngRandom() % 8) * 0.785398f + ((s32)(rngRandom() % 21) - 10) * 0.01f;
-
-						rdVecSet(d, cosf(a), -0.15f, sinf(a));
-					} else {
-						// the floor, a little off straight down
-						rdVecSet(d, ((s32)(rngRandom() % 21) - 10) * 0.03f, -1.0f, ((s32)(rngRandom() % 21) - 10) * 0.03f);
-					}
-
-					rdVecNorm(d);
-
-					memset(&sd, 0, sizeof(sd));
-					sd.gunpos3d = hp;
-					sd.gunpos2d = hp;
-					sd.gundir3d.x = sd.gundir2d.x = d[0];
-					sd.gundir3d.y = sd.gundir2d.y = d[1];
-					sd.gundir3d.z = sd.gundir2d.z = d[2];
-
-					splatsCreate(1, 1.0f, rd->prop, &sd, &hp, &hp, CHRRACE(rd->chr) == RACE_SKEDAR, 0, TICKS(50), rd->chr, 0);
-					headbudget--;
+			if (p == 0) {
+				if (rd->chr->woundmask == 0) {
+					continue; // an unwounded body bleeds nothing
 				}
 
-				g_SplatMaxDistance = savedmax;
+				minspeed = 3.0f;
+			} else if (rd->severed & (1u << p)) {
+				minspeed = 0.5f;
+			} else {
+				continue;
+			}
+
+			hp.x = rd->world[p].m[3][0];
+			hp.y = rd->world[p].m[3][1];
+			hp.z = rd->world[p].m[3][2];
+
+			if ((rd->flyprevset & (1u << p)) == 0) {
+				rd->flyprevset |= 1u << p; // first sight: nothing to measure against yet
+				rd->flyprev[p][0] = hp.x;
+				rd->flyprev[p][1] = hp.y;
+				rd->flyprev[p][2] = hp.z;
+				continue;
+			}
+
+			rdVecSet(moved, hp.x - rd->flyprev[p][0], hp.y - rd->flyprev[p][1], hp.z - rd->flyprev[p][2]);
+			rd->flyprev[p][0] = hp.x;
+			rd->flyprev[p][1] = hp.y;
+			rd->flyprev[p][2] = hp.z;
+
+			if (rdVecLen(moved) <= minspeed * (f32) ticks || rd->cutpaint[p]) {
+				continue;
+			}
+
+			for (k = 0; k < 2 && headbudget > 0; k++) {
+				struct shotdata sd;
+				f32 d[3];
+
+				if (k == 0) {
+					// a wall: any of eight ways round, a little downwards
+					f32 a = (s32)(rngRandom() % 8) * 0.785398f + ((s32)(rngRandom() % 21) - 10) * 0.01f;
+
+					rdVecSet(d, cosf(a), -0.15f, sinf(a));
+				} else {
+					// the floor, a little off straight down
+					rdVecSet(d, ((s32)(rngRandom() % 21) - 10) * 0.03f, -1.0f, ((s32)(rngRandom() % 21) - 10) * 0.03f);
+				}
+
+				rdVecNorm(d);
+
+				memset(&sd, 0, sizeof(sd));
+				sd.gunpos3d = hp;
+				sd.gunpos2d = hp;
+				sd.gundir3d.x = sd.gundir2d.x = d[0];
+				sd.gundir3d.y = sd.gundir2d.y = d[1];
+				sd.gundir3d.z = sd.gundir2d.z = d[2];
+
+				splatsCreate(1, 1.0f, rd->prop, &sd, &hp, &hp, CHRRACE(rd->chr) == RACE_SKEDAR, 0, TICKS(50), rd->chr, 0);
+				headbudget--;
 			}
 		}
+
+		g_SplatMaxDistance = savedmax;
 	}
 
 	// Blood decals where the spray lands, every ~0.3 s per cut end

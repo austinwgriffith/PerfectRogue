@@ -66,9 +66,10 @@
 
 /**
  * Stock draws and animates at most 30 live characters a frame; the rest are
- * simply not drawn that frame, so a crowd flickers out at random. The
- * spawn editor lifts that to the size of the chr pool (a Perfect Random mission keeps
- * stock's 30).
+ * simply not drawn that frame, so a crowd flickers out at random. Perfect Rogue
+ * has no such cap, in any mode: every character in the pool is updated and drawn
+ * (the Warzone holds a hundred and more). Only the objective test's crowded
+ * check turns the cap back on, at 0, to see what a mission does without anyone.
  */
 s32 modChrOnscreenCap(void)
 {
@@ -76,11 +77,7 @@ s32 modChrOnscreenCap(void)
 		return 0;
 	}
 
-	if (modSpawnEditIsOn()) {
-		return g_NumChrSlots;
-	}
-
-	return 30;
+	return g_NumChrSlots;
 }
 
 #endif

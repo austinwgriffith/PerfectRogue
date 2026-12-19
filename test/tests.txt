@@ -39,3 +39,4 @@ bench-shipped | --selftest-bench 80 --bench-decals 1
 bench-shipped-2 | --selftest-bench 80 --bench-decals 1
 bench-stock-2 | --selftest-bench 80 --bench-decals 2
 atomic-shots | --boot-stage 0xf5 --stage-shots source/test/atomic-shots.txt
+decals-million | --selftest-decals 1000000

@@ -5610,6 +5610,9 @@ struct wallhit {
 	/*0x70*/ u32 timerspeed : 4;
 	/*0x74*/ struct wallhit *globalnext; // for the used/free linked lists
 	/*0x78*/ struct wallhit *localnext; // for the room/prop specific linked list
+	struct wallhit *localprev; // MOD: wallhit perf - the other way along the room/prop list (a decal comes off it in O(1))
+	s32 animslot; // MOD: wallhit perf - place on the list of decals still changing, 1-based (0: not on it)
+	s32 propslot; // MOD: wallhit perf - place on the list of decals on props, 1-based (0: not on it)
 };
 
 /**

@@ -3811,8 +3811,8 @@ s32 guardFitVariant(s32 body)
 
 static bool alternateSkirt(int slot)
 {
-    return slot == 5 || slot == 6 || slot == 7 || slot == 8 || slot == 12 ||
-        slot == 13 || slot == 15 || slot == 17 || slot == 18 || slot == 19 || slot == 25;
+    return slot == 0 || slot == 5 || slot == 6 || slot == 7 || slot == 10 ||
+        slot == 12 || slot == 17 || slot == 19 || slot == 23 || slot == 25;
 }
 
 static void fitInitRows(void)
@@ -3876,7 +3876,17 @@ static void fitDl(struct uniformctx *ctx, struct modelnode *node, Gfx *dl, Vtx *
                 int d = abs(p->x);
                 if (d > 80 && d < 440) {
                     float lift = d <= 279 ? (d - 80) / 199.f : (440 - d) / 161.f;
-                    float shorten = g_AlternateFemaleGuards ? 136.f : 87.f;
+                    float shorten = 87.f;
+                    if (g_AlternateFemaleGuards) {
+                        // Match the hem distances in alternate_guard.inc.
+                        shorten = slot == 19 || slot == 7 ? 72.f :
+                            slot == 5 || slot == 23 || slot == 0 ? 102.f : 136.f;
+                        if (slot == 25) shorten += (part == 9 ? 1 : -1) * 24.f;
+                        if (slot == 6 || slot == 10 || slot == 23) {
+                            p->y = lroundf(p->y * (1.f + .15f * lift));
+                            p->z = lroundf(p->z * (1.f + .12f * lift));
+                        }
+                    }
                     p->x += (p->x < 0 ? 1 : -1) * (int)lroundf(shorten * lift);
                 }
             }

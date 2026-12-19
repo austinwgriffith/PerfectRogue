@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "game/atan2f.h"
 #include "game/cheats.h"
 #include "game/lv.h"
@@ -13,6 +14,7 @@
 #include "game/modrandom.h"
 #include "game/modrun.h"
 #include "game/modstress.h"
+#include "game/wallhit.h"
 #include "bss.h"
 #include "lib/memp.h"
 #include "lib/vars.h"
@@ -556,5 +558,514 @@ void modBenchTick(void)
 
 	if (now - g_Bn.start >= (u64)g_BenchSeconds * 1000000u) {
 		modBenchFinish();
+	}
+}
+
+/* ---------------------------------------------------------------------
+ * Million-decal regression test, run with:
+ *
+ *   pd.x86_64.exe --selftest-decals [COUNT] [--decals-stage 0x32] [--decals-maxms 40]
+ *
+ * (COUNT is 1000000 if left out.) Starts the stage as a Perfect Random mission with the decal limit
+ * off, finds surfaces all over the level (wallhit.c, wallhitTestScout()) and makes COUNT decals on
+ * them with the game's own decal code, 25 000 a frame. Then:
+ *   - the game holds (nearly) all of them, and the room lists hold exactly the decals in use, each
+ *     one linked back to the one before it (the doubly linked room lists);
+ *   - the frame time with all of them is under --decals-maxms (the frames are timed with them on
+ *     the walls and floors, not while they are made);
+ *   - the decals that grew in (a tenth were made with a timer) have all settled and come off the
+ *     list the tick walks (the animating list is empty);
+ *   - recolouring two rooms for new light is quick, and does not walk every decal;
+ *   - freeing every decal works, in a minute at most, and leaves the pool as it was: nothing used,
+ *     every slot free (taking one off the room lists and the free list is O(1)).
+ * Logs a SELFTEST line for each, then "SELFTEST RESULT decals passed N failed M".
+ * --------------------------------------------------------------------- */
+
+s32 g_DecalTestCount = 0;     // --selftest-decals [COUNT]; 0 is off
+s32 g_DecalTestStage = 0x32;  // --decals-stage
+s32 g_DecalTestMaxMs = 40;
+bool g_DecalPlay = false;      // --decals-play: Warzone held on, all guns, the decal counters; no decals of its own, the game is the player's
+s32 g_DecalPlayLimit = DECALS_MAX; // --decals-limit / the Stress Test's Decals setting: the decal limit for the play mode
+s32 g_DecalPlayRate = 5000;    // decals made a second in play mode
+#define DT_PLAYROOMMAX 20000    // the most made in one room in play mode (the draw budget is a frame's, a million in a room is not seen)    // --decals-maxms: the most ms/frame, on average, with all the decals up
+
+#define DT_BATCH         25000  // decals made a frame
+#define DT_SCOUTFRAMES   300
+#define DT_SAMPLES       4000   // surface samples to find before starting
+#define DT_BASEFRAMES    120    // frames timed before the decals
+#define DT_MEASUREFRAMES 300    // frames timed with all of them
+#define DT_FREESLICE     20000  // decals freed a frame
+#define DT_FREEMAXUS     60000000ull
+#define DT_MAXFRAMES     400000
+
+static struct {
+	s32 phase;
+	s32 waited;
+	s32 prevframe;
+	bool reloaded;
+	u64 last;
+	s32 frames;       // in the current timing phase
+	u64 sum;
+	u32 worst;
+	u32 *dt;
+	s32 settleframes;
+	s32 stuck;
+	s32 made;
+	s32 lastlog;
+	u64 freestart;
+	f32 baseline;
+	s32 origdecals;
+	s32 origfps;
+	s32 origmaxguards;
+	s32 origspawncount;
+	s32 origallguns;
+	bool frommenu;    // started from the debug menu: the level is loaded fresh, whatever the frame count did
+	bool saved;       // the settings above are held (--decals-play puts them back at exit: modDecalTestRestore)
+	s32 passed;
+	s32 failed;
+	s32 playroom;
+	s32 playmade;      // decals made in the current room (play mode)
+	f32 playcarry;    // the fraction of a decal owed (play mode)
+	u64 playlast;
+	s32 playlogn;
+	u64 drawnsum;     // decals drawn / left out a frame, summed over the timed frames (modDecalTestTick, phase 5)
+	u64 skipsum;
+	s32 drawnmin;
+	s32 drawnmax;
+	s32 drawnn;
+	f32 playcx;
+	f32 playcz;
+} g_Dt;
+
+// The levels the stress test can be run on: --decals-stage NAME and the debug menu's Stress Test dialog
+static const struct { const char *name; s32 stage; } g_DecalStages[] = {
+	{"skedar", 0x32}, {"temple", 0x25}, {"complex", 0x1f}, {"g5", 0x20}, {"ravine", 0x17},
+	{"pipes", 0x29}, {"base", 0x39}, {"area52", 0x3b}, {"warehouse", 0x3c}, {"carpark", 0x3d},
+	{"ruins", 0x41}, {"sewers", 0x42}, {"felicity", 0x43}, {"fortress", 0x44}, {"villa", 0x45},
+	{"grid", 0x47},
+	{"dam", 0x51}, {"facility", 0x52}, {"surface", 0x53}, {"bunker1", 0x54}, {"silo", 0x55},
+	{"frigate", 0x56}, {"surface2", 0x57}, {"bunker2", 0x58}, {"statue", 0x59}, {"archives", 0x5a},
+	{"streets", 0x5b}, {"depot", 0x5c}, {"train", 0x5d}, {"jungle", 0x5e}, {"control", 0x5f},
+	{"caverns", 0x60}, {"cradle", 0x61}, {"aztec", 0x62}, {"egyptian", 0x63},
+	{"library", 0x02}, {"basement", 0x03}, {"stack", 0x04},
+	{"generated", 0x9f},
+	{"grid2", 0xe1}, {"grid3", 0xe2}, {"grid4", 0xe3}, {"grid5", 0xe4}, {"pipes2", 0xe5},
+	{"pipes3", 0xe6}, {"pipes4", 0xe7}, {"grid6", 0xe8}, {"meridian", 0xe9}, {"abyss", 0xea},
+	{"atomic", 0xf5}, {"bobomb", 0xf6},
+};
+
+s32 modDecalStageCount(void)
+{
+	return (s32)(sizeof(g_DecalStages) / sizeof(g_DecalStages[0]));
+}
+
+const char *modDecalStageName(s32 index)
+{
+	return index >= 0 && index < modDecalStageCount() ? g_DecalStages[index].name : "";
+}
+
+s32 modDecalStageNumber(s32 index)
+{
+	return index >= 0 && index < modDecalStageCount() ? g_DecalStages[index].stage : 0x32;
+}
+
+/** A level's number from its name, or -1. */
+s32 modDecalStageFromName(const char *name)
+{
+	s32 i;
+
+	for (i = 0; i < modDecalStageCount(); i++) {
+		if (!strcasecmp(name, g_DecalStages[i].name)) {
+			return g_DecalStages[i].stage;
+		}
+	}
+
+	return -1;
+}
+
+static void modDecalCheck(bool ok, const char *name, const char *detail)
+{
+	if (ok) {
+		g_Dt.passed++;
+		sysLogPrintf(LOG_NOTE, "SELFTEST PASS %s", name);
+	} else {
+		g_Dt.failed++;
+		sysLogPrintf(LOG_NOTE, "SELFTEST FAIL %s: %s", name, detail ? detail : "");
+	}
+}
+
+static void modDecalFinish(void)
+{
+	sysLogPrintf(LOG_NOTE, "SELFTEST RESULT decals passed %d failed %d", g_Dt.passed, g_Dt.failed);
+	free(g_Dt.dt);
+	g_DecalLimit = g_Dt.origdecals;
+	videoSetFramerateLimit(g_Dt.origfps);
+	g_ModOptions.randommaxguards = g_Dt.origmaxguards;
+	g_ModOptions.randomspawncount = g_Dt.origspawncount;
+	exit(g_Dt.failed ? 1 : 0);
+}
+
+extern s32 decalClipDrawnLastFrame(void);
+extern s32 decalClipSkippedLastFrame(void);
+
+static int modDecalCmpU32(const void *a, const void *b)
+{
+	const u32 x = *(const u32 *)a;
+	const u32 y = *(const u32 *)b;
+
+	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static u32 modDecalStored(void)
+{
+	return g_WallhitsNumSettled + g_WallhitsNumUsed;
+}
+
+/** At exit (main.c's cleanup, before the settings are saved): what --decals-play changed is put back. */
+void modDecalTestRestore(void)
+{
+	if (!g_Dt.saved) {
+		return;
+	}
+
+	g_Dt.saved = false;
+	g_DecalLimit = g_Dt.origdecals;
+	g_ModOptions.randommaxguards = g_Dt.origmaxguards;
+	g_ModOptions.randomspawncount = g_Dt.origspawncount;
+	g_ModRandomDebugAllGuns = g_Dt.origallguns;
+	videoSetFramerateLimit(g_Dt.origfps);
+}
+
+/** Takes the settings the test changes, and starts the level (phase 1 waits for it to come up). */
+static void modDecalBegin(void)
+{
+	g_Dt.dt = malloc(sizeof(u32) * DT_MAXFRAMES);
+	g_Dt.origdecals = g_DecalLimit;
+	g_Dt.origfps = videoGetFramerateLimit();
+	g_Dt.origmaxguards = g_ModOptions.randommaxguards;
+	g_Dt.origspawncount = g_ModOptions.randomspawncount;
+	g_Dt.origallguns = g_ModRandomDebugAllGuns;
+	g_Dt.saved = true;
+	g_DecalLimit = g_DecalPlay ? g_DecalPlayLimit : DECALS_MAX; // unlimited decals, as shipped (takes hold when the mission loads)
+	if (!g_DecalPlay) {
+		videoSetFramerateLimit(5000);
+	}
+	g_ModOptions.randommaxguards = 0; // as few guards as allowed: this is about the decals
+	g_ModOptions.randomspawncount = 1;
+	sysLogPrintf(LOG_NOTE, "SELFTEST START decals %d on stage 0x%02x, at most %d ms/frame", g_DecalTestCount, g_DecalTestStage, g_DecalTestMaxMs);
+	g_Dt.prevframe = g_Vars.lvframenum;
+	modRunStartArenaMission(g_DecalTestStage);
+	g_Dt.phase = 1;
+}
+
+/**
+ * The debug menu's Stress Test: the --decals-play mode on the level picked (a number from modDecalStageNumber()),
+ * started from the menu. Whatever a run before changed is put back first.
+ */
+void modDecalPlayStart(s32 stage, s32 decallimit)
+{
+	modDecalTestRestore();
+	free(g_Dt.dt);
+	memset(&g_Dt, 0, sizeof(g_Dt));
+	g_DecalPlay = true;
+	g_DecalTestCount = 1000000;
+	g_DecalTestStage = stage;
+	g_DecalPlayLimit = decallimit;
+	g_Dt.frommenu = true;
+	modDecalBegin();
+}
+
+/** Called every tick from modRunTick(). */
+void modDecalTestTick(void)
+{
+	struct player *player = g_Vars.currentplayer;
+	u64 now;
+
+	if (g_DecalTestCount <= 0 || player == NULL || player != g_Vars.bond) {
+		return;
+	}
+
+	if (g_Dt.phase == 0) {
+		if (g_Vars.lvframenum > 60) {
+			modDecalBegin();
+		}
+
+		return;
+	}
+
+	if (g_Dt.phase == 1) {
+		if (g_Vars.lvframenum < g_Dt.prevframe || g_Dt.frommenu) {
+			g_Dt.reloaded = true;
+		}
+
+		g_Dt.prevframe = g_Vars.lvframenum;
+
+		if (g_Dt.reloaded && g_Vars.lvframenum > 120 && g_Vars.stagenum == g_DecalTestStage && modRandomIsOn()) {
+			cheatActivate(CHEAT_INVINCIBLE);
+			if (g_DecalPlay) {
+				// play mode: all guns with infinite ammo (the debug option), as the Warzone is held on
+				g_ModRandomDebugAllGuns = 1;
+				// the Warzone event held on, 50 partners against 50 enemies, dealt again as they die
+				modRandomBenchStart(50);
+			}
+			g_Dt.phase = g_DecalPlay ? 9 : 2; // play mode: no decals of its own, the game's are counted
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals up: decal pool %d slots, %d rooms, struct wallhit %d bytes, stage memory free %u KB",
+					(s32)g_WallhitsMax, (s32)g_Vars.roomcount, (s32)sizeof(struct wallhit), mempGetStageFreeTotal() / 1024);
+		} else if (++g_Dt.waited > STRESS_LOADMAX) {
+			modDecalCheck(false, "the mission starts", "Perfect Random did not come up in time");
+			modDecalFinish();
+		}
+
+		return;
+	}
+
+	if (lvIsPaused()) {
+		g_Dt.last = 0;
+		return;
+	}
+
+	player->invincible = 1;
+	now = sysGetMicroseconds();
+
+	// the frame time of this tick (while a timing phase is on)
+	if (g_Dt.last != 0 && g_Dt.frames < DT_MAXFRAMES && (g_Dt.phase == 2 || g_Dt.phase == 5)) {
+		u32 dt = (u32)(now - g_Dt.last);
+
+		g_Dt.dt[g_Dt.frames++] = dt;
+		g_Dt.sum += dt;
+
+		if (dt > g_Dt.worst) {
+			g_Dt.worst = dt;
+		}
+	}
+
+	g_Dt.last = now;
+
+	switch (g_Dt.phase) {
+	case 2: // the frame time with no decals, and surfaces found meanwhile
+		if (g_Dt.frames == 0 || g_Dt.frames < DT_BASEFRAMES) {
+			wallhitTestScout(500);
+			break;
+		}
+
+		g_Dt.baseline = (f32)g_Dt.sum / g_Dt.frames / 1000.0f;
+		sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals baseline %.2f ms/frame with %u decals", g_Dt.baseline, modDecalStored());
+		g_Dt.frames = 0;
+		g_Dt.sum = 0;
+		g_Dt.worst = 0;
+		g_Dt.phase = 3;
+		g_Dt.waited = 0;
+		break;
+
+	case 3: { // find the surfaces, then make the decals
+		s32 samples = wallhitTestScout(2000);
+
+		if (samples < DT_SAMPLES && ++g_Dt.waited < DT_SCOUTFRAMES) {
+			break;
+		}
+
+		modDecalCheck(samples >= 200, "surfaces were found over the level", "fewer than 200 surface samples");
+
+		if (samples < 200) {
+			modDecalFinish();
+		}
+
+		sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals %d surface samples; making %d decals", samples, g_DecalTestCount);
+		g_Dt.phase = 4;
+		g_Dt.made = 0;
+		g_Dt.stuck = 0;
+		g_Dt.lastlog = 0;
+		g_Dt.freestart = sysGetMicroseconds();
+		break;
+	}
+	case 4: { // making them
+		s32 want = g_DecalTestCount - (s32)modDecalStored();
+		s32 made;
+
+		if (want > DT_BATCH) {
+			want = DT_BATCH;
+		}
+
+		made = want > 0 ? wallhitTestSpawn(want, 10) : 0;
+		g_Dt.made += made;
+
+		if (made == 0 && want > 0) {
+			g_Dt.stuck++;
+		} else {
+			g_Dt.stuck = 0;
+		}
+
+		if (modDecalStored() >= (u32)g_Dt.lastlog + 100000u) {
+			g_Dt.lastlog = (s32)modDecalStored();
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals %u made, pool %d slots, stage memory free %u KB, %.1f s",
+					modDecalStored(), (s32)g_WallhitsMax, mempGetStageFreeTotal() / 1024, (sysGetMicroseconds() - g_Dt.freestart) / 1000000.0f);
+		}
+
+		if (modDecalStored() >= (u32)g_DecalTestCount || g_Dt.stuck > 30) {
+			u32 stored = modDecalStored();
+
+			modDecalCheck(stored >= (u32)g_DecalTestCount / 100 * 99, "the decals were made",
+					"fewer than 99% of the decals went up (the pool stopped growing?)");
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals %u stored (%u asked) in %.1f s, pool %d slots, stage memory free %u KB",
+					stored, (u32)g_DecalTestCount, (sysGetMicroseconds() - g_Dt.freestart) / 1000000.0f,
+					(s32)g_WallhitsMax, mempGetStageFreeTotal() / 1024);
+			g_Dt.settleframes = 0;
+			g_Dt.phase = 5;
+			g_Dt.frames = 0;
+			g_Dt.sum = 0;
+			g_Dt.worst = 0;
+			g_Dt.last = 0;
+		}
+
+		break;
+	}
+	case 9: // play mode: all up, nothing more to do (still invincible)
+		if (g_Vars.stagenum != g_DecalTestStage) {
+			// the level was left: the mode is over, the settings and the Warzone are the game's again
+			modDecalTestRestore();
+			modRandomBenchStop();
+			free(g_Dt.dt);
+			memset(&g_Dt, 0, sizeof(g_Dt));
+			g_DecalPlay = false;
+			g_DecalTestCount = 0;
+			break;
+		}
+
+		if (++g_Dt.playlogn % 600 == 1 && player->prop) {
+			wallhitTestDescribe(player->prop->rooms[0], &player->cam_pos);
+		}
+
+		break;
+
+	case 5: { // the frame time with all of them up
+		// (the first frames, while the ones with a timer grow in and the cut-to-the-wall cache fills, are let go)
+		if (g_Dt.settleframes < 240) {
+			g_Dt.settleframes++;
+			g_Dt.frames = 0;
+			g_Dt.sum = 0;
+			g_Dt.worst = 0;
+			g_Dt.drawnsum = g_Dt.skipsum = 0;
+			g_Dt.drawnmin = 0x7fffffff;
+			g_Dt.drawnmax = 0;
+			g_Dt.drawnn = 0;
+			break;
+		}
+
+		if (g_Dt.frames < DT_MEASUREFRAMES) {
+			// the decals drawn and left out the last frame, over the timed ones
+			const s32 drawn = decalClipDrawnLastFrame();
+
+			g_Dt.drawnsum += drawn;
+			g_Dt.skipsum += decalClipSkippedLastFrame();
+			g_Dt.drawnn++;
+
+			if (drawn < g_Dt.drawnmin) {
+				g_Dt.drawnmin = drawn;
+			}
+
+			if (drawn > g_Dt.drawnmax) {
+				g_Dt.drawnmax = drawn;
+			}
+
+			break;
+		}
+
+		{
+			f32 avg = (f32)g_Dt.sum / g_Dt.frames / 1000.0f;
+			char detail[160];
+
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals %u up: %.2f ms/frame avg (%.0f fps), worst %.1f ms, baseline was %.2f ms",
+					modDecalStored(), avg, avg > 0 ? 1000.0f / avg : 0.0f, g_Dt.worst / 1000.0f, g_Dt.baseline);
+			snprintf(detail, sizeof(detail), "%.1f ms/frame with the decals up, more than %d", avg, g_DecalTestMaxMs);
+			modDecalCheck(avg <= (f32)g_DecalTestMaxMs, "the frame time holds with all the decals up", detail);
+
+			// the spread of the frame times, and what was drawn
+			{
+				u32 *sorted = (u32 *)malloc(sizeof(u32) * g_Dt.frames);
+				const s32 n = g_Dt.drawnn > 0 ? g_Dt.drawnn : 1;
+
+				if (sorted != NULL) {
+					memcpy(sorted, g_Dt.dt, sizeof(u32) * g_Dt.frames);
+					qsort(sorted, g_Dt.frames, sizeof(u32), modDecalCmpU32);
+					sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals frame time: median %.2f ms, 95th %.2f ms, 99th %.2f ms, worst %.1f ms (%d frames)",
+							sorted[g_Dt.frames / 2] / 1000.0f, sorted[g_Dt.frames * 95 / 100] / 1000.0f,
+							sorted[g_Dt.frames * 99 / 100] / 1000.0f, g_Dt.worst / 1000.0f, g_Dt.frames);
+					free(sorted);
+				}
+
+				sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals drawn a frame: %.0f avg (%d fewest, %d most), %.0f left out a frame, %u decals in all",
+						(f32)g_Dt.drawnsum / n, g_Dt.drawnmin == 0x7fffffff ? 0 : g_Dt.drawnmin, g_Dt.drawnmax, (f32)g_Dt.skipsum / n, modDecalStored());
+				modDecalCheck(g_Dt.drawnmax > 0, "decals are drawn with the million up", "no decal was drawn in any timed frame");
+			}
+		}
+
+		g_Dt.phase = 6;
+		break;
+	}
+	case 6: { // integrity: the lists, the animating list, a recolour
+		s32 faults = 0;
+		s32 slots = 0;
+		s32 inlists = wallhitTestCheckLists(&faults, &slots);
+		s32 animating = wallhitTestAnimating();
+		char detail[200];
+		u64 t0;
+		u64 recolourus;
+		s32 flagged = 0;
+		s32 room;
+
+		snprintf(detail, sizeof(detail), "%d in the room lists, %d slots in use, %u counted, %d list faults", inlists, slots, modDecalStored(), faults);
+		modDecalCheck(faults == 0 && inlists == slots && (u32)slots == modDecalStored(), "the room lists hold exactly the decals in use, linked both ways", detail);
+
+		snprintf(detail, sizeof(detail), "%d decals are still on the list of the ones changing", animating);
+		modDecalCheck(animating == 0, "every decal that grew in has settled and is off the animating list", detail);
+
+		// recolour two rooms for new light
+		for (room = 1; room < g_Vars.roomcount && flagged < 2; room += 3) {
+			g_Rooms[room].flags |= ROOMFLAG_NEEDRESHADE;
+			flagged++;
+		}
+
+		t0 = sysGetMicroseconds();
+		wallhitsRecolour();
+		recolourus = sysGetMicroseconds() - t0;
+
+		for (room = 1; room < g_Vars.roomcount; room++) {
+			g_Rooms[room].flags &= ~ROOMFLAG_NEEDRESHADE;
+		}
+
+		snprintf(detail, sizeof(detail), "recolouring %d rooms took %.1f ms", flagged, recolourus / 1000.0f);
+		sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals recolour of %d rooms: %.2f ms", flagged, recolourus / 1000.0f);
+		modDecalCheck(recolourus < 250000, "recolouring a few rooms is quick with all the decals up", detail);
+
+		g_Dt.freestart = sysGetMicroseconds();
+		g_Dt.phase = 7;
+		break;
+	}
+	case 7: { // freeing them all
+		s32 left = wallhitTestFreeSome(DT_FREESLICE);
+		u64 elapsed = sysGetMicroseconds() - g_Dt.freestart;
+
+		if (left > 0 && elapsed < DT_FREEMAXUS) {
+			break;
+		}
+
+		{
+			char detail[200];
+
+			snprintf(detail, sizeof(detail), "%d decals were left after %.1f s", left, elapsed / 1000000.0f);
+			modDecalCheck(left == 0, "every decal could be freed in a minute", detail);
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO decals freed in %.2f s", elapsed / 1000000.0f);
+
+			snprintf(detail, sizeof(detail), "settled %u, used %u, free %u of %d slots, %d in the room lists",
+					g_WallhitsNumSettled, g_WallhitsNumUsed, g_WallhitsNumFree, (s32)g_WallhitsMax, wallhitTestCheckLists(NULL, NULL));
+			modDecalCheck(left != 0 || (g_WallhitsNumSettled == 0 && g_WallhitsNumUsed == 0
+					&& g_WallhitsNumFree == (u32)g_WallhitsMax && wallhitTestCheckLists(NULL, NULL) == 0
+					&& wallhitTestAnimating() == 0),
+					"the pool is empty again, every slot free", detail);
+		}
+
+		modDecalFinish();
+		break;
+	}
 	}
 }

@@ -3466,6 +3466,11 @@ void modRunTick(void)
 		modBenchTick();
 	}
 
+	// --selftest-decals: the million-decal regression test (modstress.c)
+	if (g_DecalTestCount > 0) {
+		modDecalTestTick();
+	}
+
 	// --random-run: begin a run as soon as there is a level to leave, so that
 	// a headless run can be driven without pressing anything. A menu cannot
 	// be pressed from a script and the mode is otherwise only reachable

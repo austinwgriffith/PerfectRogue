@@ -12,6 +12,7 @@
 #include "game/gamefile.h"
 #include "game/filemgr.h"
 #include "game/modghost.h"
+#include "game/modstress.h"
 #include "game/modoptions.h"
 #include "game/modheads.h"
 #include "config.h"
@@ -2180,9 +2181,75 @@ static struct menudialogdef g_PerfectRandomDifficultyDialog = {
 
 static struct menudialogdef g_PerfectRandomSingleMissionDialog; /* defined below */
 
+/**
+ * Stress Test: the decal stress test's play mode (modstress.c, --decals-play) on a level picked here:
+ * Warzone held on, all guns, invincible, with the decal and ragdoll counters on the screen.
+ */
+static s32 g_StressTestLevel = 0;
+
+static MenuItemHandlerResult menuhandlerStressTestLevel(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT: data->dropdown.value = modDecalStageCount(); break;
+	case MENUOP_GETOPTIONTEXT: return (intptr_t)modDecalStageName(data->dropdown.value);
+	case MENUOP_GETSELECTEDINDEX: data->dropdown.value = g_StressTestLevel; break;
+	case MENUOP_SET: g_StressTestLevel = data->dropdown.value; break;
+	}
+
+	return 0;
+}
+
+static const s32 g_StressTestDecalCounts[] = { 0, 360, 720, 2880, 8192 };
+static const char *const g_StressTestDecalNames[] = { "None", "Vanilla (360)", "x2 (720)", "x8 (2880)", "Unlimited" };
+static s32 g_StressTestDecals = 4;
+
+static MenuItemHandlerResult menuhandlerStressTestDecals(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT: data->dropdown.value = 5; break;
+	case MENUOP_GETOPTIONTEXT: return (intptr_t)g_StressTestDecalNames[data->dropdown.value];
+	case MENUOP_GETSELECTEDINDEX: data->dropdown.value = g_StressTestDecals; break;
+	case MENUOP_SET: g_StressTestDecals = data->dropdown.value; break;
+	}
+
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerStressTestStart(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		modGhostDisarmTrial();
+		modRandomDisarmMission();
+		g_ModOptions.randomendless = 0;
+		g_ModOptions.randomversion = MODRANDOM_VERSION_DEFAULT;
+		modDecalPlayStart(modDecalStageNumber(g_StressTestLevel), g_StressTestDecalCounts[g_StressTestDecals]);
+	}
+
+	return 0;
+}
+
+static struct menuitem g_PerfectRandomStressTestItems[] = {
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS,
+		(uintptr_t)"Level", 0, menuhandlerStressTestLevel },
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Decals", 0, menuhandlerStressTestDecals },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
+		(uintptr_t)"Start Stress Test", 0, menuhandlerStressTestStart },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_PerfectRandomStressTestDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Stress Test", g_PerfectRandomStressTestItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
 static struct menuitem g_PerfectRandomDebugItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Test Single Mission\n", 0, (void *)&g_PerfectRandomSingleMissionDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Stress Test\n", 0, (void *)&g_PerfectRandomStressTestDialog },
 	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Debug Text", 0, menuhandlerRandomDebug },
