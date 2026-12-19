@@ -5867,7 +5867,7 @@ static void modRandomPlanObjectives(void)
 	s32 wanted;
 	f32 ymin = 0.0f, ymax = 0.0f; // the height of the spots (Defection)
 	bool byheight = false;
-	s32 breakstep = -1; // the leg that is meant to double back (every map but Defection)
+	s32 breakstep = -1; // the leg that is meant to double back (not on Defection, Investigation, GE Facility)
 	s32 i, j, step;
 	f32 maxD = 0.0f;
 	f32 minLeg;
@@ -6178,7 +6178,16 @@ static void modRandomPlanObjectives(void)
 	// Every map but Defection: the route is made to double back once. One leg, never
 	// the first, is chosen (seeded) to end somewhere that has to be reached over
 	// ground an earlier leg already covered, so the player has to turn around once.
-	if (mainGetStageNum() != STAGE_DEFECTION && wanted >= 2) {
+	// (Datadyne investigation and GoldenEye's Facility are laid out so that the turn-around leg is not wanted there)
+	bool noturnaround = mainGetStageNum() == STAGE_DEFECTION || mainGetStageNum() == STAGE_INVESTIGATION;
+#ifndef PLATFORM_N64
+	{
+		const char *gename = gelevelsName(g_Vars.stagenum);
+
+		if (gename && strcmp(gename, "Facility") == 0) noturnaround = true;
+	}
+#endif
+	if (!noturnaround && wanted >= 2) {
 		struct modrandomstream breakrng;
 
 		modRandomOpen(&breakrng, MODRANDOM_PLAN_STREAM ^ 0x4252454b, 0);
