@@ -8983,10 +8983,26 @@ void chrPunchInflictDamage(struct chrdata *chr, s32 damage, s32 range, u8 revers
 		gset.weaponfunc = chr->aibot->gunfunc;
 	}
 
-	if (chrIsTargetInFov(chr, modRandomIsOn() && targetprop->type == PROPTYPE_CHR ? 40 : 20, reverse) // MOD: a swing at another chr is not lost to a few degrees of turn
+#ifndef PLATFORM_N64
+	// MOD: a swing at another chr lands. The AI starts a swing from 150 units but a fist only
+	// reached 120 at the hit frame (two chrs side by side swung and missed for ever), and a few
+	// degrees of turn lost it as well: the reach is now 220, the facing allowance wide
+	const bool chrvschr = modRandomIsOn() && targetprop->type == PROPTYPE_CHR && !chr->aibot;
+	const s32 fov = chrvschr ? 60 : 20;
+
+	if (chrvschr && range < 220) {
+		range = 220;
+	}
+#else
+	const s32 fov = 20;
+#endif
+
+	if (chrIsTargetInFov(chr, fov, reverse)
 			&& chrGetDistanceToTarget(chr) < range
 			&& cdTestLos04(&chr->prop->pos, chr->prop->rooms, &targetprop->pos,
 				CDTYPE_OBJS | CDTYPE_DOORS | CDTYPE_PATHBLOCKER | CDTYPE_BG)) {
+		f32 punchdamage = gsetGetDamage(&gset) * damage;
+
 		vector.x = targetprop->pos.x - chr->prop->pos.x;
 		vector.y = 0;
 		vector.z = targetprop->pos.z - chr->prop->pos.z;
@@ -8995,8 +9011,16 @@ void chrPunchInflictDamage(struct chrdata *chr, s32 damage, s32 range, u8 revers
 
 		bgunPlayPropHitSound(&gset, targetprop, -1);
 
+#ifndef PLATFORM_N64
+		// MOD: a coop partner's blow kills an NPC outright (an objective keeps the ordinary damage)
+		if (chrvschr && chr->team == TEAM_ALLY && targetprop->chr && !modRandomIsObjectiveChr(targetprop->chr->chrnum)
+				&& chrCompareTeams(chr, targetprop->chr, COMPARE_ENEMIES)) {
+			punchdamage = 1000.0f;
+		}
+#endif
+
 		if (targetprop->type == PROPTYPE_PLAYER || targetprop->type == PROPTYPE_CHR) {
-			chrDamageByImpact(targetprop->chr, gsetGetDamage(&gset) * damage, &vector, &gset, chr->prop, 200);
+			chrDamageByImpact(targetprop->chr, punchdamage, &vector, &gset, chr->prop, 200);
 		}
 	}
 
