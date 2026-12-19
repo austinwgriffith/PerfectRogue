@@ -7876,7 +7876,7 @@ static void modRandomTickSurrendered(void)
 }
 
 /**
- * Stage and punishment guards each have up to four attackers. The other
+ * Stage guards have up to four attackers, hunters (reinforcements, events) five, punishment guards six. The other
  * engaged guards hold cover.
  * Seekers move to a post on the approach to the objective, then defend it
  * independently of the attackers.
@@ -9174,14 +9174,21 @@ static void modRandomTickTactics(void)
 			}
 		}
 
-		for (s32 queue = 0; queue < 2; queue++) {
-			for (s32 attackers = 0; attackers < MODRANDOM_MAX_ATTACKERS; attackers++) {
+		// three queues of their own: stage guards (4 attackers), hunters (5: reinforcement and
+		// event guards), punishment guards (6)
+		static const s32 limits[3] = { MODRANDOM_MAX_ATTACKERS, MODRANDOM_MAX_ATTACKERS + 1, MODRANDOM_MAX_ATTACKERS + 2 };
+
+		for (s32 queue = 0; queue < 3; queue++) {
+			for (s32 attackers = 0; attackers < limits[queue]; attackers++) {
 				s32 best = -1;
 
 				for (i = 0; i < count; i++) {
-					bool punishment = (pool[i]->hidden2 & CHRH2FLAG_PUNISHMENT) != 0;
+					const s32 id = pool[i]->chrnum & 1023;
+					const s32 cat = g_ModDbgModel[id] == pool[i]->model ? g_ModDbgCat[id] : 0;
+					const s32 q = (pool[i]->hidden2 & CHRH2FLAG_PUNISHMENT) ? 2
+							: (cat == MODDBG_REINF || cat == MODDBG_EVENT) ? 1 : 0;
 
-					if (!chosen[i] && punishment == (queue == 1) && (best < 0 || dist[i] < dist[best])) {
+					if (!chosen[i] && q == queue && (best < 0 || dist[i] < dist[best])) {
 						best = i;
 					}
 				}
