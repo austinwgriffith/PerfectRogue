@@ -2210,6 +2210,8 @@ static void ragdollUpdateFloor(struct ragdoll *rd)
  * the explosion's first frame (after the damage, so chrs it kills are
  * already ragdolls). Throws the body away from the blast centre.
  */
+#define RD_BLAST_SPEEDSCALE 3.0f // MOD: blasts throw bodies this many times as fast as the original numbers
+
 void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f32 damage)
 {
 	RD_CRASHCTX("onexplosion", RD_CHRNUM(chr), -1);
@@ -2267,9 +2269,9 @@ void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f
 
 		RD_CLAMPLO(falloff, 0.15f);
 
-		speed = 700.0f * strength * falloff;
+		speed = RD_BLAST_SPEEDSCALE * 700.0f * strength * falloff;
 
-		RD_CLAMPHI(speed, 1100.0f);
+		RD_CLAMPHI(speed, RD_BLAST_SPEEDSCALE * 1100.0f);
 
 		// Blasts throw bodies up as well as away
 		vel[0] = dir[0] * speed;
