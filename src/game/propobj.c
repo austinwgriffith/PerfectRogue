@@ -15537,6 +15537,20 @@ Gfx *objRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	objMergeColourFracs(colour, shademode, shadecolourfracs);
 
+#ifndef PLATFORM_N64
+	// MOD: a live grenade blinks red through the last two seconds of its fuse, as a guard does before an explosive exit
+	if (modRandomIsOn() && obj->type == OBJTYPE_WEAPON && !prop->parent) {
+		struct weaponobj *gw = (struct weaponobj *)obj;
+
+		if (gw->weaponnum == WEAPON_GRENADE && gw->gunfunc == FUNC_PRIMARY && gw->timer240 >= 0
+				&& gw->timer240 < 480 && ((gw->timer240 / 30) & 1) == 0) {
+			colour[0] = 255;
+			colour[1] = 0;
+			colour[2] = 0;
+		}
+	}
+#endif
+
 	if (USINGDEVICE(DEVICE_NIGHTVISION)) {
 		if ((obj->flags & OBJFLAG_PATHBLOCKER) == 0) {
 			colour[0] = var8009caed;

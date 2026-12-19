@@ -11667,6 +11667,10 @@ static void modRandomTickGrenadeWarn(void)
 				continue;
 			}
 
+			if (chrIsOwnGrenade(chr, gren)) {
+				continue;
+			}
+
 			if (chrGetSquaredDistanceToCoord(chr, &gren->pos) >= 600 * 600) {
 				continue;
 			}

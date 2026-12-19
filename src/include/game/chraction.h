@@ -282,6 +282,7 @@ bool chrTryKneel(struct chrdata *chr);
 bool chrTryStartAnim(struct chrdata *chr, s32 animnum, f32 startframe, f32 endframe, u8 chranimflags, s32 merge, f32 speed);
 bool chrTryStartAlarm(struct chrdata *chr, s32 pad_id);
 void chrRestoreStashedGun(struct chrdata *chr);
+bool chrIsOwnGrenade(struct chrdata *chr, struct prop *prop);
 bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid);
 void chrTickKneel(struct chrdata *chr);
 void chrFadeCorpse(struct chrdata *chr);

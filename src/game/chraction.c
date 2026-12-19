@@ -2053,6 +2053,13 @@ void chrThrowGrenadeChooseAnimation(struct chrdata *chr)
 #ifndef PLATFORM_N64
 // MOD: a throw that has started and not yet let go of the grenade
 static bool g_ChrThrowHolding[1024];
+static struct prop *g_ChrOwnGrenade[1024]; // the grenade a chr last let go of
+
+/** MOD: a guard doesn't shy from, or call out, the grenade he threw (or dropped) himself. */
+bool chrIsOwnGrenade(struct chrdata *chr, struct prop *prop)
+{
+	return chr && prop && g_ChrOwnGrenade[chr->chrnum & 1023] == prop;
+}
 
 /** The throw was cut short (shot, knocked out...): the grenade he was holding drops live at his feet. */
 static void chrDropCutShortGrenade(struct chrdata *chr)
@@ -2063,6 +2070,7 @@ static void chrDropCutShortGrenade(struct chrdata *chr)
 		if (held && held->obj && held->type == PROPTYPE_WEAPON && held->weapon
 				&& (held->weapon->weaponnum == WEAPON_GRENADE || held->weapon->weaponnum == WEAPON_NBOMB)) {
 			held->obj->hidden &= ~OBJHFLAG_GONE;
+			g_ChrOwnGrenade[chr->chrnum & 1023] = held;
 			objSetDropped(held, DROPTYPE_DEFAULT); // (propobj.c gives it the thrown grenade's fuse)
 			chr->weapons_held[hand] = NULL;
 		}
@@ -12936,6 +12944,7 @@ void chrTickThrowGrenade(struct chrdata *chr)
 		weapon = weaponprop->weapon;
 		objSetDropped(weaponprop, DROPTYPE_THROWGRENADE);
 #ifndef PLATFORM_N64
+		g_ChrOwnGrenade[chr->chrnum & 1023] = weaponprop;
 		if (g_ChrThrowHolding[chr->chrnum & 1023]) {
 			g_ChrThrowHolding[chr->chrnum & 1023] = false;
 		}
@@ -12986,9 +12995,12 @@ bool chrDetectDangerousObject(struct chrdata *chr, u8 flags)
 			// MOD: a guard gets out of a grenade's blast: from the moment it is thrown, anywhere within
 			// the reach of the explosion (the stock 40 units was too late to run from)
 			if ((flags & 1) && prop->weapon && prop->weapon->weaponnum == WEAPON_GRENADE && !prop->parent
-					&& modRandomIsOn() && !chr->aibot) {
+					&& modRandomIsOn() && !chr->aibot && !chrIsOwnGrenade(chr, prop)) {
 				pass = true;
 				range2 = 360.0f * 360.0f;
+			}
+			if (modRandomIsOn() && chrIsOwnGrenade(chr, prop)) {
+				pass = false; // his own: no reaction
 			}
 #endif
 
