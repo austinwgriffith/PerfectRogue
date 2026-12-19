@@ -126,7 +126,7 @@ PFN_vkCmdBeginRendering vk_begin_rendering_fn; // core 1.3, or VK_KHR_dynamic_re
 PFN_vkCmdEndRendering vk_end_rendering_fn;
 
 #define VK_FRAMES 3
-#define VK_TEX_SLOTS_WANTED 8192
+#define VK_TEX_SLOTS_WANTED 20480 // (the texture cache holds up to 16384, gfx_pc.cpp, and framebuffers take slots too)
 #define VK_MAX_SMP_SLOTS 256
 #define VK_BLOCK_SIZE ((VkDeviceSize)32 << 20)
 #define VK_VERTEX_CHUNK ((VkDeviceSize)8 << 20)
