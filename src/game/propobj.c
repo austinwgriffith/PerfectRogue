@@ -9616,7 +9616,7 @@ void fanUpdateModel(struct prop *prop)
 // pitched, a quarter of the damage per shot). Indexed like g_ThrownLaptops.
 #define POCKET_SENTRY_SCALE 0.75f
 #define POCKET_SENTRY_PITCH 2.5f
-#define POCKET_SENTRY_DAMAGE 0.25f
+#define POCKET_SENTRY_DAMAGE 0.125f // half of its earlier 0.25
 static bool g_LaptopIsPocket[32];
 
 static bool laptopIsPocket(struct autogunobj *autogun)
@@ -10702,7 +10702,11 @@ void autogunTickShoot(struct prop *autogunprop)
 				propSetPerimEnabled(autogunprop, true);
 
 				if (fireleft || fireright) {
-					if (autogun->ammoquantity > 0 && autogun->ammoquantity != 255) {
+					// Pocket Sentry: every 5th shot is free, which is 25% more rounds from the same 8-bit counter
+					static s32 g_PocketFreeShots = 0;
+					const bool freeshot = laptopIsPocket(autogun) && ++g_PocketFreeShots % 5 == 0;
+
+					if (!freeshot && autogun->ammoquantity > 0 && autogun->ammoquantity != 255) {
 						autogun->ammoquantity--;
 					}
 				}
