@@ -8993,7 +8993,7 @@ static struct prop *modRandomObjectiveGuardOf(struct chrdata *chr)
 	return objective->prop;
 }
 
-#define MODRANDOM_OBJGUARD_LEASH 600.0f // how far from her a guard strays before he is sent back
+#define MODRANDOM_OBJGUARD_LEASH 1200.0f // how far from her a guard strays before he is sent back
 
 static void modRandomTickTactics(void)
 {
@@ -11794,8 +11794,8 @@ static void modRandomTickGrenadeWarn(void)
 }
 
 /**
- * Each objective comes with 2 or 3 guards on the ground beside her (a spot 1.2 to 5 m from her, in
- * her room, spreading out to 9 m if there are none): armed, standing, and from then on her
+ * Each objective comes with 2 or 3 guards on the ground beside her (a spot 5 to 9 m from her, in
+ * her room, spreading out to 15 m if there are none): armed, standing, and from then on her
  * defenders (modRandomObjectiveGuardOf) until she is dead. One a second until they are all there.
  */
 static void modRandomTickObjectiveGuards(void)
@@ -11836,8 +11836,8 @@ static void modRandomTickObjectiveGuards(void)
 	}
 
 	target->guardtries++;
-	radius = 500.0f + 200.0f * (f32)(target->guardtries / 6 < 2 ? target->guardtries / 6 : 2); // 5 m, then wider
-	mindist = 120.0f;
+	radius = 900.0f + 300.0f * (f32)(target->guardtries / 6 < 2 ? target->guardtries / 6 : 2); // 5 to 9 m, then wider
+	mindist = 500.0f; // never closer than 5 m
 
 	for (p = 0; p < g_PadsFile->numpads && numcandidates < ARRAYCOUNT(candidates); p++) {
 		struct pad pad;
