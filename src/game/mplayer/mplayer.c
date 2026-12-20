@@ -45,6 +45,7 @@
 #include "modweapons.h" // MOD: mods
 #include "modloader.h"
 #include "modaio.h" // MOD: All in One
+#include "game/modrandom.h" // MOD: gauntlet music
 #include <string.h>
 #endif
 #ifndef PLATFORM_N64
@@ -4217,6 +4218,7 @@ static s32 mpChooseRecommendedTrack(void)
 #endif
 
 s32 mpChooseTrack(void);
+static s32 mpChooseTrackInner(void);
 
 #ifdef PD_MODS
 // MOD: jukebox - player 1's pick in the Combat Simulator's pause Options (Jukebox): played at
@@ -4295,7 +4297,7 @@ void mpJukeboxPlayRandom(s32 mode)
 }
 #endif
 
-s32 mpChooseTrack(void)
+static s32 mpChooseTrackInner(void)
 {
 	s32 i;
 	s32 tracknum;
@@ -4410,6 +4412,85 @@ s32 mpChooseTrack(void)
 
 	return g_MpTracks[tracknum].musicnum;
 }
+
+#ifdef PD_MODS
+// MOD: gauntlet music - the track of a map that came from the track list (not a level's own
+// fixed one), so that a special event's X version has something to replace
+static bool g_MpTrackLive = false;
+
+void mpTrackNoteLive(bool live)
+{
+	g_MpTrackLive = live;
+}
+
+static bool mpTrackIsX(s32 track)
+{
+	return track >= 0 && track < MPTRACKS_COUNT && mpTrackNameIsX(langGet(g_MpTracks[track].name));
+}
+
+/**
+ * MOD: gauntlet music - the track for a map. A gauntlet map never starts on an X theme (those
+ * are for its special event), so another is drawn when one comes up.
+ */
+s32 mpChooseTrack(void)
+{
+	s32 musicnum = mpChooseTrackInner();
+
+	g_MpTrackLive = true;
+
+	if (modRandomIsOn() && g_MpJukeboxTrack < 0 && !g_MpJukeboxRandom) {
+		for (s32 tries = 0; tries < 24 && mpTrackIsX(g_MpLockInfo.unk04); tries++) {
+			g_MpTrackSwitchDue = true;
+			musicnum = mpChooseTrackInner();
+		}
+	}
+
+	return musicnum;
+}
+
+/**
+ * MOD: gauntlet music - a special event starts: the track playing becomes its X version
+ * ("A51 Infiltration" to "A51 Infiltration X"). No X version (or already one): it plays on.
+ */
+bool mpMusicSwitchToX(void)
+{
+	const s32 cur = g_MpLockInfo.unk04;
+	char name[96];
+	s32 len;
+	s32 x;
+
+	if (!g_MpTrackLive || cur < 0 || cur >= MPTRACKS_COUNT || mpTrackIsX(cur)) {
+		return false;
+	}
+
+	len = (s32) strcspn(langGet(g_MpTracks[cur].name), "\n");
+
+	if (len <= 0 || len > (s32) sizeof(name) - 3) {
+		return false;
+	}
+
+	memcpy(name, langGet(g_MpTracks[cur].name), len);
+	memcpy(name + len, " X", 3);
+	x = mpFindTrackByName(name);
+
+	if (x < 0 || !mpIsTrackUnlocked(x)) {
+		sysLogPrintf(LOG_NOTE, "MPMENU: special event: no X version of track %d, playing on", cur);
+		return false;
+	}
+
+	g_MpLockInfo.unk04 = x;
+	g_MusicLife60 = g_MpTracks[x].duration * TICKS(60);
+	g_MusicAge60 = 0;
+	g_MpTrackSwitchDue = false; // (it stays through a death)
+
+	musicQueueStopEvent(TRACKTYPE_MENU);
+	musicQueueStopEvent(TRACKTYPE_DEATH);
+	musicQueueStopEvent(TRACKTYPE_PRIMARY);
+	musicQueueStartEvent(TRACKTYPE_PRIMARY, g_MpTracks[x].musicnum, 0, musicGetVolume());
+	sysLogPrintf(LOG_NOTE, "MPMENU: special event: track %d to its X version %d", cur, x);
+	return true;
+}
+#endif
 
 struct mpchrconfig *mpGetChrConfigBySlotNum(s32 slot)
 {

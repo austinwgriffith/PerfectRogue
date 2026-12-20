@@ -38,6 +38,8 @@ PD_CONSTRUCTOR static void ragdollBloodConfigInit(void)
 #define RD_BLOOD_POOLGAP60  42       // between a pool's splats
 #define RD_BLOOD_SMEARSPEED 280.0f
 #define RD_BLOOD_MAXSMEARS  5
+#define RD_BLOOD_STUMPPOOLS 6        // MOD: pools under each stump (was 3)
+#define RD_BLOOD_SPLITPOOLS 12       // MOD: pools under each end of a body split in two
 
 // A sniper round goes through: a bigger spray out of the back
 static bool rdSniperRound(struct gset *gset)
@@ -475,15 +477,19 @@ static void rdBloodTick(struct ragdoll *rd)
 		}
 	}
 
-	// MOD: ragdoll blood - each cut end pools where it lies too: cut in two at the waist, under
-	// the bottom of the torso and the top of the legs as well as the wounds (a painted cut: not)
+	// MOD: ragdoll blood - each cut end pools where it lies too: under every stump (a limb's and the
+	// body's end of the cut), more and bigger pools than a wound's. A body split in two (the torso cut
+	// from the hips) floods: a dozen pools a cut end, growing to massive, spread wide and laid fast.
+	// (a painted cut: not)
 	if (resting) {
 		for (i = 0; i < rd->numcaps; i++) {
 			const struct rdcap *cap = &rd->caps[i];
+			const bool split = cap->cut == 1 && (rd->severed & (1u << 1)) != 0;
+			const s32 maxpools = split ? RD_BLOOD_SPLITPOOLS : RD_BLOOD_STUMPPOOLS;
 			f32 local[3], c[3], p[3];
-			f32 spread;
+			f32 spread, size;
 
-			if (rd->cappooled[i] >= 3 || rd->age60 < rd->capnext60[i]
+			if (rd->cappooled[i] >= maxpools || rd->age60 < rd->capnext60[i]
 					|| cap->part < 0 || cap->part >= rd->numparts
 					|| (cap->cut > 0 && cap->cut < rd->numparts && rd->cutpaint[cap->cut])) {
 				continue;
@@ -495,14 +501,22 @@ static void rdBloodTick(struct ragdoll *rd)
 
 			rdVecScale(cap->centre, rd->scale, local);
 			rdRotApply(&rd->world[cap->part], local, c);
-			spread = 3.0f + 3.0f * rd->cappooled[i];
+
+			if (split) {
+				spread = RD_MIN(6.0f + 5.0f * rd->cappooled[i], 40.0f);
+				size = 1.6f + 0.4f * RD_MIN(rd->cappooled[i], 5);
+			} else {
+				spread = 3.0f + 4.0f * rd->cappooled[i];
+				size = 0.9f + 0.3f * RD_MIN(rd->cappooled[i], 4);
+			}
+
 			rdVecSet(p, rd->world[cap->part].m[3][0] + c[0] + ((s32)(rngRandom() % 201) - 100) * 0.01f * spread,
 					rd->world[cap->part].m[3][1] + c[1],
 					rd->world[cap->part].m[3][2] + c[2] + ((s32)(rngRandom() % 201) - 100) * 0.01f * spread);
 
-			rdBloodDropUnder(rd, p, 0.8f + 0.25f * rd->cappooled[i], SPLATTYPE_PUDDLE, TICKS(150));
+			rdBloodDropUnder(rd, p, size, SPLATTYPE_PUDDLE, TICKS(150));
 			rd->cappooled[i]++;
-			rd->capnext60[i] = rd->age60 + RD_BLOOD_POOLGAP60 + rngRandom() % 20;
+			rd->capnext60[i] = rd->age60 + (split ? 18 + rngRandom() % 10 : 30 + rngRandom() % 15);
 		}
 	}
 }

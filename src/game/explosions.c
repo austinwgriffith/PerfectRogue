@@ -107,10 +107,16 @@ struct explosiontype g_ExplosionTypes[] = {
 
 static bool g_ExplosiveExitCreating;
 static bool g_ExplosionMineCreating; // MOD: a proximity mine is making the explosion
+static bool g_ExplosionNpcGrenadeCreating; // MOD: an NPC's grenade is making the explosion
 
 void explosionSetMineCreating(bool on)
 {
 	g_ExplosionMineCreating = on;
+}
+
+void explosionSetNpcGrenadeCreating(bool on)
+{
+	g_ExplosionNpcGrenadeCreating = on;
 }
 
 bool explosionCreateExplosiveExit(struct coord *pos, RoomNum *rooms)
@@ -394,7 +400,8 @@ bool explosionCreate(struct prop *sourceprop, struct coord *exppos, RoomNum *exp
 			exp->owner = playernum;
 			exp->grenadeid = modCareerGrenadeTag();
 			exp->explosiveexit = g_ExplosiveExitCreating;
-			exp->minekill = g_ExplosionMineCreating
+			exp->npcgrenade = g_ExplosionNpcGrenadeCreating;
+			exp->minekill = g_ExplosionMineCreating || g_ExplosionNpcGrenadeCreating
 					|| (sourceprop && (sourceprop->type == PROPTYPE_WEAPON || sourceprop->type == PROPTYPE_OBJ) && sourceprop->obj
 						&& sourceprop->obj->type == OBJTYPE_WEAPON
 						&& ((struct weaponobj *)sourceprop->obj)->weaponnum == WEAPON_PROXIMITYMINE);
@@ -1094,8 +1101,10 @@ void explosionInflictDamage(struct prop *expprop)
 					}
 					modCareerGrenadeSource(exp->grenadeid);
 					g_ChrDamageMine = exp->minekill;
+					g_ChrDamageNpcGrenade = exp->npcgrenade;
 					chrDamageByExplosion(chr, minfrac, &spa0, ownerprop, &expprop->pos);
 					g_ChrDamageMine = false;
+					g_ChrDamageNpcGrenade = false;
 					modCareerGrenadeSource(0);
 #ifdef PD_PHYSICS
 

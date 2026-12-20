@@ -4819,6 +4819,7 @@ void playerUpdateDamageStats(struct prop *attacker, struct prop *victim, f32 dam
 // MOD: true while chrDamage is applying damage from an explosion (see the Gauntlet's "Explosion kills")
 bool g_ChrDamageExplosion = false;
 bool g_ChrDamageMine = false;
+bool g_ChrDamageNpcGrenade = false;
 // MOD: the weapon of the hit being applied, for the Gauntlet's weapon kill counts
 s32 g_ChrDamageWeapon = 0;
 
@@ -5551,6 +5552,12 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 			forceapplydamage = true;
 		}
 
+		// MOD: gore - a chr's bullet or blow on a chr has no hit part of its own (it is a
+		// torso hit to the damage code). Remembered, so the part it really went through
+		// can be wounded below, without changing the damage.
+		const bool npcgeneralhit = hitpart == HITPART_GENERAL && !explosion && aprop
+				&& aprop->type == PROPTYPE_CHR && aprop->chr != chr && vprop->type == PROPTYPE_CHR;
+
 		if (hitpart == HITPART_GENERAL) {
 			// Halve the damage because it's doubled for torso below
 			hitpart = HITPART_TORSO;
@@ -5613,6 +5620,30 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 			// No damage for hat hits
 			damage = 0;
 			makedizzy = false;
+		}
+
+		// MOD: gore - a chr hit by a chr: the part it went through is the one wounded (and that
+		// reacts, and bleeds under the corpse), picked by how much of the body each part is.
+		// The damage above was worked out as a torso hit and stays so. (Not the Skedar's tail,
+		// not Mr Blonde's head: his revenge reads a head hit)
+		if (npcgeneralhit && hitpart == HITPART_TORSO && race != RACE_SKEDAR && damage > 0.0f) {
+			static const u8 bodyparts[100] = {
+				// 35% torso, 8% pelvis, 8% head, 24% arms, 25% legs
+				15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,
+				7,7,7,7,7,7,7,7,
+				8,8,8,8,8,8,8,8,
+				11,11,11,11,11,11, 10,10,10,10, 9,9,
+				14,14,14,14,14,14, 13,13,13,13, 12,12,
+				3,3,3,3,3,3, 2,2,2,2,2, 1,1,
+				6,6,6,6,6,6, 5,5,5,5,5, 4,
+			};
+			s32 pick = bodyparts[rngRandom() % 100];
+
+			if (pick == HITPART_HEAD && (chr->hidden2 & CHRH2FLAG_BLONDREVENGE)) {
+				pick = HITPART_TORSO;
+			}
+
+			hitpart = pick;
 		}
 
 		// MOD: gore - remember where a chr was shot: its corpse bleeds under

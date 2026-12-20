@@ -40,11 +40,10 @@ extern s32 g_ModCareerBest;         // most missions cleared in one Perfect Agen
 #define MODACHV_BANDIT     2
 #define MODACHV_ACCIDENTS  3
 #define MODACHV_WORTH      4 // "Proved your worth": clear mission 10; unlocks the Gauntlet's Starting Mission option
-#define MODACHV_ACTAGE     5 // "Act your age": shoot the same guard in the butt 3 times in a row
-#define MODACHV_PERFECTGAUNTLET 6 // "Perfect Gauntlet": a Gauntlet run that has seen every fun map
-#define MODACHV_ENJOYER    7 // "Gauntlet Enjoyer": clear mission 18; unlocks starting at mission 15
-#define MODACHV_MASTER     8 // "Gauntlet Master": clear mission 25; unlocks starting at mission 20
-#define MODACHV_COUNT      9
+#define MODACHV_PERFECTGAUNTLET 5 // "Perfect Gauntlet": a Gauntlet run that has seen every fun map
+#define MODACHV_ENJOYER    6 // "Gauntlet Enjoyer": clear mission 18; unlocks starting at mission 15
+#define MODACHV_MASTER     7 // "Gauntlet Master": clear mission 25; unlocks starting at mission 20
+#define MODACHV_COUNT      8
 extern s32 g_ModCareerStartMission; // the Gauntlet's Starting Mission option: 0 = mission 1, 1 = mission 9 (needs Proved your worth), 2 = mission 15 (Gauntlet Enjoyer), 3 = mission 20 (Gauntlet Master)
 s32 modCareerStartMissionNumber(s32 option); // the mission an option starts at
 bool modCareerStartOptionUnlocked(s32 option);
@@ -138,10 +137,8 @@ void modCareerBoonTake(s32 slot);     // the player's pick (an offer slot)
 
 // Permanent boons: offered after every third mission cleared, kept for the run.
 enum {
-	MODCAREER_PERM_THROWABLES, // Double Starting Throwables
 	MODCAREER_PERM_PHONE,      // Free Friend Phone (every mission)
 	MODCAREER_PERM_CIVS,       // Free Riot Button (every mission)
-	MODCAREER_PERM_CIVSHIELD,  // double the shield a civilian kill gives
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
 	MODCAREER_PERM_PSYCHOSIS_KNIVES,
 	MODCAREER_PERM_PROXIMITY_MINER, // Proximity Miner: 5 proximity mines every mission
@@ -171,8 +168,7 @@ s32 modCareerPocketSentries(void);     // Pocket Sentries left this mission
 void modCareerUsePocketSentry(void);
 bool modCareerPocketSentryOwned(void);
 void modCareerDebugGivePocketSentries(void);
-s32 modCareerThrowableScale(void);     // 2 with Double Starting Throwables
-f32 modCareerCivShieldScale(void);     // 2.0 with Double Civ Shields
+f32 modCareerCivShieldScale(void);     // 2.0: a civilian kill always gives double shield
 // Mine Layer: 4 enemies killed by one of the player's grenades earns it as an offer next mission.
 void modCareerGrenadeExploding(bool on); // a player grenade is exploding: explosions made now are its
 s16 modCareerGrenadeTag(void);           // the id to give an explosion being made
@@ -201,6 +197,8 @@ void modCareerSummaryWeaponsText(char lines[][MODCAREER_SUMMARY_LINELEN]); // pa
 bool modCareerIntermissionPending(void);
 void modCareerIntermissionAck(void); // its Continue button
 void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize);
+void modAchvRunBegin(void);                                   // the run ended: start the achievement popups over
+bool modAchvRunNext(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize); // the next unlocked achievement's popup text (false: none left)
 struct gset;
 struct prop;
 // The player's gun (or knife) hit an NPC, in the damage code.

@@ -36,6 +36,7 @@
 #include "game/lv.h"
 #include "game/title.h"
 #include "game/pdmode.h"
+extern bool g_MpTrackSwitchDue; // mplayer.c: a new map picks a new track
 #include "lib/main.h"
 #include "lib/vi.h"
 #include "gelevels.h"
@@ -376,6 +377,7 @@ static MenuItemHandlerResult menuhandlerGeneratedMissionStart(s32 operation, str
 		g_Vars.coopplayernum = -1;
 		g_Vars.antiplayernum = -1;
 		setNumPlayers(1);
+		g_MpTrackSwitchDue = true; // MOD: gauntlet music - each map draws its own track
 		titleSetNextStage(stage);
 		lvSetDifficulty(g_MissionConfig.difficulty);
 		titleSetNextMode(TITLEMODE_SKIP);
@@ -1076,6 +1078,37 @@ static struct menudialogdef g_GauntletSummaryDialog = {
 	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
 };
 
+/**
+ * MOD: an achievement popup, one for each the run unlocked, over the closing screen. Continue
+ * moves to the next one, and to the closing screen after the last.
+ */
+static char g_AchvPopupTitle[32];
+static char g_AchvPopupText[4][MODCAREER_SUMMARY_LINELEN];
+
+static MenuItemHandlerResult menuhandlerAchvPopup(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		if (!modAchvRunNext(g_AchvPopupText, g_AchvPopupTitle, sizeof(g_AchvPopupTitle))) {
+			menuPopDialog();
+		}
+	}
+
+	return 0;
+}
+
+static struct menuitem g_AchvPopupItems[] = {
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT, 0, 0, menuhandlerSummaryLine },
+	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Continue", 0, menuhandlerAchvPopup },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_AchvPopupDialog = {
+	MENUDIALOGTYPE_SUCCESS, 0, g_AchvPopupItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
+};
+
 void randomMenuSummaryPush(void)
 {
 	const u32 prevplayernum = g_MpPlayerNum;
@@ -1100,6 +1133,20 @@ void randomMenuSummaryPush(void)
 	g_MpPlayerNum = 0;
 	g_Menus[g_MpPlayerNum].playernum = 0;
 	menuPushRootDialog(&g_GauntletSummaryDialog, MENUROOT_ENDSCREEN);
+
+	// every achievement the run unlocked: its own popup, first one on top of the closing screen
+	modAchvRunBegin();
+
+	if (modAchvRunNext(g_AchvPopupText, g_AchvPopupTitle, sizeof(g_AchvPopupTitle))) {
+		g_AchvPopupDialog.title = (uintptr_t)g_AchvPopupTitle;
+
+		for (s32 i = 0; i < 4; i++) {
+			g_AchvPopupItems[i].param2 = (uintptr_t)g_AchvPopupText[i];
+		}
+
+		menuPushDialog(&g_AchvPopupDialog);
+	}
+
 	g_MpPlayerNum = prevplayernum;
 }
 

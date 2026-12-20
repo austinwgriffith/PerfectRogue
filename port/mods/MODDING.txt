@@ -243,9 +243,10 @@ A ROM patch that only replaces the game's voice lines, with no level of its
 own, is a voice pack: its lines are used in every level instead of the
 game's, and Options > Extended > Audio > XBLA Voices (Audio.VoicePack in
 pd.ini) turns it off and on. Subtitles last as long as its lines. The
-game's release includes one in mods/xbla_voices: Carnivorous's "Perfect Dark
-XBLA MP3" (the Xbox Live Arcade version's voice lines, in higher quality);
-delete that folder to remove it. Only the first voice pack found is used.
+game's release does not include one: a voice pack is a mod like the others, so
+put its .xdelta in the mods folder yourself (for example Carnivorous's "Perfect
+Dark XBLA MP3", the Xbox Live Arcade version's voice lines, in higher
+quality). Only the first voice pack found is used.
 
 
 Games of their own (GoldenEye X)

@@ -2671,16 +2671,6 @@ static u32 achvIconPixel(s32 icon, s32 px, s32 py)
 		}
 		return 0;
 	}
-	case MODACHV_ACTAGE: {
-		// a pair of peach-pink cheeks
-		const f32 lx = x + 3.1f, rx = x - 3.1f, cy = y - 1.0f;
-		const f32 dl = sqrtf(lx * lx + cy * cy), dr = sqrtf(rx * rx + cy * cy);
-		const f32 ax = x < 0 ? -x : x;
-		if (dl > 4.6f && dr > 4.6f) return 0;
-		if (ax < 0.5f && y > -1.0f) return 0xb85060ff; // the crease
-		if ((dl <= 4.6f && dl > 3.6f && x < 0) || (dr <= 4.6f && dr > 3.6f && x > 0)) return 0xe08090ff;
-		return 0xffb0b8ff;
-	}
 	case MODACHV_PERFECTGAUNTLET: {
 		// a globe: gold ring, blue sea, a meridian and equator, a green land patch
 		const f32 ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;

@@ -13,13 +13,13 @@ LOCAL_DIRS = {
 
 
 # Files upstream (Perfect Dark CE) tracks inside port/mods. They are source, not
-# local content, and the release packaging never copies them (the publish job
+# local content, and the release packaging never copies them (voice packs, such as
+# mods/xbla_voices, are the player's own: they stay on the local computer) (the publish job
 # still fails on any mod other than HD Text).
 UPSTREAM_MOD_FILES = {
     "port/mods/modding.txt",
     "port/mods/readme.txt",
     "port/mods/pd_clocktown/mod.ini",
-    "port/mods/xbla_voices/perfect dark xbla mp3 v1.xdelta",
 }
 
 

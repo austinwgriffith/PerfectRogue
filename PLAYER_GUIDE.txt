@@ -331,7 +331,7 @@ Defaults are shown in [brackets].
     - Shaken Games: GoldenEye X.
     - Raf: Clocktown.
     - All their respective authors: custom levels on N64 Vault.
-    - Carnivorous: Perfect Dark XBLA MP3 voice pack (included).
+    - Carnivorous: Perfect Dark XBLA MP3 voice pack.
     - The Perfect Gold Setup Editor.
     - Music in the All in One Mod: "Perfect Darklings" (Grant Kirkhope) and
       "Water Ruin '98" (Graeme Norgate), arranged by AlDavisMusic;

@@ -4638,6 +4638,17 @@ bool propExplodeGame(struct prop *prop, s32 exptype)
 		return minemade;
 	}
 
+	if (obj->type == OBJTYPE_WEAPON && (obj->flags3 & OBJFLAG3_NPCGRENADE)) {
+		// MOD: a grenade an NPC held, dropped or threw: what it kills counts as the
+		// player's kills, but never punishes (civilians, partners, pacify targets)
+		bool made;
+
+		explosionSetNpcGrenadeCreating(true);
+		made = propExplodeInner(prop, exptype);
+		explosionSetNpcGrenadeCreating(false);
+		return made;
+	}
+
 	return propExplodeInner(prop, exptype);
 }
 
@@ -21329,6 +21340,11 @@ struct prop *weaponCreateForChr(struct chrdata *chr, s32 modelnum, s32 weaponnum
 		obj->base.modelnum = modelnum;
 		obj->base.flags = flags | OBJFLAG_ASSIGNEDTOCHR;
 		obj->base.pad = chr->chrnum;
+#ifndef PLATFORM_N64
+		if (throwitem && chr->prop && chr->prop->type != PROPTYPE_PLAYER && !g_Vars.mplayerisrunning) {
+			obj->base.flags3 |= OBJFLAG3_NPCGRENADE; // (held, dropped or thrown: its blast never punishes the player)
+		}
+#endif
 
 		prop = func0f08b108(obj, chr, modeldef, prop, model);
 	} else {

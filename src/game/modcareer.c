@@ -37,6 +37,7 @@
 #include "config.h"
 #include "levelgenstage.h"
 #include "game/modlevelgen.h"
+extern bool g_MpTrackSwitchDue; // mplayer.c: a new map picks a new track
 #endif
 
 /**
@@ -92,20 +93,17 @@ static const struct { const char *name; const char *desc; } g_ModAchvInfo[MODACH
 	{ "Bandit", "Kill 5 or more civs in one mission." },
 	{ "Accidents will happen...", "Kill a pacify target, and finish the mission." },
 	{ "Proved your worth", "Complete mission 10." },
-	{ "Act your age", "So many animations for such a small target" },
 	{ "Perfect Gauntlet", "Play a gauntlet game that sees every map. (Make sure all default maps are active)" },
 	{ "Gauntlet Enjoyer", "Complete mission 18." },
 	{ "Gauntlet Master", "Complete mission 25." },
 };
-#define MODACHV_BUTT_SHOTS 3
-static s32 g_ModAchvButtChr = -1;  // the guard whose butt the player has been shooting
-static s32 g_ModAchvButtCount;     // hits in a row on it
-static u32 g_ModAchvButtFrame;     // the frame of the last one (a shotgun blast's pellets are one hit)
 #define MODACHV_WORTH_MISSION 10
 #define MODACHV_ENJOYER_MISSION 18
 #define MODACHV_MASTER_MISSION 25
 s32 g_ModCareerStartMission = 0;
 static s32 g_ModAchvNew[MODACHV_COUNT]; // earned (or upgraded) since the last mission began: the intermission lists them
+static s32 g_ModAchvRun[MODACHV_COUNT]; // earned (or upgraded) in the whole run: each gets a popup when the run ends
+static s32 g_ModAchvRunCursor;          // the next one of those to show
 
 bool modCareerStartMissionUnlocked(void)
 {
@@ -166,6 +164,7 @@ static void modAchvAward(s32 index)
 
 	g_ModAchvLevel[index] = level;
 	g_ModAchvNew[index] = level;
+	g_ModAchvRun[index] = level;
 	snprintf(text, sizeof(text), "Achievement: %s (%s)\n", g_ModAchvInfo[index].name, diffname[level]);
 	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 #ifndef PLATFORM_N64
@@ -173,26 +172,9 @@ static void modAchvAward(s32 index)
 #endif
 }
 
-/** The "Act your age, Joanna" line, played when the butt shots land. */
-#define MODACHV_ACTAGE_SOUND MP3_07B1
-
-static void modAchvActYourAgeVoice(void)
-{
-	// Carrington's "I thought you'd be a little more professional by now."
-	// "Act your age, Joanna." Two adjacent Institute clips (MP3_07B0 and
-	// MP3_07B1); if the wrong half plays, swap MODACHV_ACTAGE_SOUND.
-	if (g_Vars.bond && g_Vars.bond->prop) {
-		psCreate(NULL, g_Vars.bond->prop, MODACHV_ACTAGE_SOUND, -1, -1,
-			0, 0, PSTYPE_CHRTALK, NULL, -1, NULL, -1, -1, -1, -1);
-	}
-}
-
 static void modAchvStartMission(void)
 {
 	// (the list for the intermission is cleared by modAchvClearNew, when the next mission begins)
-	g_ModAchvButtChr = -1;
-	g_ModAchvButtCount = 0;
-	g_ModAchvButtFrame = 0;
 	g_ModAchvMissionKills = 0;
 	g_ModAchvMissionCivs = 0;
 	g_ModAchvPacifyKilled = false;
@@ -201,6 +183,58 @@ static void modAchvStartMission(void)
 static void modAchvClearNew(void)
 {
 	memset(g_ModAchvNew, 0, sizeof(g_ModAchvNew));
+}
+
+/** The run's end: start the popups over, one for each achievement the run unlocked. */
+void modAchvRunBegin(void)
+{
+	g_ModAchvRunCursor = 0;
+}
+
+/**
+ * The next unlocked achievement's popup text (a title and four rows, an empty row is hidden).
+ * False when every one has been shown.
+ */
+bool modAchvRunNext(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t titlesize)
+{
+	static const char *const diffname[] = { "", "Agent", "Special Agent", "Perfect Agent" };
+	static const char *const medal[] = { "", "Bronze", "Silver", "Gold" };
+
+	for (s32 a = g_ModAchvRunCursor; a < MODACHV_COUNT; a++) {
+		if (g_ModAchvRun[a] > 0) {
+			const s32 level = g_ModAchvRun[a] > 3 ? 3 : g_ModAchvRun[a];
+			const char *desc = g_ModAchvInfo[a].desc;
+			s32 cut = (s32)strlen(desc);
+
+			g_ModAchvRunCursor = a + 1;
+			snprintf(title, titlesize, "Achievement Unlocked");
+			snprintf(lines[0], MODCAREER_SUMMARY_LINELEN, "%s\n", g_ModAchvInfo[a].name);
+			snprintf(lines[1], MODCAREER_SUMMARY_LINELEN, "%s medal - %s\n", medal[level], diffname[level]);
+
+			// the requirement, on two rows at most
+			if (cut > 46) {
+				cut = 46;
+				while (cut > 0 && desc[cut] != ' ') {
+					cut--;
+				}
+				if (cut == 0) {
+					cut = 46;
+				}
+			}
+
+			snprintf(lines[2], MODCAREER_SUMMARY_LINELEN, "%.*s\n", cut, desc);
+
+			if (desc[cut] != '\0') {
+				snprintf(lines[3], MODCAREER_SUMMARY_LINELEN, "%.46s\n", desc + cut + (desc[cut] == ' ' ? 1 : 0));
+			} else {
+				lines[3][0] = '\0';
+			}
+
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /** A mission was cleared (call before its per-mission counters are banked and reset). */
@@ -656,7 +690,7 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		g_ModAchvMissionKills++;
 	}
 
-	if (modRandomIsPacifyTargetChr(chr->chrnum)) {
+	if (modRandomIsPacifyTargetChr(chr->chrnum) && !g_ChrDamageNpcGrenade) {
 		g_ModAchvPacifyKilled = true;
 	}
 
@@ -858,29 +892,6 @@ void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct pro
 
 	if (weaponnum == WEAPON_COMBATKNIFE && hitpart == HITPART_HEAD) {
 		g_ModCareerStatKnifeHeads++;
-	}
-
-	// Act your age: the same guard's butt, hit 3 times running. Any other hit
-	// the player lands (another part, another guard) starts the count again.
-	if (chr->team != TEAM_ALLY && chr->team != TEAM_NONCOMBAT && !modRandomIsCivilianChr(chr)
-			&& g_Vars.lvframe60 != g_ModAchvButtFrame) {
-		g_ModAchvButtFrame = g_Vars.lvframe60;
-
-		if (hitpart != HITPART_PELVIS) {
-			g_ModAchvButtChr = -1;
-			g_ModAchvButtCount = 0;
-		} else {
-			if (chr->chrnum != g_ModAchvButtChr) {
-				g_ModAchvButtChr = chr->chrnum;
-				g_ModAchvButtCount = 0;
-			}
-
-			if (++g_ModAchvButtCount >= MODACHV_BUTT_SHOTS) {
-				g_ModAchvButtCount = 0;
-				modAchvAward(MODACHV_ACTAGE);
-				modAchvActYourAgeVoice();
-			}
-		}
 	}
 }
 
@@ -1188,10 +1199,8 @@ static s32 g_ModCareerNumOffers;
  */
 // (the window is as wide as the screen allows: about 20 letters of its font)
 static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
-	"Double Throwables",    // Double Starting Throwables
-	"Free Friend Phone",
-	"Free Riot Button",
-	"Double Civ Shields",   // double the shield a civilian kill gives
+	[MODCAREER_PERM_PHONE] = "Free Friend Phone",
+	[MODCAREER_PERM_CIVS] = "Free Riot Button",
 	[MODCAREER_PERM_PSYCHOSIS_KNIVES] = "Psychosis Knives",
 	[MODCAREER_PERM_PROXIMITY_MINER] = "Proximity Miner", // 5 proximity mines every mission
 	[MODCAREER_PERM_POCKET_SENTRY] = "Pocket Sentry",     // a throwable sentry every mission
@@ -1284,14 +1293,9 @@ bool modCareerHasPerm(s32 perm)
 	return g_ModCareerOn && perm >= 0 && perm < MODCAREER_PERM_COUNT && g_ModCareerPerm[perm];
 }
 
-s32 modCareerThrowableScale(void)
-{
-	return modCareerHasPerm(MODCAREER_PERM_THROWABLES) ? 2 : 1;
-}
-
 f32 modCareerCivShieldScale(void)
 {
-	return modCareerHasPerm(MODCAREER_PERM_CIVSHIELD) ? 2.0f : 1.0f;
+	return 2.0f; // MOD: civilian kills always give double shield (was the Double Civ Shields permanent boon)
 }
 
 static void modCareerRollPermOffers(void)
@@ -1671,12 +1675,6 @@ void modCareerTick(void)
 		invGiveSingleWeapon(WEAPON_DISGUISE40);
 	}
 
-	// Double Starting Throwables taken just now: the kit was dealt at the
-	// spawn, before the pick, so the second half comes now.
-	if (g_ModCareerPermNew[MODCAREER_PERM_THROWABLES]) {
-		modRunTopUpStartingThrowables();
-	}
-
 	if (g_ModCareerPermNew[MODCAREER_PERM_KNIFE]) {
 		modRunFillKnives();
 	}
@@ -1979,9 +1977,9 @@ bool modCareerPoolMapVisible(s32 index)
 		STAGE_G5BUILDING, STAGE_AIRFORCEONE, STAGE_DEFENSE,
 		STAGE_AIRBASE, STAGE_INFILTRATION,
 		STAGE_MP_SKEDAR, STAGE_MP_PIPES, STAGE_MP_RAVINE, STAGE_MP_G5BUILDING,
-		STAGE_MP_SEWERS, STAGE_MP_WAREHOUSE, STAGE_MP_GRID, STAGE_MP_RUINS,
+		STAGE_MP_SEWERS, STAGE_MP_WAREHOUSE, STAGE_MP_GRID,
 		STAGE_MP_AREA52, STAGE_MP_BASE, STAGE_MP_FORTRESS, STAGE_MP_VILLA,
-		STAGE_MP_CARPARK, STAGE_MP_TEMPLE, STAGE_MP_COMPLEX, STAGE_MP_FELICITY,
+		STAGE_MP_TEMPLE, STAGE_MP_COMPLEX, STAGE_MP_FELICITY,
 	};
 	static const char *const funGeNames[] = {
 		"Facility", "Bunker 1", "Bunker 2", "Control", "Aztec", "Egyptian",
@@ -2489,6 +2487,7 @@ static bool modCareerEnter(void)
 	g_Vars.coopplayernum = -1;
 	g_Vars.antiplayernum = -1;
 	setNumPlayers(1);
+	g_MpTrackSwitchDue = true; // MOD: gauntlet music - each map draws its own track
 	titleSetNextStage(stage);
 	lvSetDifficulty(g_MissionConfig.difficulty);
 	titleSetNextMode(TITLEMODE_SKIP);
@@ -2525,6 +2524,8 @@ void modCareerStart(void)
 	modCareerClearAchievements();
 	modAchvStartMission();
 	modAchvClearNew();
+	memset(g_ModAchvRun, 0, sizeof(g_ModAchvRun));
+	g_ModAchvRunCursor = 0;
 	modAchvPerfectStart();
 	g_ModCareerCarryShield = 0.0f;
 	modCareerResetMods();

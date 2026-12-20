@@ -73,7 +73,6 @@ bool modRunGiveArenaKit(void);
 void modRunRestoreInventory(void);
 void modRunGiveStartingGrenades(void);
 void modRunFillKnives(void); // Knife Expert: the knives to the most the player can hold
-void modRunTopUpStartingThrowables(void); // Double Starting Throwables taken mid-mission: the second half
 s32 modRunGetHandWeapon(s32 handnum);
 void modRunRestoreHealth(void);
 void modRunInsertObjectives(void);

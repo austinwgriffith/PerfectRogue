@@ -466,7 +466,6 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.AchvBandit", &g_ModAchvLevel[MODACHV_BANDIT], 0, 3);
 	configRegisterInt("Mod.AchvAccidents", &g_ModAchvLevel[MODACHV_ACCIDENTS], 0, 3);
 	configRegisterInt("Mod.AchvWorth", &g_ModAchvLevel[MODACHV_WORTH], 0, 3);
-	configRegisterInt("Mod.AchvActAge", &g_ModAchvLevel[MODACHV_ACTAGE], 0, 3);
 	configRegisterInt("Mod.AchvPerfectGauntlet", &g_ModAchvLevel[MODACHV_PERFECTGAUNTLET], 0, 3);
 	configRegisterInt("Mod.AchvEnjoyer", &g_ModAchvLevel[MODACHV_ENJOYER], 0, 3);
 	configRegisterInt("Mod.AchvMaster", &g_ModAchvLevel[MODACHV_MASTER], 0, 3);

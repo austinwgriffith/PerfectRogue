@@ -4894,7 +4894,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 			}
 		}
 	}
-	if (playernum >= 0) {
+	if (playernum >= 0 && !g_ChrDamageNpcGrenade) { // (a guard's grenade blast never fails her)
 		// a real kill by the player fails a pacify target even after she has
 		// been disarmed and has surrendered (the objective was already done)
 		for (i = 0; i < g_ModRandomNumTargets; i++) {
@@ -4916,7 +4916,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 			if (killer && killer->prop && killer->prop->chr) {
 				const s32 previousPlayer = g_Vars.currentplayernum;
 				setCurrentPlayerNum(playernum);
-				playerAddBonusShield(0.20f * modCareerCivShieldScale()); // doubled with the permanent boon
+				playerAddBonusShield(0.20f * modCareerCivShieldScale()); // always doubled
 				setCurrentPlayerNum(previousPlayer);
 			}
 		}
@@ -4925,7 +4925,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 			// the purge: no punishment guards while it lasts; a kill of the
 			// player's own is worth half a shield
 			if (playernum == g_Vars.bondplayernum) {
-				const f32 gain = 0.5f * modCareerCivShieldScale(); // doubled with the permanent boon
+				const f32 gain = 0.5f; // (the doubled civilian shield does not apply to the purge)
 				char text[40];
 
 				playerAddBonusShield(gain);
@@ -6276,8 +6276,9 @@ static void modRandomPlanObjectives(void)
 	// Every map but Defection: the route is made to double back once. One leg, never
 	// the first, is chosen (seeded) to end somewhere that has to be reached over
 	// ground an earlier leg already covered, so the player has to turn around once.
-	// (Datadyne investigation and GoldenEye's Facility are laid out so that the turn-around leg is not wanted there)
-	bool noturnaround = mainGetStageNum() == STAGE_DEFECTION || mainGetStageNum() == STAGE_INVESTIGATION;
+	// (Datadyne investigation, Carrington Villa and GoldenEye's Facility are laid out so that the turn-around leg is not wanted there)
+	bool noturnaround = mainGetStageNum() == STAGE_DEFECTION || mainGetStageNum() == STAGE_INVESTIGATION
+			|| mainGetStageNum() == STAGE_VILLA; // (Carrington Villa is long enough as it is)
 #ifndef PLATFORM_N64
 	{
 		const char *gename = gelevelsName(g_Vars.stagenum);
@@ -7021,6 +7022,7 @@ static void modRandomTickRounds(void)
 		chr->aishotlist = GAILIST_ROGUE_OBJECTIVE_WAIT;
 		target->spawned = true;
 		target->spawnpos = chr->prop->pos;
+		modRandomUseTargetLocator(); // MOD: a new objective is marked at once, as if from the menu
 		if (target->guardswanted == 0) {
 			struct modrandomstream guardrng;
 
@@ -10272,6 +10274,7 @@ void modRandomEventAnnouncementFramePresented(bool presented, bool overlayqueued
 // Sudden cloning: every living NPC and the player get a twin on their own side,
 // carrying the same guns. The sources are noted when the event starts and the
 // twins arrive a couple per frame, so a crowded level does not stall.
+#define MODRANDOM_CLONE_PLAYER_COUNT 3 // clones of the player
 #define MODRANDOM_CLONE_PLAYER_HEALTH (MODRANDOM_ALLY_HEALTH_MULTIPLIER * 2.0f) // twice a Friend Phone partner
 
 struct modrandomclone {
@@ -10344,6 +10347,11 @@ static void modRandomCloningStart(void)
 		c->team = TEAM_ALLY;
 		c->gun[0] = bgunGetWeaponNum(HAND_RIGHT);
 		c->gun[1] = bgunGetWeaponNum(HAND_LEFT);
+
+		// MOD: the player gets MODRANDOM_CLONE_PLAYER_COUNT clones, not one
+		for (s32 extra = 1; extra < MODRANDOM_CLONE_PLAYER_COUNT; extra++) {
+			g_ModRandomClones[g_ModRandomCloneCount++] = *c;
+		}
 	}
 
 	for (s32 i = 0; i < g_NumChrSlots && g_ModRandomCloneCount < MODRANDOM_CLONE_MAX; i++) {
@@ -10445,9 +10453,12 @@ static void modRandomTickCloning(void)
 	}
 }
 
+bool mpMusicSwitchToX(void); // mplayer.c: the special event's music
+
 static void modRandomEventStart(s32 kind)
 {
 	g_ModRandomEventFired = true;
+	mpMusicSwitchToX(); // MOD: gauntlet music - the track playing goes to its X version, if it has one
 	g_ModRandomEventKind = kind;
 #ifndef PLATFORM_N64
 	g_ModRandomEventNotice240 = MODEVENT_ANNOUNCE_TICKS;

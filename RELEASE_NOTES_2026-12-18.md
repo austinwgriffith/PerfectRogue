@@ -1,25 +1,19 @@
-# Perfect Rogue: changes since build 18
+# Perfect Rogue: changes since build 21
 
-## Performance
-- **Decals:** only decals that are still changing (growing, fading) are ticked now, and one comes off its room's list in O(1), so a level holding hundreds of thousands of decals no longer walks every slot each frame. Decals on props are tracked the same way.
-- **Decal draw limit:** at most 10,000 decals are drawn in a view each frame. The frame's display-list and vertex memory is sized for that (it fixes the "Unknown GBI opcode" crash with a million decals), and decals stop before they starve the characters, effects and HUD drawn after them.
-- **Decal cutting** to the level is bounded by time (a few ms a tick) instead of 256 a tick, so a crowd of new decals no longer leaves thousands in view uncut and undrawn.
-- **No 30-character cap:** every character in the pool is updated and drawn (the old cap made big crowds flicker out at random).
-- Ragdoll bookkeeping: bodies are counted as moving / asleep / stiff for the perf log; the perf log has a decal line (drawn, left out, build time).
+## Gauntlet
+- **Soundtrack:** every Combat Simulator map in a run now draws its own track (they all used to play the first map's), and a gauntlet map never starts on an X track. When a special event starts, the track playing switches to its X version ("A51 Infiltration" to "A51 Infiltration X"); with no X version it plays on.
+- **Sudden cloning** gives the player 3 clones instead of 1.
+- **A new objective switches on the target locator** the moment it spawns, as if from the menu.
+- **Achievement popups:** each achievement unlocked or raised in a run gets its own popup when the run ends. "Act your age" (and its voice line) is gone.
+- **Boons:** "Double Civ Shields" and "Double Throwables" are gone. Civilian kills now always give double shield, except the purge's own per-kill gain.
+- **Maps:** Carrington Villa skips the objective turn-around leg, and Ruins and Car Park are off the fun-map list (so Perfect Gauntlet no longer needs them).
+- **Grenades enemies drop after being shot** (and every NPC grenade) count as your kills when they explode, but never punish you for civilians, friendlies or pacify targets they kill.
 
 ## Gore
-- Sentry shots make NPCs bleed, and a hit by an NPC always throws at least one blood splat.
-- **Blood pools under explosion kills** (a blast leaves a torso wound to pool under), and solid bodies keep pooling after they settle.
-- Flying decapitated heads and every severed part, and the body of a wounded flying ragdoll, now cast blood rays onto walls and floor.
-- **Explosions throw bodies 2.1x** as fast as the original (build 18 had 3x; cut by 30%).
+- **Stumps and split bodies:** dismembered corpses pool more blood under their stumps, and bodies cut in half leave massive pools.
+- **NPC hits wound the part that was hit** (head, arms, legs and so on), not just the torso.
 
-## Pocket Sentry
-- Damage halved again, and 25% more rounds (every 5th shot is free).
+## Mods
+- Voice packs (such as the XBLA voices) are mods: they are no longer included in the release. Drop the pack's .xdelta in your mods folder to use it.
 
-## Testing tools
-- **Stress Test** entry in the Perfect Rogue menu: pick a level and a decal limit, then play with the decal and ragdoll counters on screen. Command line: `--selftest-decals [COUNT]`, `--decals-play`, `--decals-stage`, `--decals-limit`.
-
-## Alternate guards
-- Alternate female guard hems and uniform slots adjusted.
-
-Everything else is as in build 18: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-18
+Everything else is as in build 21: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-21

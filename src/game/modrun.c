@@ -54,6 +54,7 @@
 #include <stdlib.h>
 #include "gelevels.h"
 #include "levelgenstage.h"
+extern bool g_MpTrackSwitchDue; // mplayer.c: a new map picks a new track
 
 #ifndef PLATFORM_N64
 extern void sysLogPrintf(s32 level, const char *fmt, ...);
@@ -788,6 +789,7 @@ static void modRunEnterStage(s32 stagenum)
 	g_Vars.antiplayernum = -1;
 	setNumPlayers(1);
 
+	g_MpTrackSwitchDue = true; // MOD: gauntlet music - each map draws its own track
 	titleSetNextStage(stagenum);
 	lvSetDifficulty(g_MissionConfig.difficulty);
 	titleSetNextMode(TITLEMODE_SKIP);
@@ -1794,13 +1796,11 @@ static void modRunAddThrowable(s32 weaponnum, s32 count)
 
 /**
  * The starting throwables: 2 of a grenade, timed mine or proximity mine (one
- * picked at random) and 4 throwing knives. A Gauntlet's Double Starting
- * Throwables doubles both.
+ * picked at random) and 4 throwing knives.
  */
 void modRunGiveStartingGrenades(void)
 {
 	static const s32 throwables[] = { WEAPON_GRENADE, WEAPON_TIMEDMINE, WEAPON_PROXIMITYMINE };
-	const s32 scale = modCareerIsOn() ? modCareerThrowableScale() : 1;
 	s32 throwable = throwables[rngRandom() % ARRAYCOUNT(throwables)];
 
 	if (modCareerIsOn()) {
@@ -1808,8 +1808,8 @@ void modRunGiveStartingGrenades(void)
 	}
 
 	g_ModRunStartThrowable = throwable;
-	modRunAddThrowable(throwable, MODRUN_START_THROWABLES * scale);
-	modRunAddThrowable(WEAPON_COMBATKNIFE, MODRUN_START_KNIVES * scale);
+	modRunAddThrowable(throwable, MODRUN_START_THROWABLES);
+	modRunAddThrowable(WEAPON_COMBATKNIFE, MODRUN_START_KNIVES);
 
 	if (modCareerHasPerm(MODCAREER_PERM_KNIFE)) {
 		modRunFillKnives(); // Knife Expert: as many as can be held
@@ -1828,16 +1828,6 @@ void modRunFillKnives(void)
 
 	invGiveSingleWeapon(WEAPON_COMBATKNIFE);
 	bgunSetAmmoQuantity(ammo, bgunGetCapacityByAmmotype(ammo));
-}
-
-/** Double Starting Throwables picked after this mission's kit was dealt: the second half, now. */
-void modRunTopUpStartingThrowables(void)
-{
-	if (g_ModRunStartThrowable > WEAPON_NONE) {
-		modRunAddThrowable(g_ModRunStartThrowable, MODRUN_START_THROWABLES);
-	}
-
-	modRunAddThrowable(WEAPON_COMBATKNIFE, MODRUN_START_KNIVES);
 }
 
 static void modRunGiveStartingKit(void)

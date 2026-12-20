@@ -45,9 +45,17 @@ struct stagemusic g_StageTracks[] = {
 	{ 0,                   0,                    0,                       0  },
 };
 
+#ifdef PD_MODS
+void mpTrackNoteLive(bool live); // mplayer.c
+#endif
+
 s32 stageGetPrimaryTrack(s32 stagenum)
 {
 	s32 i;
+
+#ifdef PD_MODS
+	mpTrackNoteLive(false); // (mpChooseTrack says when this map has one from the list)
+#endif
 
 #ifndef PLATFORM_N64
 	// MOD: a GoldenEye level plays what GoldenEye plays on it (gemusic.c)

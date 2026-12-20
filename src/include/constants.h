@@ -3440,6 +3440,7 @@ s32 modweaponsMpHidden(s32 mpweaponnum);
 #define OBJFLAG3_GEOCYL             0x02000000 // Use cylinder geometry rather than block
 #define OBJFLAG3_04000000           0x04000000 // Not used in scripts
 #define OBJFLAG3_08000000           0x08000000 // Not used in scripts
+#define OBJFLAG3_NPCGRENADE         OBJFLAG3_04000000 // MOD: (a door-only bit otherwise) a grenade a guard (or other NPC) holds, drops or throws: its blast is the player's, but never punishes
 #define OBJFLAG3_10000000           0x10000000 // Editor: "Keep Collisions After Fully Destroyed"
 #define OBJFLAG3_ONSHELF            0x20000000 // Obj is on a shelf - use bigger pickup range for Small Jo and Play as Elvis cheats and skip line of sight checks
 #define OBJFLAG3_INFRARED           0x40000000 // Obj is highlighted on IR scanner

@@ -41,3 +41,6 @@ models.txt
 *.obj
 *.mtl
 deps/
+
+# Voice packs are mods: local only, never pushed or released
+port/mods/xbla_voices/

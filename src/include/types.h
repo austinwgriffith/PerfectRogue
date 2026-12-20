@@ -4499,6 +4499,7 @@ struct explosion {
 	s16 grenadeid; // MOD: Gauntlet - which of the player's grenades made it (0: none)
 	bool explosiveexit; // Explosive Exit applies reduced damage to players
 	bool minekill; // MOD: made by a proximity mine (its kills never count against the player)
+	bool npcgrenade; // MOD: made by a grenade an NPC held, dropped or threw (counts as the player's kills, never punishes; spares pacify targets)
 	/*0x3d0*/ struct coord unk3d0;
 	/*0x3dc*/ struct coord unk3dc;
 	/*0x3e8*/ struct explosionbb bbs[5]; // may be smaller

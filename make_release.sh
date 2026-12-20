@@ -63,12 +63,10 @@ fi
 cmake "-DDEST=$OUT/game/data" -P cmake/CopyReleaseData.cmake
 cmake "-DDEST=$OUT/game" -P cmake/CopyReleaseFonts.cmake
 
-# The mods folder: its README, and the XBLA voice lines (Carnivorous's "Perfect Dark XBLA MP3")
+# The mods folder: its README. Voice packs (the XBLA voice lines) are mods: they stay on the
+# local computer and are never copied into a release.
 mkdir -p "$OUT/game/mods"
 cp port/mods/README.txt "$OUT/game/mods/"
-if [ -d port/mods/xbla_voices ]; then
-  cp -r port/mods/xbla_voices "$OUT/game/mods/"
-fi
 # MOD: data folder mods - Clocktown's mod.ini (the map's own files are the player's)
 if [ -d port/mods/PD_Clocktown ]; then
   cp -r port/mods/PD_Clocktown "$OUT/game/mods/"
