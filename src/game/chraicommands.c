@@ -4603,7 +4603,10 @@ bool aiAssignSound(void)
 	u8 *cmd = g_Vars.ailist + g_Vars.aioffset;
 	s16 audio_id = cmd[3] | (cmd[2] << 8);
 
-	psPlayFromProp((s8)cmd[4], audio_id, -1, NULL, PSTYPE_MARKER, 0);
+	// Area 51: Escape has no nerve gas, so no gas hiss either
+	if ((u16)audio_id != SFX_816A || g_Vars.stagenum != STAGE_ESCAPE) {
+		psPlayFromProp((s8)cmd[4], audio_id, -1, NULL, PSTYPE_MARKER, 0);
+	}
 
 	g_Vars.aioffset += 5;
 

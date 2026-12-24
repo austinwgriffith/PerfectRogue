@@ -134,6 +134,16 @@ static void mainLevelGenPrint(const char *line)
 
 int main(int argc, const char **argv)
 {
+#ifdef PD_DEATH_LAB
+	// Double-clicking the standalone build should match the quick launcher.
+	static const char *labArgs[] = { NULL, "--portable", "--savedir", "$E/DeathLabSaves",
+		"--death-lab", "4", "--boot-stage", "0x30", "--random-mission", NULL };
+	if (argc == 1) {
+		labArgs[0] = argv[0];
+		argv = labArgs;
+		argc = ARRAYCOUNT(labArgs) - 1;
+	}
+#endif
 	sysInitArgs(argc, argv);
 
 	if (!sysArgCheck("--no-crash-handler")) {

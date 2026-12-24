@@ -1,19 +1,32 @@
-# Perfect Rogue: changes since build 21
+# Perfect Rogue: changes since build 23
 
-## Gauntlet
-- **Soundtrack:** every Combat Simulator map in a run now draws its own track (they all used to play the first map's), and a gauntlet map never starts on an X track. When a special event starts, the track playing switches to its X version ("A51 Infiltration" to "A51 Infiltration X"); with no X version it plays on.
-- **Sudden cloning** gives the player 3 clones instead of 1.
-- **A new objective switches on the target locator** the moment it spawns, as if from the menu.
-- **Achievement popups:** each achievement unlocked or raised in a run gets its own popup when the run ends. "Act your age" (and its voice line) is gone.
-- **Boons:** "Double Civ Shields" and "Double Throwables" are gone. Civilian kills now always give double shield, except the purge's own per-kill gain.
-- **Maps:** Carrington Villa skips the objective turn-around leg, and Ruins and Car Park are off the fun-map list (so Perfect Gauntlet no longer needs them).
-- **Grenades enemies drop after being shot** (and every NPC grenade) count as your kills when they explode, but never punish you for civilians, friendlies or pacify targets they kill.
+## Combat
+- **See-through railings and catwalks** on every level: enemies can't hit you through them (their shots go wide), and you can shoot through them. The Sewers grate ramp and the G5 catwalk are covered.
+- **Mercy rule** now covers your shield: a blocked hit costs no shield or health, and hits your shield absorbs count toward the limit.
+- **Cloaking** hides you from hunters and other enemies: they can't see you, shoot at you or run to you.
+- **Guard-on-guard kills** with dismembering weapons (K7 Avenger, DY357-class hits, close-range shotguns and so on) now take off a limb or head.
+- **Skedar melee** kills on NPCs draw blood and dismember.
+- **Swing doors** on Felicity and Facility shove NPCs out of the way.
 
-## Gore
-- **Stumps and split bodies:** dismembered corpses pool more blood under their stumps, and bodies cut in half leave massive pools.
-- **NPC hits wound the part that was hit** (head, arms, legs and so on), not just the torso.
+## Maps
+- **New default spawns** for Chicago, Area 51 Escape and Area 51 Rescue.
+- **Area 51 Escape:** no nerve gas, the lift is shut off, no objective turn-around leg, and it joins the fun-map list.
+- **Area 51 Rescue:** joins the fun-map list, with new hangar stairs and cargo, reworked lifts, brighter characters in the hangars, and no forced remote mine.
+- **Institute Defense:** new lobby stairs.
+- **Egyptian:** all doors removed.
+- **Villa and Control:** glass stays see-through like other levels.
+- **Aztec:** no objective turn-around leg.
+- Civilians no longer keep running into doors they can't open.
 
-## Mods
-- Voice packs (such as the XBLA voices) are mods: they are no longer included in the release. Drop the pack's .xdelta in your mods folder to use it.
+## Effects and audio
+- **Paintball mode** blood behaves exactly like normal blood, in paint colours.
+- **Blood pools** now form under bodies on lifts.
+- **GoldenEye music:** fixed the broken bass on Control and other tracks.
 
-Everything else is as in build 21: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-21
+## Other
+- The Gauntlet summary shows your total run time.
+- Spawn Customizer: fixes for running out of texture memory on long editing tours.
+
+Voice packs and custom models are not included.
+
+Everything else is as in build 23: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-23

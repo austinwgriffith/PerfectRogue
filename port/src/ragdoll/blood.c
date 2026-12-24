@@ -480,7 +480,6 @@ static void rdBloodTick(struct ragdoll *rd)
 	// MOD: ragdoll blood - each cut end pools where it lies too: under every stump (a limb's and the
 	// body's end of the cut), more and bigger pools than a wound's. A body split in two (the torso cut
 	// from the hips) floods: a dozen pools a cut end, growing to massive, spread wide and laid fast.
-	// (a painted cut: not)
 	if (resting) {
 		for (i = 0; i < rd->numcaps; i++) {
 			const struct rdcap *cap = &rd->caps[i];
@@ -490,8 +489,7 @@ static void rdBloodTick(struct ragdoll *rd)
 			f32 spread, size;
 
 			if (rd->cappooled[i] >= maxpools || rd->age60 < rd->capnext60[i]
-					|| cap->part < 0 || cap->part >= rd->numparts
-					|| (cap->cut > 0 && cap->cut < rd->numparts && rd->cutpaint[cap->cut])) {
+					|| cap->part < 0 || cap->part >= rd->numparts) {
 				continue;
 			}
 

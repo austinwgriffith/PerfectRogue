@@ -7,6 +7,47 @@
 #include "rd_internal.h"
 
 #ifdef PD_PHYSICS
+#include "game/hudmsg.h"
+
+static s32 labMode = -1;
+
+s32 rdDeathLabMode(void)
+{
+	if (labMode < 0) {
+		labMode = sysArgGetInt("--death-lab", 0);
+		if (labMode < 0 || labMode > 4) labMode = 0;
+	}
+	return labMode;
+}
+
+static void deathLabControls(void)
+{
+	static char *labels[] = { "5  Original motion\n", "1  Knee buckle\n",
+		"2  Side collapse\n", "3  Quick recoil\n", "4  Cycle 1-2-3\n" };
+	static s32 enabled = -1;
+	static bool announced;
+	if (enabled < 0) enabled = sysArgCheck("--death-lab");
+	if (!enabled || !STAGE_IS_LEVEL(g_Vars.stagenum) || g_Vars.tickmode != TICKMODE_NORMAL
+			|| g_Vars.in_cutscene || lvIsPaused() || g_MenuData.count
+			|| !g_Vars.currentplayer || !g_Vars.currentplayer->prop) return;
+
+	if (!announced) {
+		// A direct boot skips menuStop, which normally captures the mouse.
+		inputAutoLockMouse(true);
+		sysLogPrintf(LOG_NOTE, "Death Lab: mouse locked %d, reaction %d, keys 1-5 ready",
+				inputMouseIsLocked(), rdDeathLabMode());
+		hudmsgCreateWithFlags("Death Lab   1-3 Reactions   4 Mix   5 Original   H Spawn\n",
+				HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE);
+		announced = true;
+	}
+	for (s32 i = 0; i < 5; i++) {
+		if (inputKeyJustPressed(VK_1 + i)) {
+			labMode = (i + 1) % 5;
+			hudmsgCreateWithFlags(labels[labMode], HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+			sysLogPrintf(LOG_NOTE, "Death Lab: selected reaction %d", labMode);
+		}
+	}
+}
 
 /* ---- test feature: H spawns an unarmed chr at the crosshair ---- */
 
@@ -29,6 +70,7 @@ void ragdollTestSpawnTick(void)
 	f32 facing;
 	s32 hitroom = -1;
 
+	deathLabControls();
 	if (!inputKeyJustPressed(RD_VK_H)) {
 		return;
 	}

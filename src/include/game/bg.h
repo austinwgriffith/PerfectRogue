@@ -31,6 +31,14 @@ u32 not(u32 arg);
 u32 bgXorBabebabe(u32 value);
 void bgReset(s32 stagenum);
 void bgBuildTables(s32 stagenum);
+#ifndef PLATFORM_N64
+void ciStairTiles(void);
+bool ciStairsActive(void);
+bool rescueStairsActive(void);
+// End of the warehouse rail facing the aisle between the tall crate stacks.
+#define RESCUE_DROP_RAIL_Z (-7590)
+u16 ciStairFloorColour(const struct geo *geo, float ground, u16 original);
+#endif
 void bgStop(void);
 void bgSetStageTranslationThing(f32 arg0);
 f32 bgGetStageTranslationThing(void);
@@ -78,6 +86,7 @@ bool bgTestHitOnObj(struct coord *arg0, struct coord *arg1, struct coord *arg2, 
 bool bgTestHitOnChr(struct model *model, struct coord *arg1, struct coord *arg2, struct coord *arg3, Gfx *arg4, Gfx *arg5, Vtx *vertices, f32 *arg7, struct hitthing *hitthing);
 bool bgTestHitInVtxBatch(struct coord *arg0, struct coord *arg1, struct coord *arg2, struct vtxbatch *batches, s32 roomnum, struct hitthing *hitthing);
 s32 bg0f1612e4(struct coord *bbmin, struct coord *bbmax, struct coord *frompos, struct coord *dist, struct coord *arg4, struct coord *arg5);
+bool bgSeeThroughBetween(struct coord *from, RoomNum *fromrooms, struct coord *to);
 bool bgTestHitInRoom(struct coord *frompos, struct coord *topos, s32 roomnum, struct hitthing *hitthing);
 bool bgTestHitInRoomShot(struct coord *frompos, struct coord *topos, s32 roomnum, struct hitthing *hitthing);
 bool bgRoomIsLoaded(s32 room);

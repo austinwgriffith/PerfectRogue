@@ -5,6 +5,7 @@
 #include "types.h"
 
 void setupPreparePads(void);
+bool setupIsSealedLiftDoor(const struct doorobj *door);
 void setupLoadWaypoints(void);
 void setupPrepareCover(void);
 

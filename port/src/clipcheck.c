@@ -1719,6 +1719,9 @@ static u32 clipCacheMakeKey(void)
 	h = clipCacheHash(h, build, sizeof(build));
 	h = clipCacheHash(h, &g_Vars.stagenum, sizeof(g_Vars.stagenum));
 	h = clipCacheHash(h, &g_Vars.roomcount, sizeof(g_Vars.roomcount));
+	// The stair mesh contributes real decal triangles above the collision ramp.
+	if (ciStairsActive()) h = clipCacheHash(h, "ci-stairs-3", sizeof("ci-stairs-3"));
+	if (rescueStairsActive()) h = clipCacheHash(h, "rescue-hangar-2", sizeof("rescue-hangar-2"));
 
 	for (r = 0; r < g_Vars.roomcount; r++) {
 		u32 off = (u32) g_BgRooms[r].unk00;

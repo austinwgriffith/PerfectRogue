@@ -10,6 +10,9 @@ void sparksTick(void);
 
 void sparkCreate(struct coord *pos, struct sparktype *type);
 void sparkgroupEnsureFreeSparkSlot(struct sparkgroup *group);
+// MOD: paintball - the paint colour (rgba) for the next blood sparks; 0: a random one
+extern u32 g_SparkPaintColour;
+
 void sparksCreate(s32 room, struct prop *prop, struct coord *pos, struct coord *arg3, struct coord *dir, s32 type);
 Gfx *sparksRender(Gfx *gdl);
 

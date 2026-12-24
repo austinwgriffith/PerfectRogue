@@ -33,6 +33,8 @@
 #include "game/lang.h"
 #include "game/mplayer/mplayer.h"
 #include "game/pad.h"
+#include "game/padhalllv.h"
+#include "files.h"
 #include "game/propobj.h"
 #include "bss.h"
 #include "lib/args.h"
@@ -1219,7 +1221,7 @@ s32 setupGetPortalByPad(s32 padnum)
 }
 
 /**
- * Control (GoldenEye's mission and its arena): every pane can be shot to
+ * Villa and Control (GoldenEye's mission and its arena): every pane can be shot to
  * pieces. A pane the conversion carried over as invincible, or immune to
  * gunfire, is made an ordinary one as it is placed.
  */
@@ -1227,7 +1229,11 @@ static void setupMakeGlassBreakable(struct defaultobj *obj)
 {
 	const char *name = modloaderGetStageMapName(g_Vars.stagenum);
 
-	if (name && strcmp(name, "Control") == 0) {
+	if (g_Vars.stagenum == STAGE_VILLA && obj->modelnum == MODEL_WINDOW) {
+		// Keep the standard window damage threshold from the stage setup.
+		obj->flags &= ~OBJFLAG_INVINCIBLE;
+		obj->flags2 &= ~(OBJFLAG2_IMMUNETOGUNFIRE | OBJFLAG2_BULLETPROOF | OBJFLAG2_IMMUNETOEXPLOSIONS);
+	} else if (name && strcmp(name, "Control") == 0) {
 		obj->flags &= ~(OBJFLAG_INVINCIBLE | OBJFLAG_FORCEMORTAL);
 		obj->flags2 &= ~OBJFLAG2_IMMUNETOGUNFIRE;
 	}
@@ -1563,6 +1569,177 @@ void setupLoadBriefing(s32 stagenum, u8 *buffer, s32 bufferlen, struct briefing 
 	}
 }
 
+static bool rescueHangarLift;
+
+// Cargo on the two hangar floors, clear of the lift approaches.
+static const struct {
+	s16 room, x, z, tier, model;
+	float yaw;
+} rescueCargo[] = {
+	{80, 260, -2140, 0, MODEL_A51_CRATE2, 0.12f},
+	{80, 260, -2140, 1, MODEL_A51_CRATE1, 0.12f},
+	{80, 404, -2150, 0, MODEL_A51_CRATE3, -0.04f},
+	{80, 863, -1640, 0, MODEL_A51_CRATE1, -0.21f},
+	{79, 1340, -2420, 0, MODEL_A51_CRATE3, -0.1f},
+	{79, 1480, -2400, 0, MODEL_A51_CRATE1, 0.08f},
+	{79, 1480, -2400, 1, MODEL_A51_CRATE2, 0.08f},
+	{79, 2010, -1800, 0, MODEL_A51_CRATE2, 0.16f},
+	{79, 1990, -1655, 0, MODEL_A51_CRATE3, 0.04f},
+	{79, 1990, -1655, 1, MODEL_A51_CRATE1, 0.04f},
+	{75, 1680, -3220, 0, MODEL_A51_CRATE2, -0.31f},
+	{76, 460, -3440, 0, MODEL_A51_CRATE3, 0.18f},
+	// Upper hangar: staggered islands with a clear central crossing.
+	{66, 332, -1580, 0, MODEL_A51_CRATE1, -0.08f},
+	{66, 332, -1580, 1, MODEL_A51_CRATE3, -0.08f},
+	{66, 470, -1590, 0, MODEL_A51_CRATE2, -0.08f},
+	{66, 318, -1720, 0, MODEL_A51_CRATE3, 0.12f},
+	{66, 545, -2380, 0, MODEL_A51_CRATE2, 0.26f},
+	{66, 906, -2340, 0, MODEL_A51_CRATE1, -0.16f},
+	{66, 906, -2340, 1, MODEL_A51_CRATE2, -0.16f},
+	{67, 1310, -1560, 0, MODEL_A51_CRATE3, 0.22f},
+	{67, 1450, -1530, 0, MODEL_A51_CRATE1, 0.22f},
+	{67, 1820, -2285, 0, MODEL_A51_CRATE2, 0.04f},
+	{67, 1820, -2285, 1, MODEL_A51_CRATE3, 0.04f},
+	{67, 1815, -2425, 0, MODEL_A51_CRATE1, 0.04f},
+	{67, 2080, -2150, 0, MODEL_A51_CRATE2, -0.28f},
+};
+
+static void setupRescueCargo(void)
+{
+	struct defaultobj *cargo = mempAlloc(ALIGN16(ARRAYCOUNT(rescueCargo) * sizeof(*cargo)), MEMPOOL_STAGE);
+	if (!cargo) return;
+	for (int i = 0; i < ARRAYCOUNT(rescueCargo); i++) {
+		struct defaultobj *obj = &cargo[i];
+		*obj = (struct defaultobj) {
+			.type = OBJTYPE_BASIC, .modelnum = rescueCargo[i].model, .pad = -1,
+			.extrascale = 256, .maxdamage = 1000, .flags = OBJFLAG_INVINCIBLE | OBJFLAG_00000100,
+		};
+		setupLoadModeldef(obj->modelnum);
+		struct prop *prop = objInitWithAutoModel(obj);
+		if (!prop || !obj->model) continue;
+		// Match the 120-unit crate pads on the original Area 51 map.
+		struct modelrodata_bbox *bbox = objFindBboxRodata(obj);
+		float scale = 120.0f / (bbox->ymax - bbox->ymin);
+		int floorY = rescueCargo[i].room == 66 || rescueCargo[i].room == 67 ? -1050 : -1867;
+		struct coord pos = {.x = rescueCargo[i].x, .y = floorY + 120 * rescueCargo[i].tier - bbox->ymin * scale, .z = rescueCargo[i].z};
+		RoomNum rooms[] = {rescueCargo[i].room, -1};
+		Mtxf matrix;
+		mtx4LoadYRotation(rescueCargo[i].yaw, &matrix);
+		modelSetScale(obj->model, scale);
+		mtx00015f04(scale, &matrix);
+		func0f06a580(obj, &pos, &matrix, rooms);
+		propActivate(prop);
+		propEnable(prop);
+	}
+}
+
+bool setupIsSealedLiftDoor(const struct doorobj *door)
+{
+	// Area 51: Escape's lift is shut off, so its two doors never open
+	if (g_Vars.stagenum == STAGE_ESCAPE
+			&& (door->base.pad == 0x2e3 || door->base.pad == 0x2e4)) {
+		return true;
+	}
+
+	return rescueHangarLift && (door->base.pad == 0x332 || door->base.pad == 0x333
+			|| door->base.pad == 0x320 || door->base.pad == 0x326);
+}
+
+// Area 51: Escape's lift does not work: the car stays put, and the sealed
+// doors (setupIsSealedLiftDoor) are marked locked so guards don't wait for it.
+static void setupDisableEscapeLift(void)
+{
+	u32 *cmd = g_StageSetup.props;
+
+	while (((struct defaultobj *)cmd)->type != OBJTYPE_END) {
+		struct defaultobj *obj = (struct defaultobj *)cmd;
+
+		if (obj->type == OBJTYPE_LIFT && obj->modelnum == MODEL_A51_LIFT_THINWALL) {
+			obj->flags |= OBJFLAG_DEACTIVATED;
+		} else if (obj->type == OBJTYPE_DOOR && (obj->pad == 0x2e3 || obj->pad == 0x2e4)) {
+			((struct doorobj *)obj)->keyflags = 0xffffffff;
+			obj->flags |= OBJFLAG_CANNOT_ACTIVATE;
+		}
+
+		cmd += setupGetCmdLength(cmd);
+	}
+}
+
+// Rescue shares the three-storey control shaft with Infiltration. Keep the
+// existing stop/door links in order but move both stops down one landing.
+static bool setupRescueHangarLift(void)
+{
+	u32 *start = g_StageSetup.props;
+	u32 *end = start;
+	struct liftobj *lift = NULL;
+	struct doorobj *doors[4] = {NULL};
+
+	while (((struct defaultobj *)end)->type != OBJTYPE_END) {
+		struct defaultobj *obj = (struct defaultobj *)end;
+		if (obj->type == OBJTYPE_LIFT && obj->modelnum == MODEL_A51_LIFT_CONTROL
+				&& obj->pad == 0x32a) {
+			lift = (struct liftobj *)obj;
+		} else if (obj->type == OBJTYPE_DOOR && obj->pad >= 0x330 && obj->pad <= 0x333) {
+			doors[obj->pad - 0x330] = (struct doorobj *)obj;
+		}
+		end += setupGetCmdLength(end);
+	}
+	if (!lift || lift->pads[0] != 0x32a || lift->pads[1] != 0x32b
+			|| !doors[0] || !doors[1] || !doors[2] || !doors[3]) return false;
+
+	// Append a fixed pair at the Phoenix landing so the shaft stays closed.
+	// Appending preserves all relative command offsets, including the two
+	// sibling offsets within the copied pair.
+	size_t words = end - start;
+	u32 *copy = mempAlloc(ALIGN16((words + 1) * sizeof(u32) + 4 * sizeof(struct doorobj)), MEMPOOL_STAGE);
+	if (!copy) return false;
+	struct doorobj *seal = (struct doorobj *)(copy + words);
+	for (int i = 0; i < 2; i++) {
+		seal[i] = *doors[i+2];
+		seal[i].base.flags |= OBJFLAG_CANNOT_ACTIVATE;
+		seal[i].keyflags = 0xffffffff;
+		seal[i].extra1 = 1;
+	}
+	// The two wide hangar shafts have no cars in Rescue. Restore their
+	// roller doors on the original pads without linking them to the control lift.
+	for (int i = 2; i < 4; i++) {
+		seal[i] = (struct doorobj) {
+			.base = {.type = OBJTYPE_DOOR, .extrascale = 256, .maxdamage = 1000,
+				.modelnum = MODEL_DOOR_ROLLERTRAIN, .pad = i == 2 ? 0x320 : 0x326,
+				.flags = OBJFLAG_DOOR_HASPORTAL | OBJFLAG_CANNOT_ACTIVATE},
+			.doorflags = DOORFLAG_0004, .doortype = DOORTYPE_VERTICAL,
+			.keyflags = 0xffffffff, .extra1 = 1, .autoclosetime = 300,
+		};
+		// Setup stores these five fields as fixed-point words until door creation.
+		const u32 motion[] = {0xf333, 0xc000, 0x31c7, 0x31c7, 0x02fc};
+		memcpy(&seal[i].maxfrac, motion, sizeof(motion));
+	}
+	memcpy(seal + 4, end, sizeof(u32));
+	lift->base.pad = lift->pads[0] = 0x329;
+	lift->pads[1] = 0x32a;
+	for (int i = 0; i < 4; i++) {
+		doors[i]->base.pad = 0x32e + i;
+		// The leaves slide sideways into the frame. A rider against the
+		// threshold must not prevent them opening. Closing still checks clearance.
+		doors[i]->doorflags |= DOORFLAG_UNBLOCKABLEOPEN;
+	}
+	memcpy(copy, start, words * sizeof(u32));
+	g_StageSetup.props = copy;
+	return true;
+}
+
+static void setupCutPhoenixLiftRoute(void)
+{
+	struct waypoint *middle = NULL, *top = NULL, *lobby = NULL;
+	for (struct waypoint *w = g_StageSetup.waypoints; w && w->padnum >= 0; w++) {
+		if (w->padnum == 0x1d8) middle = w;
+		if (w->padnum == 0x1d9) top = w;
+		if (w->padnum == 0x00c) lobby = w;
+	}
+	if (top && middle) navDisableSegment(middle, top);
+	if (top && lobby) navDisableSegment(top, lobby);
+}
+
 void setupLoadFiles(s32 stagenum)
 {
 	s32 i;
@@ -1575,6 +1752,7 @@ void setupLoadFiles(s32 stagenum)
 	u16 filenum;
 	bool modified;
 
+	rescueHangarLift = false;
 	g_PadEffects = NULL;
 	g_LastPadEffectIndex = -1;
 
@@ -1601,6 +1779,13 @@ void setupLoadFiles(s32 stagenum)
 		g_StageSetup.props = (u32 *)((uintptr_t)setup + (uintptr_t)setup->props);
 		g_StageSetup.paths = (struct path *)((uintptr_t)setup + (uintptr_t)setup->paths);
 		g_StageSetup.ailists = (struct ailist *)((uintptr_t)setup + (uintptr_t)setup->ailists);
+		if (stagenum == STAGE_RESCUE && filenum == FILE_USETUPLIP
+				&& g_Stages[g_StageIndex].padsfileid == FILE_BG_LIP_PADS && g_StageSetup.props) {
+			rescueHangarLift = setupRescueHangarLift();
+		}
+		if (stagenum == STAGE_ESCAPE && g_StageSetup.props) {
+			setupDisableEscapeLift();
+		}
 
 		g_LoadType = LOADTYPE_PADS;
 
@@ -1743,6 +1928,7 @@ void setupLoadFiles(s32 stagenum)
 		numobjs += setupCountCommandType(OBJTYPE_MULTIMONITOR);
 		numobjs += setupCountCommandType(OBJTYPE_SHIELD);
 		numobjs += setupCountCommandType(OBJTYPE_BASIC);
+		if (rescueHangarLift) numobjs += ARRAYCOUNT(rescueCargo);
 		numobjs += setupCountCommandType(OBJTYPE_DEBRIS);
 		numobjs += setupCountCommandType(OBJTYPE_GLASS);
 		numobjs += setupCountCommandType(OBJTYPE_TINTEDGLASS);
@@ -1834,6 +2020,14 @@ static void setupMarkLiftDoors()
 	}
 }
 
+#ifndef PLATFORM_N64
+static bool setupIsControl(s32 stagenum)
+{
+	const char *levelname = gelevelsName(stagenum);
+	return levelname && strcmp(levelname, "Control") == 0;
+}
+#endif
+
 void setupCreateProps(s32 stagenum)
 {
 	s32 withchrs = !argFindByPrefix(1, "-nochr") && !argFindByPrefix(1, "-noprop");
@@ -1876,6 +2070,7 @@ void setupCreateProps(s32 stagenum)
 		modAlarmBuildPadWaypoints();
 
 		setupLoadWaypoints();
+		if (rescueHangarLift) setupCutPhoenixLiftRoute();
 		modRandomPrepareArenaSetup();
 
 		// Randomizer: the mission is dealt again here, in the gap between the
@@ -2026,8 +2221,23 @@ void setupCreateProps(s32 stagenum)
 					}
 					// dont skip doors that are locked or are lift doors
 					bool skipdoor = nodoors && g_Vars.normmplayerisrunning && door->keyflags == 0 && door->extra1 == 0;
+#ifndef PLATFORM_N64
+					// Egyptian has no doors at all
+					const char *doorlevel = gelevelsName(stagenum);
+					if (doorlevel && strcmp(doorlevel, "Egyptian") == 0) {
+						obj->prop = NULL;
+						skipdoor = true;
+					}
+#endif
 					if (!skipdoor && withobjs && (obj->flags2 & diffflag) == 0) {
 						setupCreateDoor(door, index);
+#ifndef PLATFORM_N64
+						// the same for glass in Control's windowed doors
+						if (setupIsControl(stagenum) && (door->doorflags & DOORFLAG_WINDOWED)) {
+							door->xludist = 32767;
+							door->opadist = 32767;
+						}
+#endif
 					}
 					break;
 				}
@@ -2106,6 +2316,14 @@ void setupCreateProps(s32 stagenum)
 							glass->unk64 = *(s32 *)&glass->unk64 / 65536.0f;
 						}
 #ifndef PLATFORM_N64
+						// Control's panes stay clear at any distance, not
+						// turning solid further off (and shutting their portal)
+						if (setupIsControl(stagenum)) {
+							struct tintedglassobj *glass = (struct tintedglassobj *)obj;
+							glass->xludist = 32767;
+							glass->opadist = 32767;
+							glass->unk64 = 0.0f;
+						}
 						setupMakeGlassBreakable(obj);
 #endif
 
@@ -2811,5 +3029,6 @@ void setupCreateProps(s32 stagenum)
 	// A run's guards route over the stage's waypoints, and an arena loaded
 	// solo has its lift shafts linked with no lifts in them - modalarm.c.
 	// Here because the lifts are props, and nothing has routed yet.
+	if (rescueHangarLift && withobjs) setupRescueCargo();
 	modAlarmCutLiftlessClimbs();
 }

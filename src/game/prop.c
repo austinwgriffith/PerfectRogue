@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "game/tiles.h"
 #include "game/modrules.h"
 #include "game/modrandom.h"
 #include "game/modcustommodel.h"
@@ -3043,6 +3044,8 @@ f32 func0f06438c(struct prop *prop, struct coord *arg1, f32 *arg2, f32 *arg3, f3
 			playerprop = g_Vars.currentplayer->prop;
 
 			playerSetPerimEnabled(playerprop, false);
+#ifndef PLATFORM_N64
+#endif
 
 			if (throughobjects) {
 				ok = cdTestLos03(&playerprop->pos, playerprop->rooms, &prop->pos,
@@ -3053,6 +3056,9 @@ f32 func0f06438c(struct prop *prop, struct coord *arg1, f32 *arg2, f32 *arg3, f3
 						CDTYPE_OBJS | CDTYPE_DOORS | CDTYPE_PATHBLOCKER | CDTYPE_BG,
 						GEOFLAG_BLOCK_SHOOT);
 			}
+
+#ifndef PLATFORM_N64
+#endif
 
 			if (ok) {
 				f32 value = spa0[1];

@@ -606,6 +606,7 @@ struct modcareerrunstats {
 static struct modcareerrunstats g_ModCareerBase;  // the totals when the mission being played began
 static struct modcareerrunstats g_ModCareerLast;  // the mission just cleared
 static s32 g_ModCareerLastTime60;
+static s32 g_ModCareerTotalTime60;         // every map of the run added up
 static s32 g_ModCareerLastNumber;                 // 1-based
 static char g_ModCareerLastName[48];
 static bool g_ModCareerIntermissionPending;
@@ -616,7 +617,7 @@ static void modCareerResetStats(void)
 {
 	memset(&g_ModCareerBase, 0, sizeof(g_ModCareerBase));
 	memset(&g_ModCareerLast, 0, sizeof(g_ModCareerLast));
-	g_ModCareerLastTime60 = g_ModCareerLastNumber = 0;
+	g_ModCareerLastTime60 = g_ModCareerLastNumber = g_ModCareerTotalTime60 = 0;
 	g_ModCareerLastName[0] = '\0';
 	g_ModCareerIntermissionPending = false;
 	g_ModCareerAdvancePending = false;
@@ -807,6 +808,7 @@ static void modCareerBankMap(void)
 
 	g_ModCareerKillBase = g_ModCareerStatKills;
 	g_ModCareerLastTime60 = time60;
+	g_ModCareerTotalTime60 += time60;
 	snprintf(g_ModCareerLastName, sizeof(g_ModCareerLastName), "%s", g_ModCareerMapName);
 
 	if (time60 > g_ModCareerLongestTime60) {
@@ -950,6 +952,18 @@ static void modCareerFormatTime(char *buf, size_t size, s32 time60)
 	snprintf(buf, size, "%d:%02d", secs / 60, secs % 60);
 }
 
+/** h:mm:ss once the time passes an hour, else m:ss */
+static void modCareerFormatTimeLong(char *buf, size_t size, s32 time60)
+{
+	const s32 secs = time60 / 60;
+
+	if (secs >= 3600) {
+		snprintf(buf, size, "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
+	} else {
+		snprintf(buf, size, "%d:%02d", secs / 60, secs % 60);
+	}
+}
+
 /** A weapon's name with the line break the game's strings carry cut off. */
 static void modCareerWeaponName(char *buf, size_t size, s32 weaponnum)
 {
@@ -988,6 +1002,8 @@ void modCareerSummaryText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, 
 	snprintf(lines[7], MODCAREER_SUMMARY_LINELEN, "Combat knife headshots: %d\n", g_ModCareerStatKnifeHeads);
 	snprintf(lines[10], MODCAREER_SUMMARY_LINELEN, "Enemies killed by Friendlies: %d\n", g_ModCareerStatFriendKills);
 	snprintf(lines[11], MODCAREER_SUMMARY_LINELEN, "Explosion kills: %d\n", g_ModCareerStatExplosions);
+	modCareerFormatTimeLong(timebuf, sizeof(timebuf), g_ModCareerTotalTime60);
+	snprintf(lines[12], MODCAREER_SUMMARY_LINELEN, "Total time: %s\n", timebuf);
 
 	if (g_ModCareerLongestTime60 > 0 && g_ModCareerLongestName[0]) {
 		modCareerFormatTime(timebuf, sizeof(timebuf), g_ModCareerLongestTime60);
@@ -1975,7 +1991,7 @@ bool modCareerPoolMapVisible(s32 index)
 	static const s32 funStages[] = {
 		STAGE_DEFECTION, STAGE_INVESTIGATION, STAGE_VILLA, STAGE_CHICAGO,
 		STAGE_G5BUILDING, STAGE_AIRFORCEONE, STAGE_DEFENSE,
-		STAGE_AIRBASE, STAGE_INFILTRATION,
+		STAGE_AIRBASE, STAGE_INFILTRATION, STAGE_ESCAPE, STAGE_RESCUE,
 		STAGE_MP_SKEDAR, STAGE_MP_PIPES, STAGE_MP_RAVINE, STAGE_MP_G5BUILDING,
 		STAGE_MP_SEWERS, STAGE_MP_WAREHOUSE, STAGE_MP_GRID,
 		STAGE_MP_AREA52, STAGE_MP_BASE, STAGE_MP_FORTRESS, STAGE_MP_VILLA,

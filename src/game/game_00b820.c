@@ -38,7 +38,9 @@ void resetSomeStageThings(void)
 #ifndef PLATFORM_N64
 static bool stageSkipRandomBgScript(s32 id)
 {
-	if (id < 0x1400 && modRandomStripsStageScripts()) {
+	// Defense list 0x1024 registers both lifts for guard navigation.
+	if (id < 0x1400 && modRandomStripsStageScripts()
+			&& !(g_Vars.stagenum == STAGE_DEFENSE && id == 0x1024)) {
 		return true;
 	}
 

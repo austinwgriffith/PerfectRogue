@@ -6,6 +6,7 @@
 #include "game/gfxmemory.h"
 #include "game/tex.h"
 #include "game/sparks.h"
+#include "game/wallhit.h"
 #include "game/file.h"
 #include "bss.h"
 #include "lib/vi.h"
@@ -180,6 +181,20 @@ void sparkgroupEnsureFreeSparkSlot(struct sparkgroup *group)
 	}
 }
 
+u32 g_SparkPaintColour = 0; // MOD: paintball - see sparks.h
+
+// MOD: paintball - red, green and blue each full or off, never black
+static u32 sparkRandomPaint(void)
+{
+	u32 c = (rngRandom() % 2 ? 0xff000000 : 0) | (rngRandom() % 2 ? 0x00ff0000 : 0) | (rngRandom() % 2 ? 0x0000ff00 : 0) | 0xff;
+
+	if (c == 0x000000ff) {
+		c |= 0x0000ff00 << ((rngRandom() % 3) * 8);
+	}
+
+	return c;
+}
+
 void sparksCreate(s32 room, struct prop *prop, struct coord *pos, struct coord *arg3, struct coord *arg4, s32 typenum)
 {
 	struct sparkgroup *group = &g_SparkGroups[g_NextSparkGroupIndex];
@@ -187,7 +202,19 @@ void sparksCreate(s32 room, struct prop *prop, struct coord *pos, struct coord *
 	struct coord grouppos;
 	s32 i;
 
-	if ((typenum == SPARKTYPE_BLOOD || typenum == SPARKTYPE_FLESH) && prop && prop->type == PROPTYPE_CHR) {
+	if ((typenum == SPARKTYPE_BLOOD || typenum == SPARKTYPE_FLESH)
+			&& g_Vars.currentplayer && g_Vars.currentplayer->prop
+			&& chrIsUsingPaintball(g_Vars.currentplayer->prop->chr)) {
+		// MOD: paintball - its blood is blood in every way but the colour
+		u32 paint = g_SparkPaintColour ? g_SparkPaintColour : sparkRandomPaint();
+
+		if (typenum == SPARKTYPE_BLOOD) {
+			type->unk1c = paint;
+			type->unk20 = paint;
+		} else {
+			type->unk20 = (paint & 0xffffff00) | 0xa0;
+		}
+	} else if ((typenum == SPARKTYPE_BLOOD || typenum == SPARKTYPE_FLESH) && prop && prop->type == PROPTYPE_CHR) {
 		struct chrdata *chr = prop->chr;
 		u32 colours[3];
 		u32 stack;

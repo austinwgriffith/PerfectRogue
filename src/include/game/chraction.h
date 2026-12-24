@@ -89,6 +89,7 @@ bool chrGoToRoomPos(struct chrdata *chr, struct coord *pos, RoomNum *rooms, u32 
 void chrPatrolChooseAnimation(struct chrdata *chr);
 void chrStartPatrol(struct chrdata *chr, struct path *path);
 bool chrHasLosToEntity(struct chrdata *chr, struct coord *chrpos, RoomNum *chrrooms, bool allowextraheight, u32 attackflags, u32 entityid);
+bool chrPlayerIsCloakedFrom(struct chrdata *chr, struct prop *prop);
 bool chrHasLosToAttackTarget(struct chrdata *chr, struct coord *pos, RoomNum *rooms, bool allowextraheight);
 bool chrHasLosToChr(struct chrdata *chr, struct chrdata *target, RoomNum *room);
 bool chrHasLosToPos(struct chrdata *viewerchr, struct coord *pos, RoomNum *rooms);

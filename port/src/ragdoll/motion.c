@@ -351,9 +351,170 @@ static void rdBlendOffset(struct ragdoll *rd, f32 *pos)
 	pos[2] = pos[2] + rd->offset[2] + rd->liftoff[1];
 }
 
+// Rotate a whole joint chain around its attachment, preserving bone lengths.
+static void rdSwingBranch(struct ragdoll *rd, Mtxf *anim, s32 tp, const f32 *axis, f32 angle)
+{
+	s32 part;
+	f32 c, sn;
+	f32 pv[3];
+
+	c = cosf(angle);
+	sn = sinf(angle);
+	rdVecCopy(anim[tp].m[3], pv);
+
+	for (part = 0; part < rd->numparts; part++) {
+		s32 a = part;
+		s32 k;
+
+		while (a > 0 && a != tp) {
+			a = rd->skel->parent[a];
+		}
+
+		if (a != tp) {
+			continue;
+		}
+
+		// Rotate the position about the pivot and each axis of the
+		// orientation (Rodrigues)
+		for (k = 0; k < 4; k++) {
+			f32 v[3];
+			f32 cr[3];
+			f32 dot;
+			s32 j;
+
+			for (j = 0; j < 3; j++) {
+				v[j] = anim[part].m[k][j] - (k == 3 ? pv[j] : 0.0f);
+			}
+
+			rdVecCross(axis, v, cr);
+			dot = rdVecDot(axis, v);
+
+			for (j = 0; j < 3; j++) {
+				anim[part].m[k][j] = v[j] * c + cr[j] * sn + axis[j] * dot * (1.0f - c) + (k == 3 ? pv[j] : 0.0f);
+			}
+		}
+	}
+}
+
+// A take owns the pose until impact or release. Keep a snapshot per slot so
+// subsequent shots and changes to the selector cannot restart the performance.
+struct labtake {
+	Mtxf start[RD_NUMPARTS];
+	s32 number;
+	u32 freeArms;
+	f32 side, forward;
+	s32 release;
+	bool measured;
+};
+static struct labtake labTakes[RD_MAXRAGDOLLS];
+
+void rdLabStart(struct ragdoll *rd, s32 mode, const struct coord *dir)
+{
+	static s32 next;
+	struct labtake *take = &labTakes[rd - g_Ragdolls];
+	take->number = mode;
+	if (!mode) return;
+	if (mode == 4) {
+		take->number = next + 1;
+		next = (next + 1) % 3;
+	}
+	take->measured = false;
+	take->freeArms = 0;
+	// Project the impact into the guard's frame. For a centered shot,
+	// favor the leg that is already carrying less weight.
+	const f32 *f = rd->world[0].m[2];
+	f32 lateral = dir ? dir->x * f[2] - dir->z * f[0] : 0;
+	take->forward = dir ? RD_CLAMP(dir->x * f[0] + dir->z * f[2], -1.0f, 1.0f) : 0;
+	if (fabsf(lateral) < 0.15f) {
+		s32 foot = rd->world[13].m[3][1] > rd->world[14].m[3][1] ? 13 : 14;
+		f32 stance[3];
+		rdVecSub(rd->world[foot].m[3], rd->world[0].m[3], stance);
+		lateral = stance[0] * f[2] - stance[2] * f[0];
+	}
+	take->side = lateral < 0 ? -1.0f : 1.0f;
+	take->release = take->number == 1 ? 16 : take->number == 2 ? 14 : 11;
+	memcpy(take->start, rd->world, rd->numparts * sizeof(Mtxf));
+	sysLogPrintf(LOG_NOTE, "Death Lab: chr %d started take %d", RD_RDCHRNUM(rd), take->number);
+}
+
+static f32 labEase(f32 t, f32 start, f32 end)
+{
+	f32 u = (t - start) / (end - start);
+	RD_CLAMPTO(u, 0.0f, 1.0f);
+	return u * u * (3.0f - 2.0f * u);
+}
+
+// Bring the center of mass off balance, then release while still moving.
+// The arms keep the captured pose briefly and swing under their own inertia.
+static void labPose(struct ragdoll *rd, struct labtake *take, Mtxf *a)
+{
+	f32 t = rd->age60 + rd->agefrac60;
+	f32 up[3] = {0, 1, 0};
+	f32 fwd[3] = { take->start[0].m[2][0], 0, take->start[0].m[2][2] };
+	f32 pitch[3], shift[3];
+	f32 side = take->side;
+	f32 impact = labEase(t, 0, 6) * (1.0f - labEase(t, 6, 15));
+	f32 sink = labEase(t, 1, take->release + 7);
+	f32 tip = labEase(t, 3, take->release + 13);
+	f32 lean = take->forward * 0.16f * impact;
+	memcpy(a, take->start, rd->numparts * sizeof(Mtxf));
+	if (rdVecLen(fwd) < 0.01f) rdVecSet(fwd, 0, 0, 1);
+	rdVecNorm(fwd);
+	rdVecCross(up, fwd, pitch);
+
+	for (s32 i = 0; i < 2; i++) {
+		f32 hip[3];
+		rdVecSub(a[9 + i].m[3], a[0].m[3], hip);
+		bool leading = side * rdVecDot(hip, pitch) > 0;
+		f32 depth = take->number == 1 ? 0.72f : take->number == 2 ? 0.46f : 0.30f;
+		f32 bend = depth * (leading ? sink : 0.80f * labEase(t, 3, take->release + 8));
+		rdSwingBranch(rd, a, 9 + i, pitch, -bend);
+		rdSwingBranch(rd, a, 11 + i, pitch, 1.9f * bend);
+	}
+	if (take->number == 1) {
+		// Knees give way first, chin follows the folding chest.
+		rdSwingBranch(rd, a, 1, pitch, lean + 0.50f * sink);
+		rdSwingBranch(rd, a, 2, pitch, 0.17f * labEase(t, 5, 18));
+		rdSwingBranch(rd, a, 0, fwd, -side * 0.15f * tip);
+		rdSwingBranch(rd, a, 0, pitch, 0.36f * tip);
+	} else if (take->number == 2) {
+		// One shoulder turns away while the weight rolls over the outside leg.
+		rdSwingBranch(rd, a, 1, up, side * 0.38f * labEase(t, 0, 15));
+		rdSwingBranch(rd, a, 1, pitch, lean + 0.16f * sink);
+		rdSwingBranch(rd, a, 0, fwd, -side * 0.54f * tip);
+		rdSwingBranch(rd, a, 0, up, side * 0.18f * sink);
+	} else {
+		// Short recoil in the impact direction. The neck lags, then relaxes.
+		f32 direction = take->forward > 0.25f ? 1.0f : -1.0f;
+		rdSwingBranch(rd, a, 1, pitch, direction * 0.19f * labEase(t, 0, 9));
+		rdSwingBranch(rd, a, 2, pitch, -direction * 0.12f * impact);
+		rdSwingBranch(rd, a, 0, pitch, direction * 0.49f * tip);
+		rdSwingBranch(rd, a, 0, fwd, -side * 0.11f * sink);
+	}
+
+	// Pivot around the midpoint of the ankles, allowing the knees to lower
+	// the pelvis and the body to tip over its feet before gravity takes over.
+	for (s32 k = 0; k < 3; k++) {
+		shift[k] = 0.5f * ((take->start[13].m[3][k] - a[13].m[3][k])
+				+ (take->start[14].m[3][k] - a[14].m[3][k]));
+	}
+	for (s32 i = 0; i < rd->numparts; i++) {
+		rdVecAdd(a[i].m[3], shift, a[i].m[3]);
+	}
+	if (!take->measured && t >= 10) {
+		f32 head[3], hand[3];
+		rdVecSub(rd->world[2].m[3], take->start[2].m[3], head);
+		rdVecSub(rd->world[7].m[3], take->start[7].m[3], hand);
+		sysLogPrintf(LOG_NOTE, "Death Lab: take %d chr %d tick 10 head dy %.1f hand dy %.1f",
+				take->number, RD_RDCHRNUM(rd), head[1], hand[1]);
+		take->measured = true;
+	}
+}
+
 static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 {
 	RD_CRASHCTX("blendtick", RD_RDCHRNUM(rd), -1);
+	struct labtake *take = &labTakes[rd - g_Ragdolls];
 	Mtxf anim[RD_NUMPARTS];
 	f32 targets[PDPHYS_MAX_RAGDOLL_PARTS][16];
 	s32 skip[PDPHYS_MAX_RAGDOLL_PARTS];
@@ -363,7 +524,7 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 	s32 part;
 	s32 i;
 
-	if (g_RagdollAnimBlend <= 0 || rd->model->anim == NULL || dt <= 0.0f) {
+	if ((!take->number && g_RagdollAnimBlend <= 0) || rd->model->anim == NULL || dt <= 0.0f) {
 		rd->blending = false;
 		return;
 	}
@@ -381,6 +542,12 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 				struct prop *what;
 
 				pdphysRagdollLastBlock(rd->handle, &ny, &kind, &ph);
+				// An outstretched arm can catch a wall. Release that arm
+				// to physics without cancelling the knees and torso.
+				if (take->number && i >= rd->bodyindex[3] && i <= rd->bodyindex[6]) {
+					take->freeArms |= 1u << ((i - rd->bodyindex[3]) % 2);
+					continue;
+				}
 				rp = ragdollPropByHandle(ph);
 				what = rp ? rp->prop : NULL;
 
@@ -403,7 +570,7 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 		rdBlendBreak(rd, "a leg was cut off");
 	}
 
-	if (rd->blendbreak60 < 0 && (ragdollBlendAnimEnded(rd) || rd->age60 >= RD_BLEND_MAXAGE60)) {
+	if (rd->blendbreak60 < 0 && (take->number ? rd->age60 >= take->release : (ragdollBlendAnimEnded(rd) || rd->age60 >= RD_BLEND_MAXAGE60))) {
 		rdBlendBreak(rd, "animation over");
 	}
 
@@ -420,7 +587,9 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 	// now and then it jumped the whole animation onto the body (seen: 58
 	// units in one frame, which ended the blend as blocked and flung the
 	// body). The physics does the colliding.
-	{
+	if (take->number) {
+		labPose(rd, take, anim);
+	} else {
 		struct anim *a = rd->model->anim;
 		bool (*movecb)(struct model *, struct coord *, struct coord *, f32 *) = a->unk70;
 
@@ -433,7 +602,7 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 		}
 	}
 
-	if (!ragdollSampleAnimPose(rd, anim)) {
+	if (!take->number && !ragdollSampleAnimPose(rd, anim)) {
 		rd->blending = false;
 		return;
 	}
@@ -540,48 +709,10 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 		rdVecCross(limb, rd->twitchdir, axis);
 
 		if (len > 1.0f && rdVecLen(axis) > 0.05f * len) {
-			f32 c, sn;
-			f32 pv[3];
-
 			rdVecNorm(axis);
 			angle = RD_BLEND_TWITCHDIST / (len * 1.6f); // the far end of what hangs off it is further out
 			angle = RD_MIN(angle, RD_BLEND_TWITCHMAXANG) * u * u;
-			c = cosf(angle);
-			sn = sinf(angle);
-			rdVecCopy(pivot, pv);
-
-			for (part = 0; part < rd->numparts; part++) {
-				s32 a = part;
-				s32 k;
-
-				while (a > 0 && a != tp) {
-					a = rd->skel->parent[a];
-				}
-
-				if (a != tp) {
-					continue;
-				}
-
-				// Rotate the position about the pivot and each axis of the
-				// orientation (Rodrigues)
-				for (k = 0; k < 4; k++) {
-					f32 v[3];
-					f32 cr[3];
-					f32 dot;
-					s32 j;
-
-					for (j = 0; j < 3; j++) {
-						v[j] = anim[part].m[k][j] - (k == 3 ? pv[j] : 0.0f);
-					}
-
-					rdVecCross(axis, v, cr);
-					dot = rdVecDot(axis, v);
-
-					for (j = 0; j < 3; j++) {
-						anim[part].m[k][j] = v[j] * c + cr[j] * sn + axis[j] * dot * (1.0f - c) + (k == 3 ? pv[j] : 0.0f);
-					}
-				}
-			}
+			rdSwingBranch(rd, anim, tp, axis, angle);
 		}
 	}
 
@@ -593,6 +724,10 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 
 			// Cut pieces aren't steered
 			skip[b] = ragdollPieceOf(rd, part) != 0;
+			if (take->number && part >= 3 && part <= 6
+					&& (rd->age60 >= (part >= 5 ? 2 : 4) || (take->freeArms & (1u << ((part - 3) % 2))))) {
+				skip[b] = true;
+			}
 		}
 	}
 
@@ -665,7 +800,7 @@ void ragdollDriveJoints(struct ragdoll *rd, f32 dt)
 
 		// Body stiffness carries on from here if its time since the death
 		// hasn't run out
-		rd->powered = g_RagdollMuscles && rd->musclestrength > 0.0f && rd->model->anim != NULL
+		rd->powered = !labTakes[rd - g_Ragdolls].number && g_RagdollMuscles && rd->musclestrength > 0.0f && rd->model->anim != NULL
 			&& rd->age60 < RD_MAX(rd->muscletime, 0.1f) * 60.0f;
 		pdphysRagdollKeepAwake(rd->handle, RD_BLEND_AWAKETIME);
 	}

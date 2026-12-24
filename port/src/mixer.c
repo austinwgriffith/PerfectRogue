@@ -200,6 +200,16 @@ void aLoadBufferImpl(const void *source_addr, uint16_t dest_addr, uint16_t nbyte
     memcpy(BUF_U8(dest_addr), source_addr, ROUND_UP_8(nbytes));
 }
 
+// MOD: uncompressed samples, big endian as the ROM's tables have them
+void aLoadRaw16Impl(const void *source_addr, uint16_t dest_addr, int count) {
+    const uint8_t *in = source_addr;
+    int16_t *out = BUF_S16(dest_addr);
+
+    for (int i = 0; i < count; i++) {
+        out[i] = (int16_t)((in[i * 2] << 8) | in[i * 2 + 1]);
+    }
+}
+
 void aSaveBufferImpl(uint16_t source_addr, int16_t *dest_addr, uint16_t nbytes) {
     memcpy(dest_addr, BUF_S16(source_addr), ROUND_UP_8(nbytes));
 }

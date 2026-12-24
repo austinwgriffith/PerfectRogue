@@ -27,6 +27,7 @@ void aSetLoopImpl(ADPCM_STATE *adpcm_loop_state);
 void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state, int nbytes, uint16_t inofs, uint16_t outofs);
 void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state, uint16_t inofs, uint8_t outflag);
 void aLoadBufferImpl(const void *source_addr, uint16_t dest_addr, uint16_t nbytes);
+void aLoadRaw16Impl(const void *source_addr, uint16_t dest_addr, int count);
 void aSaveBufferImpl(uint16_t source_addr, int16_t *dest_addr, uint16_t nbytes);
 void aInterleaveImpl(void);
 void aMixImpl(uint8_t flags, int16_t gain, uint16_t in_addr, uint16_t out_addr);

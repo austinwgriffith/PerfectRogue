@@ -1592,6 +1592,86 @@ bool ragdollSeverForDoor(struct ragdoll *rd, s32 part)
 	return ragdollSever(rd, part, NULL);
 }
 
+/**
+ * A killing blow from a blade or claw: one limb, or the head, comes off,
+ * whatever Weapon Damage Needed says. Nothing if the body isn't a ragdoll
+ * (too far off to be seen) or Dismemberment is switched off.
+ */
+void ragdollDismemberMelee(struct chrdata *chr, struct coord *dir)
+{
+	static const s32 limbs[] = {
+		HITPART_HEAD, HITPART_LBICEP, HITPART_RBICEP, HITPART_LFOREARM,
+		HITPART_RFOREARM, HITPART_LTHIGH, HITPART_RTHIGH,
+	};
+	struct ragdoll *rd = ragdollFindByChr(chr);
+	const s32 first = rngRandom() % ARRAYCOUNT(limbs);
+	f32 vel[3];
+	s32 i;
+
+	if (!g_RagdollDismember || rd == NULL || chr->noblood) {
+		return;
+	}
+
+	rdVecSet(vel, dir->x * 350.0f * rd->pushscale, 120.0f, dir->z * 350.0f * rd->pushscale);
+
+	// the next limb along if that one is already off or this body has none
+	for (i = 0; i < ARRAYCOUNT(limbs); i++) {
+		const s32 part = rdHitpartPart(rd, limbs[(first + i) % ARRAYCOUNT(limbs)]);
+
+		if (ragdollSever(rd, part, vel)) {
+			break;
+		}
+	}
+}
+
+// The last chr-on-chr shot each body took, for the death that follows (which
+// can be a few seconds later, after an injured reaction)
+#define RD_NPCSHOTS 32
+#define RD_NPCSHOT_FRAMES 600
+
+static struct {
+	struct chrdata *chr;
+	s32 frame60;
+	f32 distance;
+} g_RdNpcShots[RD_NPCSHOTS];
+
+void ragdollNoteNpcShot(struct chrdata *chr, f32 distance)
+{
+	s32 i;
+	s32 slot = 0;
+
+	for (i = 0; i < RD_NPCSHOTS; i++) {
+		if (g_RdNpcShots[i].chr == chr || g_RdNpcShots[i].chr == NULL) {
+			slot = i;
+			break;
+		}
+
+		if (g_RdNpcShots[i].frame60 < g_RdNpcShots[slot].frame60) {
+			slot = i;
+		}
+	}
+
+	g_RdNpcShots[slot].chr = chr;
+	g_RdNpcShots[slot].frame60 = g_Vars.lvframe60;
+	g_RdNpcShots[slot].distance = distance;
+}
+
+static bool rdNpcShotInfo(struct chrdata *chr, f32 *distance)
+{
+	s32 i;
+
+	for (i = 0; i < RD_NPCSHOTS; i++) {
+		if (g_RdNpcShots[i].chr == chr
+				&& g_Vars.lvframe60 >= g_RdNpcShots[i].frame60
+				&& g_Vars.lvframe60 - g_RdNpcShots[i].frame60 <= RD_NPCSHOT_FRAMES) {
+			*distance = g_RdNpcShots[i].distance;
+			return *distance >= 0.0f;
+		}
+	}
+
+	return false;
+}
+
 // The joint to cut for a hit on this hitpart, or -1
 static s32 ragdollCutPartForHit(struct ragdoll *rd, s32 hitpart, f32 damage)
 {
@@ -1733,8 +1813,13 @@ void ragdollTryDismemberShot(struct ragdoll *rd, s32 hitpart, struct coord *dir,
 		return;
 	}
 
-	// The shotgun: only a whole shot on one limb (ragdollShotgunVolleyEnd)
-	if (gset->weaponnum == WEAPON_SHOTGUN) {
+	f32 npcdistance = 0.0f;
+	const bool npckill = g_RdDismemberAtDeath && rdNpcShotInfo(rd->chr, &npcdistance);
+
+	// The shotgun: the player's cuts come from its pellets
+	// (ragdollShotgunCutsTick). A chr's shot has no pellets, so its killing
+	// shot cuts here, at the same close range
+	if (gset->weaponnum == WEAPON_SHOTGUN && (!npckill || npcdistance > RD_SHOTGUN_CLOSERANGE)) {
 		return;
 	}
 
@@ -1784,6 +1869,7 @@ void ragdollTryDismemberShot(struct ragdoll *rd, s32 hitpart, struct coord *dir,
 	// damage threshold. It is nevertheless one of the weapons that can sever
 	// limbs, so keep it in the explicit dismember-capable set.
 	strong = damage >= g_RagdollDismemberDamage || gset->weaponnum == WEAPON_REAPER
+		|| gset->weaponnum == WEAPON_SHOTGUN // (only a chr's close kill gets here)
 		|| gset->weaponnum == WEAPON_K7AVENGER
 		|| (gset->weaponnum == WEAPON_CYCLONE && gset->weaponfunc == FUNC_SECONDARY)
 		|| laserstream;
@@ -1796,13 +1882,28 @@ void ragdollTryDismemberShot(struct ragdoll *rd, s32 hitpart, struct coord *dir,
 
 	part = ragdollCutPartForHit(rd, hitpart, damage);
 
-	if (part < 0) {
+	rdVecSet(vel, dir ? dir->x * 350.0f * rd->pushscale : 0.0f, (dir ? dir->y * 350.0f * rd->pushscale : 0.0f) + 120.0f, dir ? dir->z * 350.0f * rd->pushscale : 0.0f);
+
+	if (part >= 0 && ragdollSever(rd, part, vel)) {
 		return;
 	}
 
-	rdVecSet(vel, dir ? dir->x * 350.0f * rd->pushscale : 0.0f, (dir ? dir->y * 350.0f * rd->pushscale : 0.0f) + 120.0f, dir ? dir->z * 350.0f * rd->pushscale : 0.0f);
+	// A chr's kill always takes something off: its hit part was only picked at
+	// random, and a torso pick would leave the body whole
+	if (npckill) {
+		static const s32 limbs[] = {
+			HITPART_HEAD, HITPART_LBICEP, HITPART_RBICEP, HITPART_LFOREARM,
+			HITPART_RFOREARM, HITPART_LTHIGH, HITPART_RTHIGH,
+		};
+		const s32 first = rngRandom() % ARRAYCOUNT(limbs);
+		s32 i;
 
-	ragdollSever(rd, part, vel);
+		for (i = 0; i < ARRAYCOUNT(limbs); i++) {
+			if (ragdollSever(rd, rdHitpartPart(rd, limbs[(first + i) % ARRAYCOUNT(limbs)]), vel)) {
+				break;
+			}
+		}
+	}
 }
 
 /**
@@ -2354,7 +2455,7 @@ void ragdollBleed(struct ragdoll *rd)
 			rd->flyprev[p][1] = hp.y;
 			rd->flyprev[p][2] = hp.z;
 
-			if (rdVecLen(moved) <= minspeed * (f32) ticks || rd->cutpaint[p]) {
+			if (rdVecLen(moved) <= minspeed * (f32) ticks) {
 				continue;
 			}
 
@@ -2416,9 +2517,10 @@ void ragdollBleed(struct ragdoll *rd)
 		dir.y = n[1] + ((s32)(rngRandom() % 61) - 30) * 0.01f;
 		dir.z = n[2] + ((s32)(rngRandom() % 61) - 30) * 0.01f;
 
-		// Paintball Mode: a painted cut sprays paint, as a paintball hit does
-		sparksCreate(rd->prop->rooms[0], rd->prop, &pos, &dir, NULL,
-				cap->cut > 0 && cap->cut < rd->numparts && rd->cutpaint[cap->cut] ? SPARKTYPE_PAINT : SPARKTYPE_BLOOD);
+		// Paintball Mode: a painted cut sprays its own colour
+		g_SparkPaintColour = cap->cut > 0 && cap->cut < rd->numparts ? rd->cutpaint[cap->cut] : 0;
+		sparksCreate(rd->prop->rooms[0], rd->prop, &pos, &dir, NULL, SPARKTYPE_BLOOD);
+		g_SparkPaintColour = 0;
 		budget--;
 
 		if (dosplat && splatbudget > 0) {

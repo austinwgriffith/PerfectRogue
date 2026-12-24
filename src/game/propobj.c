@@ -70,6 +70,7 @@
 #include "game/pad.h"
 #include "game/options.h"
 #include "game/propobj.h"
+#include "game/setup.h"
 #include "game/wallhit.h"
 #include "game/shards.h"
 #include "bss.h"
@@ -1657,6 +1658,8 @@ bool g_PropShadeOwnGun = false; // MOD: split-screen night vision - set while th
 bool g_GunfireNoRoomFlash = false; // MOD: body awareness - set while the player's own body's gunfire is shown
 #endif
 
+#define RESCUE_CHR_MAXDARK 110
+
 void propCalculateShadeColour(struct prop *prop, u8 *nextcol, u16 floorcol)
 {
 	struct defaultobj *obj;
@@ -1745,6 +1748,15 @@ void propCalculateShadeColour(struct prop *prop, u8 *nextcol, u16 floorcol)
 		tmp = nextcol[0] * 79 + nextcol[1] * 156 + nextcol[2] * 21;
 		tmp >>= 8;
 		nextcol[3] = (0xff - tmp) * alphafrac;
+
+#ifndef PLATFORM_N64
+		// Area 51 Rescue: the hangars' floors are nearly black and chrs take
+		// their light from the floor, so cap how far a chr is darkened.
+		// Lower is brighter; 255 is the original look.
+		if (prop->type == PROPTYPE_CHR && g_Vars.stagenum == STAGE_RESCUE && nextcol[3] > RESCUE_CHR_MAXDARK) {
+			nextcol[3] = RESCUE_CHR_MAXDARK;
+		}
+#endif
 	} else {
 		tmp = nextcol[0] * 79 + nextcol[1] * 156 + nextcol[2] * 21;
 		tmp >>= 8;
@@ -21470,6 +21482,7 @@ s32 hatGetType(struct prop *prop)
 bool doorIsUnlocked(struct prop *playerprop, struct prop *doorprop)
 {
 	struct doorobj *door = doorprop->door;
+	if (setupIsSealedLiftDoor(door)) return false;
 	bool canopen = false;
 #ifndef PLATFORM_N64
 	if (modSpawnDoorLocked(door)) return false; // locked in the Spawn Customizer: "This door is locked."
@@ -22433,6 +22446,7 @@ void doorFinishClose(struct doorobj *door)
  */
 void doorSetMode(struct doorobj *door, s32 newmode)
 {
+	if (newmode == DOORMODE_OPENING && setupIsSealedLiftDoor(door)) return;
 #ifndef PLATFORM_N64
 	// MOD: a door the Spawn Customizer locked does not open, whoever asks
 	// (the player, a guard, a script, a lift)
@@ -22871,6 +22885,103 @@ static void liftClearDoorBlocker(struct doorobj *door, struct chrdata *chr)
 }
 #endif
 
+#ifndef PLATFORM_N64
+/** The swinging doors on Felicity and Facility shove NPCs out of their way. */
+static bool doorPushesChrs(struct doorobj *door)
+{
+	const char *gename;
+
+	if (door->doortype != DOORTYPE_SWINGING || !door->base.geoblock) {
+		return false;
+	}
+
+	if (g_Vars.stagenum == STAGE_MP_FELICITY) {
+		return true;
+	}
+
+	gename = gelevelsName(g_Vars.stagenum);
+
+	return gename && strcmp(gename, "Facility") == 0;
+}
+
+static void doorGetCentre(struct doorobj *door, f32 *x, f32 *z)
+{
+	struct geoblock *block = door->base.geoblock;
+	s32 i;
+
+	*x = 0;
+	*z = 0;
+
+	for (i = 0; i < block->header.numvertices; i++) {
+		*x += block->vertices[i][0] / block->header.numvertices;
+		*z += block->vertices[i][1] / block->header.numvertices;
+	}
+}
+
+/** Move a chr the way the door is swinging, to the nearest clear spot. */
+static bool doorPushChr(struct chrdata *chr, f32 dirx, f32 dirz)
+{
+	bool moved = false;
+	f32 dist;
+
+	chrSetPerimEnabled(chr, false);
+
+	for (dist = 10.0f; dist <= 150.0f && !moved; dist += 10.0f) {
+		struct coord pos = chr->prop->pos;
+		RoomNum rooms[8];
+
+		pos.x += dirx * dist;
+		pos.z += dirz * dist;
+
+		// never through a wall or off the floor
+		if (cdTestLos11(&chr->prop->pos, chr->prop->rooms, &pos, rooms, CDTYPE_BG)
+				&& cdFindGroundAtCyl(&pos, chr->radius, rooms, NULL, NULL) > -100000
+				&& cdTestVolume(&pos, chr->radius, rooms, CDTYPE_ALL, CHECKVERTICAL_YES, 180, -20) != CDRESULT_COLLISION) {
+			chrMoveToCheckedPos(chr, &pos, rooms, chrGetInverseTheta(chr));
+			moved = true;
+		}
+	}
+
+	chrSetPerimEnabled(chr, true);
+
+	return moved;
+}
+
+/**
+ * [dx],[dz] is how far the door's centre moves this tick. Returns the door's
+ * collision result once every NPC that could be moved out of its way has been.
+ */
+static s32 doorPushChrsAside(struct doorobj *door, f32 dx, f32 dz)
+{
+	struct prop *doorprop = door->base.prop;
+	const f32 len = sqrtf(dx * dx + dz * dz);
+	s32 result = CDRESULT_COLLISION;
+	s32 i;
+
+	for (i = 0; i < 8; i++) {
+		struct prop *blocker;
+
+		propSetPerimEnabled(doorprop, false);
+		result = cdTestBlockOverlapsAnyProp(door->base.geoblock, doorprop->rooms,
+				CDTYPE_OBJS | CDTYPE_PLAYERS | CDTYPE_CHRS | CDTYPE_PATHBLOCKER | CDTYPE_OBJSNOTSAFEORHELI);
+		propSetPerimEnabled(doorprop, true);
+
+		if (result != CDRESULT_COLLISION || len < 0.001f) {
+			break;
+		}
+
+		blocker = cdGetObstacleProp();
+
+		if (!blocker || blocker->type != PROPTYPE_CHR || chrIsDead(blocker->chr)
+				|| !doorPushChr(blocker->chr, dx / len, dz / len)) {
+			break;
+		}
+	}
+
+	return result;
+}
+#endif
+
 void doorsCalcFrac(struct doorobj *door)
 {
 	bool checkcollision = false;
@@ -22904,9 +23015,28 @@ void doorsCalcFrac(struct doorobj *door)
 
 		while (loopdoor) {
 			struct prop *loopprop;
+#ifndef PLATFORM_N64
+			const bool pushes = doorPushesChrs(loopdoor);
+			f32 oldx = 0, oldz = 0, newx = 0, newz = 0;
+
+			if (pushes) {
+				doorGetCentre(loopdoor, &oldx, &oldz);
+			}
+#endif
 
 			doorUpdateTiles(loopdoor);
 			setup0f0923d4(&loopdoor->base);
+#ifndef PLATFORM_N64
+			if (pushes) {
+				doorGetCentre(loopdoor, &newx, &newz);
+
+				// clear the way before the blocked test below (which an
+				// unblockable door skips while opening)
+				if (loopdoor->mode != DOORMODE_IDLE) {
+					doorPushChrsAside(loopdoor, newx - oldx, newz - oldz);
+				}
+			}
+#endif
 
 			loopprop = loopdoor->base.prop;
 

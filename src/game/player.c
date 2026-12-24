@@ -5229,10 +5229,6 @@ Gfx *playerRenderHud(Gfx *gdl)
 			gdl = playerDrawStoredFade(gdl);
 		}
 
-		if (g_Vars.stagenum == STAGE_ESCAPE) {
-			gdl = gasRender(gdl);
-		}
-
 		return gdl;
 	}
 
@@ -5248,10 +5244,6 @@ Gfx *playerRenderHud(Gfx *gdl)
 
 		if (g_NbombsActive) {
 			gdl = nbombRenderOverlay(gdl);
-		}
-
-		if (g_Vars.stagenum == STAGE_ESCAPE) {
-			gdl = gasRender(gdl);
 		}
 
 		gdl = playerRenderShield(gdl);

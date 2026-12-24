@@ -3,6 +3,7 @@
 #include "gechranims.h"
 #include "levelgenstage.h"
 #endif
+#include "game/tiles.h"
 #include "game/modoptions.h"
 #include "game/modrules.h"
 #include "game/modalarm.h"
@@ -5326,6 +5327,48 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 		}
 	}
 
+		#ifndef PLATFORM_N64
+			// Perfect Random: count hits within the attack animation instance that
+			// started the firing burst. This avoids resetting the count when the
+			// animation loops or transitions during the same attack.
+			if (vprop->type == PROPTYPE_PLAYER && damage > 0 && aprop
+					&& aprop->type == PROPTYPE_CHR && aprop->chr
+					&& chrCompareTeams(aprop->chr, chr, COMPARE_ENEMIES)) {
+				struct chrdata *attacker = aprop->chr;
+				s16 animnum = modelGetAnimNum(attacker->model);
+
+				if (attacker->mercyBurstTarget != vprop
+						|| attacker->mercyBurstHitSerial != attacker->mercyBurstSerial
+						|| (attacker->mercyBurstSerial == 0 && attacker->mercyBurstAnimNum != animnum)) {
+					attacker->mercyBurstTarget = vprop;
+					attacker->mercyBurstHitSerial = attacker->mercyBurstSerial;
+					attacker->mercyBurstHitCount = 0;
+				}
+
+				attacker->mercyBurstAnimNum = animnum;
+				if (attacker->mercyBurstHitCount < 4) {
+					attacker->mercyBurstHitCount++;
+				}
+
+				if (gset->weaponnum == WEAPON_FARSIGHT) {
+					mercyNoDamage = attacker->mercyBurstHitCount > 1;
+				} else {
+					mercyNoDamage = attacker->mercyBurstHitCount > 2; // was 3 hits a burst
+				}
+
+				// diagnostic: every guard hit on the player, to check the mercy rule
+				sysLogPrintf(LOG_NOTE, "MERCY: t=%d guard %d attack %u hit %d weapon 0x%x guns %d anim %d shield %.2f -> %s",
+						g_Vars.lvframe60, attacker->chrnum, attacker->mercyBurstSerial, attacker->mercyBurstHitCount,
+						gset->weaponnum, (chrGetHeldProp(attacker, HAND_LEFT) != NULL) + (chrGetHeldProp(attacker, HAND_RIGHT) != NULL),
+						animnum, chrGetShield(chr), mercyNoDamage ? "blocked" : "damage");
+
+				// a blocked hit costs nothing at all, shield included
+				if (mercyNoDamage) {
+					damage = 0;
+				}
+			}
+		#endif
+
 	// Handle shield damage
 	if (damageshield) {
 		shield = chrGetShield(chr);
@@ -5646,6 +5689,21 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 			hitpart = pick;
 		}
 
+#ifdef PD_PHYSICS
+		// a chr's shot on a chr: if this one kills, the dismemberment needs to
+		// know whose it was and from how far (ragdollTryDismemberShot)
+		// (any other hit clears it, so the player finishing a chr off is the player's kill)
+		if (npcgeneralhit && isshoot && damage > 0.0f) {
+			const f32 xd = aprop->pos.x - vprop->pos.x;
+			const f32 yd = aprop->pos.y - vprop->pos.y;
+			const f32 zd = aprop->pos.z - vprop->pos.z;
+
+			ragdollNoteNpcShot(chr, sqrtf(xd * xd + yd * yd + zd * zd));
+		} else if (vprop->type == PROPTYPE_CHR) {
+			ragdollNoteNpcShot(chr, -1.0f);
+		}
+#endif
+
 		// MOD: gore - remember where a chr was shot: its corpse bleeds under
 		// those parts (splat.c, splatTickChr()). A hit chr's hit part is the
 		// torso for a chr's own bullets (HITPART_GENERAL was made one above)
@@ -5657,36 +5715,6 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 
 		// Handle situations where the player is the one being shot, then return
 		if (vprop->type == PROPTYPE_PLAYER) {
-		#ifndef PLATFORM_N64
-			// Perfect Random: count hits within the attack animation instance that
-			// started the firing burst. This avoids resetting the count when the
-			// animation loops or transitions during the same attack.
-			if (damage > 0 && aprop
-					&& aprop->type == PROPTYPE_CHR && aprop->chr
-					&& chrCompareTeams(aprop->chr, chr, COMPARE_ENEMIES)) {
-				struct chrdata *attacker = aprop->chr;
-				s16 animnum = modelGetAnimNum(attacker->model);
-
-				if (attacker->mercyBurstTarget != vprop
-						|| attacker->mercyBurstHitSerial != attacker->mercyBurstSerial
-						|| (attacker->mercyBurstSerial == 0 && attacker->mercyBurstAnimNum != animnum)) {
-					attacker->mercyBurstTarget = vprop;
-					attacker->mercyBurstHitSerial = attacker->mercyBurstSerial;
-					attacker->mercyBurstHitCount = 0;
-				}
-
-				attacker->mercyBurstAnimNum = animnum;
-				if (attacker->mercyBurstHitCount < 4) {
-					attacker->mercyBurstHitCount++;
-				}
-
-				if (gset->weaponnum == WEAPON_FARSIGHT) {
-					mercyNoDamage = attacker->mercyBurstHitCount > 1;
-				} else {
-					mercyNoDamage = attacker->mercyBurstHitCount > 2; // was 3 hits a burst
-				}
-			}
-		#endif
 
 			s32 prevplayernum = g_Vars.currentplayernum;
 			setCurrentPlayerNum(playermgrGetPlayerNumByProp(vprop));
@@ -7603,6 +7631,17 @@ static bool chrUsesDrawnDownwardShot(const struct prop *shooter, const struct pr
 #endif
 }
 
+/**
+ * Perfect Random: true when [prop] is a cloaked player and [chr] is one of its
+ * enemies. Such a chr cannot see, shoot at or run to the player.
+ */
+bool chrPlayerIsCloakedFrom(struct chrdata *chr, struct prop *prop)
+{
+	return modRandomIsOn() && chr && !chr->aibot && prop && prop->type == PROPTYPE_PLAYER && prop->chr
+		&& (prop->chr->hidden & CHRHFLAG_CLOAKED)
+		&& chrCompareTeams(chr, prop->chr, COMPARE_ENEMIES);
+}
+
 bool chrHasLosToAttackTarget(struct chrdata *chr, struct coord *pos, RoomNum *rooms, bool allowextraheight)
 {
 	u32 attackflags = ATTACKFLAG_AIMATTARGET;
@@ -7611,6 +7650,11 @@ bool chrHasLosToAttackTarget(struct chrdata *chr, struct coord *pos, RoomNum *ro
 	if (chr->actiontype == ACT_ATTACK) {
 		attackflags = chr->act_attack.flags;
 		entityid = chr->act_attack.entityid;
+	}
+
+	if ((attackflags & (ATTACKFLAG_AIMATBOND | ATTACKFLAG_AIMATTARGET))
+			&& chrPlayerIsCloakedFrom(chr, chrGetTargetProp(chr))) {
+		return false;
 	}
 
 #ifdef PD_PHYSICS
@@ -7755,6 +7799,10 @@ bool chrHasLosToPosWasteful(struct chrdata *chr, struct coord *pos, RoomNum *roo
 bool chrHasLosToProp(struct chrdata *chr, struct prop *prop)
 {
 	bool result;
+
+	if (chrPlayerIsCloakedFrom(chr, prop)) {
+		return false;
+	}
 
 	propSetPerimEnabled(prop, false);
 	result = chrHasLosToPosWasteful(chr, &prop->pos, prop->rooms);
@@ -8449,7 +8497,7 @@ bool chrGoToChr(struct chrdata *chr, u32 dst_chrnum, u32 goposflags)
 
 bool chrGoToProp(struct chrdata *chr, struct prop *prop, u32 goposflags)
 {
-	if (chrIsReadyForOrders(chr) && prop) {
+	if (chrIsReadyForOrders(chr) && prop && !chrPlayerIsCloakedFrom(chr, prop)) {
 		if (chrGoToRoomPos(chr, &prop->pos, prop->rooms, goposflags)) {
 			return true;
 		}
@@ -9050,9 +9098,37 @@ void chrPunchInflictDamage(struct chrdata *chr, s32 damage, s32 range, u8 revers
 		}
 #endif
 
+#ifndef PLATFORM_N64
+		// Perfect Random: a Skedar's blow that lands on an NPC kills it, draws
+		// blood and takes a limb off (not one behind a shield, nor an objective's)
+		const bool skedarblow = modRandomIsOn() && CHRRACE(chr) == RACE_SKEDAR
+			&& targetprop->type == PROPTYPE_CHR && targetprop->chr && !targetprop->chr->aibot;
+		const f32 damagebefore = skedarblow ? targetprop->chr->damage : 0.0f;
+
+		if (skedarblow && chrGetShield(targetprop->chr) <= 0 && !modRandomIsObjectiveChr(targetprop->chr->chrnum)) {
+			punchdamage = 1000.0f;
+		}
+#endif
+
 		if (targetprop->type == PROPTYPE_PLAYER || targetprop->type == PROPTYPE_CHR) {
 			chrDamageByImpact(targetprop->chr, punchdamage, &vector, &gset, chr->prop, 200);
 		}
+
+#ifndef PLATFORM_N64
+		if (skedarblow && targetprop->chr && targetprop->chr->damage > damagebefore) {
+			struct chrdata *victim = targetprop->chr;
+			struct coord hitpos = targetprop->pos;
+
+			chrEmitSparks(victim, targetprop, HITPART_TORSO, &hitpos, &vector, chr);
+			chrShotBlood(victim, targetprop, &chr->prop->pos, &hitpos, &vector, chr);
+
+#ifdef PD_PHYSICS
+			if (victim->actiontype == ACT_DIE || victim->actiontype == ACT_DEAD) {
+				ragdollDismemberMelee(victim, &vector);
+			}
+#endif
+		}
+#endif
 	}
 
 	weaponPlayWhooshSound(gset.weaponnum, chr->prop);
@@ -11362,6 +11438,9 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 	if (chrAssassinMustDecloakFirst(chr)) {
 		return; // an invisible assassin decloaks before its first shot
 	}
+	if (chrPlayerIsCloakedFrom(chr, target)) {
+		return;
+	}
 #endif
 	struct prop *chrprop = chr->prop;
 	struct prop *gunprop;
@@ -11376,6 +11455,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 
 	if (gunprop) {
 		bool firingthisframe = false;
+		bool railmiss = false; // MOD: sent wide of the player: a railing between
 		struct weaponobj *weapon = gunprop->weapon;
 		struct gset gset;
 		struct prop *targetprop = chrGetTargetProp(chr);
@@ -11567,7 +11647,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 				hitpos.z = gunpos.z + vector.z * 65536.0f;
 
 #ifdef PD_PHYSICS
-				if (drawnDownward) {
+				if (drawnDownward && !(targetprop && bgSeeThroughBetween(&gunpos, gunrooms, &targetprop->pos))) {
 					struct coord wall;
 					cdtypes &= ~CDTYPE_BG;
 					if (clipcheckSegment(&gunpos, &hitpos, 0, &wall, NULL)) {
@@ -11854,6 +11934,21 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 							}
 						}
 
+#ifndef PLATFORM_N64
+						// no hit on the player through a railing or catwalk (the miss is aimed below)
+						if (hitplayer) {
+
+							// from over the chr's own feet too, as a gun held
+							// close to a rail pokes out past it
+							struct coord held = { chrprop->pos.x, gunpos.y, chrprop->pos.z };
+
+							if (bgSeeThroughBetween(&gunpos, gunrooms, &targetprop->pos)
+									|| bgSeeThroughBetween(&held, chrprop->rooms, &targetprop->pos)) {
+								hitplayer = false;
+							}
+						}
+#endif
+
 						if (hitplayer) {
 							f32 damage = gsetGetDamage(&gset);
 							struct modelnode *node = NULL;
@@ -11898,6 +11993,61 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 							effective = false;
 						}
 					}
+
+#ifndef PLATFORM_N64
+					// Through a see-through railing or catwalk, a chr can't hit the player.
+					// The shot goes wide of them and lands on whatever is beyond (no
+					// sparks on the rail). Chrs hit each other through railings as normal
+					{
+						struct prop *victim = NULL;
+
+						if (hitprop && hitprop->type == PROPTYPE_PLAYER) {
+							victim = hitprop;
+						} else if (!hitprop && targetprop && targetprop->type == PROPTYPE_PLAYER) {
+							victim = targetprop;
+						}
+
+						if (victim) {
+							struct coord held = { chrprop->pos.x, gunpos.y, chrprop->pos.z };
+
+							if (bgSeeThroughBetween(&gunpos, gunrooms, &victim->pos)
+									|| bgSeeThroughBetween(&held, chrprop->rooms, &victim->pos)) {
+								const f32 dx = victim->pos.x - gunpos.x;
+								const f32 dz = victim->pos.z - gunpos.z;
+								const f32 flat = sqrtf(dx * dx + dz * dz);
+								const f32 side = ((rngRandom() & 1) ? 1.0f : -1.0f) * (60.0f + rngRandom() % 60);
+								struct coord wide = victim->pos;
+								f32 len;
+
+								if (flat > 1.0f) {
+									wide.x += -dz / flat * side;
+									wide.z += dx / flat * side;
+								} else {
+									wide.x += side;
+								}
+
+								wide.y += (f32) (rngRandom() % 80) - 20.0f;
+								wide.x -= gunpos.x;
+								wide.y -= gunpos.y;
+								wide.z -= gunpos.z;
+								len = sqrtf(wide.x * wide.x + wide.y * wide.y + wide.z * wide.z);
+
+								hitpos.x = gunpos.x + wide.x / len * 65536.0f;
+								hitpos.y = gunpos.y + wide.y / len * 65536.0f;
+								hitpos.z = gunpos.z + wide.z / len * 65536.0f;
+								hitsomething = false;
+								hitprop = NULL;
+								effective = true;
+								railmiss = true;
+
+								if (cdExamLos08(&gunpos, gunrooms, &hitpos, CDTYPE_BG | CDTYPE_DOORS, GEOFLAG_BLOCK_SHOOT) == CDRESULT_COLLISION) {
+									cdGetPos(&hitpos, __LINE__, "chraction.c");
+									hitsomething = true;
+								}
+							}
+						}
+					}
+#endif
 
 					if (effective) {
 						if (hitprop) {
@@ -11972,7 +12122,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 #ifndef PLATFORM_N64
 						// MOD: mods - by the function's explosive shells, as the player's shots go
 						// (prop.c): another game's guns have them too (GoldenEye X's Platinum Gun)
-						if (gsetGetWeaponFunction(&gset) && (gsetGetWeaponFunction(&gset)->flags & FUNCFLAG_EXPLOSIVESHELLS)) {
+						if (!railmiss && gsetGetWeaponFunction(&gset) && (gsetGetWeaponFunction(&gset)->flags & FUNCFLAG_EXPLOSIVESHELLS)) {
 #else
 						if (gset.weaponnum == WEAPON_PHOENIX && gset.weaponfunc == FUNC_SECONDARY) {
 #endif
@@ -14542,6 +14692,19 @@ bool chrGoPosUpdateLiftAction(struct chrdata *chr, u32 curpadflags, bool arg2, b
 						// Call the lift
 						chrOpenDoor(chr, &nextpad.pos);
 					}
+				} else if (g_Vars.stagenum == STAGE_DEFENSE && modRandomIsOn()
+						&& chr->liftaction == LIFTACTION_WAITINGFORLIFT
+						&& lift->levelcur == lift->levelaim
+						&& g_Vars.lvframe60 % 60 < g_Vars.lvupdate60) {
+					// A call can be refused while occupied. Retry from the landing
+					// without reversing a moving car or overriding a live rider.
+					for (s32 i = 0; i < ARRAYCOUNT(lift->doors); i++) {
+						struct doorobj *door = lift->doors[i];
+						if (door && door->base.prop && fabsf(door->base.prop->pos.y - chr->manground) < 180) {
+							doorCallLift(door->base.prop, false);
+							break;
+						}
+					}
 				}
 			} else {
 				// Enter lift
@@ -15456,6 +15619,13 @@ void chraTick(struct chrdata *chr)
 				case ACT_PATROL: chrTickPatrol(chr); pass = false; break;
 				}
 			} else {
+				// A player who cloaks is lost: stop aiming and firing at them
+				if ((chr->actiontype == ACT_ATTACK || chr->actiontype == ACT_ATTACKWALK)
+						&& chrPlayerIsCloakedFrom(chr, chrGetTargetProp(chr))) {
+					chrStopFiring(chr);
+					chrStop(chr);
+				}
+
 				switch (chr->actiontype) {
 				case ACT_STAND:           chrTickStand(chr);           break;
 				case ACT_KNEEL:           chrTickKneel(chr);           break;

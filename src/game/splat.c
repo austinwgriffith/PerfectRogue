@@ -4,6 +4,7 @@
 #include "game/smoke.h"
 #include "game/sparks.h"
 #include "game/bg.h"
+#include "game/camera.h"
 #include "game/propobj.h"
 #include "game/splat.h"
 #include "game/utils.h"
@@ -280,7 +281,6 @@ static void splatTickHeadshotDeath(struct prop *prop, bool isskedar)
 
 	// Run at the animation's pace, including when slow motion is active.
 	chr->act_die.nextheadshotsprayframe = frame + 6.0f;
-	if (chr->lastattacker && chrIsUsingPaintball(chr->lastattacker)) return;
 
 	const f32 angle = RANDOMFRAC() * 6.2831853f;
 	struct coord dir = { .x = cosf(angle), .y = -0.10f, .z = sinf(angle) };
@@ -438,6 +438,108 @@ s32 splatsCreate(s32 qty, f32 arg1, struct prop *prop, struct shotdata *shotdata
 #endif
 }
 
+#if VERSION != VERSION_JPN_FINAL && !defined(PLATFORM_N64)
+/**
+ * MOD: gore - a lift's floor is part of the lift, not of the level, so the level
+ * ray passes through it. Cast a downward splat at the lifts as well. On a hit
+ * nearer than [maxdistance], fills [out] with it.
+ *
+ * The test is done in world space with matrices of its own: a model's matrices
+ * are only usable while its frame is being made, and corpses' pools are laid
+ * outside that (they missed every lift).
+ */
+#define SPLAT_LIFTMATRICES 32
+#define SPLAT_LIFTRAISE 20.0f // a wound lying on the floor can be a little under it
+
+static bool splatFindLiftFloor(const struct shotdata *ray, f32 maxdistance, struct hit *out)
+{
+	static Mtxf matrices[SPLAT_LIFTMATRICES];
+	struct prop *lift;
+	bool found = false;
+	struct coord origin = ray->gunpos3d;
+	struct coord dir = ray->gundir3d;
+
+	if (dir.y > -0.5f) {
+		return false;
+	}
+
+	origin.y += SPLAT_LIFTRAISE;
+
+	for (lift = g_Vars.activeprops; lift; lift = lift->next) {
+		struct defaultobj *obj;
+		struct model *model;
+		struct modelnode *node = NULL;
+		Mtxf *oldmatrices;
+		Mtxf root;
+
+		if (lift->type != PROPTYPE_OBJ || !lift->obj || lift->obj->type != OBJTYPE_LIFT
+				|| fabsf(lift->pos.x - origin.x) > 800.0f
+				|| fabsf(lift->pos.z - origin.z) > 800.0f) {
+			continue;
+		}
+
+		obj = lift->obj;
+		model = obj->model;
+
+		if (!model || model->definition->nummatrices > SPLAT_LIFTMATRICES
+				|| (obj->hidden & OBJHFLAG_00001000)) {
+			continue;
+		}
+
+		mtx3ToMtx4(obj->realrot, &root);
+		mtx4SetTranslation(&lift->pos, &root);
+
+		oldmatrices = model->matrices;
+		model->matrices = matrices;
+		mtx4Copy(&root, &matrices[0]);
+
+		if (model->definition->nummatrices >= 2) {
+			struct modelrenderdata renderdata = {NULL, 1, 3};
+
+			renderdata.unk10 = matrices;
+			renderdata.unk00 = &root;
+			modelSetMatrices(&renderdata, model);
+		}
+
+		for (s32 i = 0; i < 64 && modelTestForHit(model, &origin, &dir, &node) > 0; i++) {
+			struct hitthing hitthing;
+			struct modelnode *hitnode;
+			struct coord pos;
+			struct coord normal;
+			s32 mtxindex;
+			f32 distance;
+
+			if (!func0f0849dc(model, node, &origin, &dir, &hitthing, &mtxindex, &hitnode)) {
+				continue;
+			}
+
+			mtx4TransformVec(&matrices[mtxindex], &hitthing.pos, &pos);
+			mtx4RotateVec(&matrices[mtxindex], &hitthing.unk0c, &normal);
+
+			if (pos.y > ray->gunpos3d.y + SPLAT_LIFTRAISE * 0.5f
+					|| fabsf(normal.y) <= 0.7f * sqrtf(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z)) {
+				continue;
+			}
+
+			distance = coordsGetDistance((struct coord *) &ray->gunpos3d, &pos);
+
+			if (distance < maxdistance) {
+				maxdistance = distance;
+				out->prop = lift;
+				out->pos = pos;
+				out->hitthing = hitthing;
+				out->mtxindex = mtxindex;
+				found = true;
+			}
+		}
+
+		model->matrices = oldmatrices;
+	}
+
+	return found;
+}
+#endif
+
 #if VERSION == VERSION_JPN_FINAL
 void splat0f149274(void)
 {
@@ -593,6 +695,25 @@ bool splat0f149274(f32 arg0, struct prop *chrprop, struct shotdata *shotdata, f3
 			}
 		}
 	}
+
+#ifndef PLATFORM_N64
+	{
+		// MOD: gore - blood on the floor of a lift, which travels with the lift
+		static struct hit lifthit;
+		const f32 reach = hasresult && spraydistance < maxdistance ? spraydistance : maxdistance;
+
+		if (splatFindLiftFloor(&stackshotdata, reach, &lifthit)) {
+			sp50c = &lifthit.hitthing.pos;
+			hitpos = &lifthit.pos;
+			sp504 = &lifthit.hitthing.unk0c;
+			objprop = lifthit.prop;
+			mtxindex = (s8)lifthit.mtxindex;
+			room = 1;
+			translucent = false;
+			hasresult = true;
+		}
+	}
+#endif
 
 	if (hasresult) {
 		struct splatdata splatdata;

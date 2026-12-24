@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "game/tiles.h"
 #include "game/modrun.h"
 #include "game/modoptions.h"
 #ifndef PLATFORM_N64
@@ -66,6 +67,13 @@
 s32 levelgenIsStage(s32 stagenum);         // levelgenstage.c
 #endif
 #include "ragdoll.h" // MOD: shots through light beams
+#include "ci_stairs.inc"
+#include "rescue_stairs.inc"
+#else
+#define ciStairsActive() false
+#define ciStairPortal(n, offset) ((void)0)
+#define ciOpenStairWall(room, gfx) ((void)0)
+#define ciDrawFlight(gdl) (gdl)
 #endif
 
 #define BGCMD_END                               0x00
@@ -1922,9 +1930,6 @@ void bgBuildTables(s32 stagenum)
 			numportals++;
 		}
 
-		g_BgNumPortalCameraCacheItems = numportals;
-		g_PortalCameraCache = mempAlloc(ALIGN16(g_BgNumPortalCameraCacheItems * sizeof(struct portalcamcacheitem)), MEMPOOL_STAGE);
-
 		// Iterate the portals and update their verticesoffset value. In
 		// storage, the g_BgPortals array is followed by vertice data, and each
 		// portal's verticesoffset value is an index into the vertice data.
@@ -1954,6 +1959,22 @@ void bgBuildTables(s32 stagenum)
 			offset += pvertices->count * 12;
 			offset += 4;
 		}
+
+		// Resolve file-relative command pointers before relocating portal vertices.
+		if (g_BgCommands != NULL) {
+			for (i = 0; g_BgCommands[i].type != BGCMD_END; i++) {
+				if (g_BgCommands[i].type == BGCMD_PORTALARG) {
+					g_BgCommands[i].param = bgFindPortalByVertices((void *)((intptr_t)g_BgPrimaryData - 0x0f000000 + g_BgCommands[i].param));
+				}
+			}
+		}
+
+		if (ciStairsActive()) {
+			ciStairPortal(numportals++, offset);
+		}
+
+		g_BgNumPortalCameraCacheItems = numportals;
+		g_PortalCameraCache = mempAlloc(ALIGN16(g_BgNumPortalCameraCacheItems * sizeof(struct portalcamcacheitem)), MEMPOOL_STAGE);
 
 		// Calculate g_RoomPortals: An array of portal numbers, ordered by room
 		// number ascending. Each room struct contains an index into this array
@@ -2090,14 +2111,6 @@ void bgBuildTables(s32 stagenum)
 
 		portal0f0b65a8(numportals);
 
-		if (g_BgCommands != NULL) {
-			for (i = 0; g_BgCommands[i].type != BGCMD_END; i++) {
-				if (g_BgCommands[i].type == BGCMD_PORTALARG) {
-					g_BgCommands[i].param = bgFindPortalByVertices((void *)((intptr_t)g_BgPrimaryData - 0x0f000000 + g_BgCommands[i].param));
-				}
-			}
-		}
-
 		for (i = 0; i < g_Vars.roomcount; i++) {
 			g_Rooms[i].flags = 0;
 			g_Rooms[i].snakecount = 0;
@@ -2166,6 +2179,12 @@ void bgBuildTables(s32 stagenum)
 			g_Rooms[r].bbmax[2] = *bboxptr + g_BgRooms[r].pos.z; bboxptr++;
 
 			if (1);
+
+			if (r == 65 && ciStairsActive()) {
+				g_Rooms[r].bbmin[0] = -2544;
+				g_Rooms[r].bbmax[1] = 600;
+				g_Rooms[r].bbmax[2] = -1568;
+			}
 
 			// Calculate centre
 			g_Rooms[r].centre.x = (g_Rooms[r].bbmin[0] + g_Rooms[r].bbmax[0]) / 2.0f;
@@ -2984,6 +3003,9 @@ Gfx *bgGetNextGdlInLayer(s32 roomnum, Gfx *start, u32 types)
 
 Vtx *bgFindVerticesForGdl(s32 roomnum, Gfx *gdl)
 {
+#ifndef PLATFORM_N64
+	if (gdl == ciFlight) return ciVerts;
+#endif
 	struct roomblock *block = g_Rooms[roomnum].gfxdata->blocks;
 	uintptr_t end = (uintptr_t)g_Rooms[roomnum].gfxdata->vertices;
 
@@ -3194,6 +3216,39 @@ void bgLoadRoom(s32 roomnum)
 		// Calculate the number of vertices and colours
 		g_Rooms[roomnum].gfxdata->numvertices = ((uintptr_t) g_Rooms[roomnum].gfxdata->colours - (uintptr_t) g_Rooms[roomnum].gfxdata->vertices) / sizeof(Vtx);
 		g_Rooms[roomnum].gfxdata->numcolours = ((uintptr_t) bgGetNextGdlInLayer(roomnum, 0, VTXBATCHTYPE_OPA | VTXBATCHTYPE_XLU) - (uintptr_t) g_Rooms[roomnum].gfxdata->colours) / sizeof(Col);
+
+		if (ciStairsActive()) ciOpenStairWall(roomnum, g_Rooms[roomnum].gfxdata);
+#ifndef PLATFORM_N64
+		if (roomnum == 100 && rescueStairsActive()) {
+			struct roomgfxdata *g = g_Rooms[roomnum].gfxdata;
+			if (g->numvertices == 408) {
+				Vtx *rail = g->vertices + 400;
+				const struct coord *origin = &g_BgRooms[100].pos;
+				if (rail[2].x + origin->x == 1450 && rail[2].z + origin->z == -7867
+						&& rail[3].z == rail[2].z && rail[0].z + origin->z == -6067) {
+					// Trim the UVs with the mesh to keep the post spacing.
+					int s = rail[0].s + (rail[2].s - rail[0].s) * (-6067 - RESCUE_DROP_RAIL_Z) / 1800;
+					rail[2].s = rail[3].s = s;
+					rail[2].z = rail[3].z = RESCUE_DROP_RAIL_Z - origin->z;
+				}
+			}
+		}
+		if (roomnum == 76 && rescueStairsActive()) {
+			// The end rail has its own textured quad, separate from the side rails.
+			struct roomgfxdata *g = g_Rooms[roomnum].gfxdata;
+			if (g->numvertices >= 366) {
+				Vtx *rail = g->vertices + 362;
+				struct coord *origin = &g_BgRooms[76].pos;
+				int i;
+				for (i = 0; i < 4; i++) {
+					if (rail[i].x + origin->x != (i < 2 ? -100 : -300)
+							|| rail[i].y + origin->y != (i == 0 || i == 3 ? -1517 : -1425)
+							|| rail[i].z + origin->z != -2850) break;
+				}
+				if (i == 4) rail[1] = rail[2] = rail[3] = rail[0];
+			}
+		}
+#endif
 
 		// Build arrays of pointers to gfx blocks and vtx blocks
 		numgdls = 0;
@@ -4094,6 +4149,7 @@ Gfx *bgRenderRoomOpaque(Gfx *gdl, s32 roomnum)
 	gdl = bgRenderRoomPass(gdl, roomnum, g_Rooms[roomnum].gfxdata->opablocks, true);
 #ifndef PLATFORM_N64
 	bgCullEndPass();
+	if (stairMeshInRoom(roomnum)) gdl = ciDrawFlight(gdl);
 #endif
 	gdl = lightsSetDefault(gdl);
 
@@ -4257,6 +4313,15 @@ void bgFindRoomVtxBatches(s32 roomnum)
 			}
 
 			batchindex += xlucount;
+#ifndef PLATFORM_N64
+			if (stairMeshInRoom(roomnum)) {
+				if (!ciBatchCount) {
+					if (roomnum == 113) rescueBuildFlight();
+					else ciBuildFlight();
+				}
+				batchindex += ciBatchCount;
+			}
+#endif
 
 #ifdef PLATFORM_N64
 			batches = memaAlloc((batchindex * sizeof(struct vtxbatch) + 0xf) & ~0xf);
@@ -4276,6 +4341,11 @@ void bgFindRoomVtxBatches(s32 roomnum)
 					gdl = bgGetNextGdlInLayer(roomnum, gdl, VTXBATCHTYPE_OPA);
 				}
 
+#ifndef PLATFORM_N64
+				if (stairMeshInRoom(roomnum)) {
+					batchindex = bgPopulateVtxBatchType(roomnum, batches, ciFlight, batchindex, ciVerts, VTXBATCHTYPE_OPA);
+				}
+#endif
 				if (xlucount) {
 					gdl = bgGetNextGdlInLayer(roomnum, NULL, VTXBATCHTYPE_XLU);
 
@@ -5431,6 +5501,7 @@ bool bgTestHitOnChr(struct model *model, struct coord *arg1, struct coord *arg2,
 }
 
 static bool g_BgShotPassGlass;
+static bool g_BgShotSeeXlu; // MOD: see-through - hit the XLU surfaces bullets pass, to know they are there
 void bgSetShotPassGlass(bool enabled) { g_BgShotPassGlass = enabled; }
 
 bool bgTestHitInVtxBatch(struct coord *arg0, struct coord *arg1, struct coord *arg2, struct vtxbatch *batch, s32 roomnum, struct hitthing *hitthing)
@@ -5475,6 +5546,10 @@ bool bgTestHitInVtxBatch(struct coord *arg0, struct coord *arg1, struct coord *a
 		numvertices--;
 	}
 
+#ifndef PLATFORM_N64
+	// Stair decals need vertex references relative to the start of this batch.
+	if (gdl == ciFlight) vtx = (Vtx *)((u8 *)ciVerts + (UNSEGADDR(iter->words.w1) & 0xffffff));
+#endif
 	lowestsqdist = MAXFLOAT;
 	hit = false;
 
@@ -5614,7 +5689,7 @@ bool bgTestHitInVtxBatch(struct coord *arg0, struct coord *arg1, struct coord *a
 											}
 
 #ifdef AVOID_UB
-											if (batch->type == VTXBATCHTYPE_XLU && texturenum >= 0 && g_Textures[texturenum].surfacetype == SURFACETYPE_DEFAULT) {
+											if (!g_BgShotSeeXlu && batch->type == VTXBATCHTYPE_XLU && texturenum >= 0 && g_Textures[texturenum].surfacetype == SURFACETYPE_DEFAULT) {
 #else
 											if (batch->type == VTXBATCHTYPE_XLU && g_Textures[texturenum].surfacetype == SURFACETYPE_DEFAULT) {
 #endif
@@ -5965,11 +6040,181 @@ bool bgTestHitInRoom(struct coord *frompos, struct coord *topos, s32 roomnum, st
 	return false;
 }
 
+#ifndef PLATFORM_N64
+#define BG_CUTOUT_TEXTURES 0x2000
+
+/**
+ * MOD: see-through - whether a texture is cut out: a good part of it clear, as
+ * a railing's or a grated floor's is. Read from the texture as loaded.
+ */
+static bool bgTextureIsCutout(s32 texturenum)
+{
+	static s8 known[BG_CUTOUT_TEXTURES]; // 0 not looked at, 1 cut out, -1 not
+	static s32 stage = -1;
+	struct tex *tex;
+	const u8 *palette = NULL;
+	s32 rowbytes, depth, len, x, y, clear = 0;
+
+	if (stage != g_Vars.stagenum) {
+		stage = g_Vars.stagenum;
+		memset(known, 0, sizeof(known));
+	}
+
+	if (texturenum < 0 || texturenum >= BG_CUTOUT_TEXTURES) {
+		return false;
+	}
+
+	if (known[texturenum]) {
+		return known[texturenum] > 0;
+	}
+
+	tex = texFindInPool(texturenum, NULL);
+
+	if (!tex || !tex->data || !tex->width || !tex->height) {
+		return false;
+	}
+
+	rowbytes = texGetSizeInBytes(tex, 0) * 8 / tex->height;
+
+	if (tex->lutmodeindex) {
+		texGetDepthAndSize(tex, &depth, &len);
+		palette = tex->data + len * 2;
+	}
+
+	for (y = 0; y < tex->height; y++) {
+		const u8 *row = tex->data + y * rowbytes;
+
+		for (x = 0; x < tex->width; x++) {
+			const u8 texel4 = tex->depth == G_IM_SIZ_4b ? (row[x / 2] >> ((x & 1) ? 0 : 4)) & 0xf : 0;
+			u8 alpha = 0xff;
+
+			if (palette) {
+				const s32 index = tex->depth == G_IM_SIZ_4b ? texel4 : row[x];
+
+				if (index <= tex->unk0a) {
+					// IA16 palettes are held alpha first, RGBA16 ones big-endian
+					alpha = (tex->lutmodeindex << G_MDSFT_TEXTLUT) == G_TT_IA16
+						? palette[index * 2] : ((palette[index * 2 + 1] & 1) ? 0xff : 0);
+				}
+			} else if (tex->gbiformat == G_IM_FMT_RGBA && tex->depth == G_IM_SIZ_16b) {
+				alpha = (row[x * 2 + 1] & 1) ? 0xff : 0;
+			} else if (tex->gbiformat == G_IM_FMT_RGBA && tex->depth == G_IM_SIZ_32b) {
+				alpha = row[x * 4 + 3];
+			} else if (tex->gbiformat == G_IM_FMT_IA && tex->depth == G_IM_SIZ_16b) {
+				alpha = row[x * 2 + 1];
+			} else if (tex->gbiformat == G_IM_FMT_IA && tex->depth == G_IM_SIZ_8b) {
+				alpha = (row[x] & 0xf) * 17;
+			} else if (tex->gbiformat == G_IM_FMT_IA && tex->depth == G_IM_SIZ_4b) {
+				alpha = (texel4 & 1) ? 0xff : 0;
+			}
+
+			if (alpha < 64) {
+				clear++;
+			}
+		}
+	}
+
+	// at least an eighth clear, and not nearly all of it
+	const s32 total = tex->width * tex->height;
+
+	known[texturenum] = clear * 8 >= total && clear * 20 <= total * 19 ? 1 : -1;
+
+	if (known[texturenum] > 0) {
+		sysLogPrintf(LOG_NOTE, "SEETHROUGH: texture 0x%x is cut out (%d of %d clear)", texturenum, clear, total);
+	}
+
+	return known[texturenum] > 0;
+}
+
+/**
+ * MOD: see-through - whether a hit on the rooms' drawing is a railing or a
+ * catwalk that can be seen through: cut out, not glass, and where the
+ * collision has a rail or a floor that lets bullets by
+ */
+static bool bgHitIsSeeThrough(const struct hitthing *hit)
+{
+	const s32 texturenum = hit->texturenum;
+	const bool flat = fabsf(hit->unk0c.y) >= fabsf(hit->unk0c.x)
+		&& fabsf(hit->unk0c.y) >= fabsf(hit->unk0c.z);
+
+	if (flat && tilesIsGrateAt(&hit->pos)) {
+		return true;
+	}
+
+	if (texturenum < 0 || texturenum >= NUM_TEXTURES
+			|| g_Textures[texturenum].surfacetype == SURFACETYPE_GLASS
+			|| g_Textures[texturenum].surfacetype == SURFACETYPE_GLASSXLU
+			|| !bgTextureIsCutout(texturenum)) {
+		return false;
+	}
+
+	return flat ? tilesIsOpenFloorAt(&hit->pos) : tilesIsRailAt(&hit->pos);
+}
+
+/**
+ * MOD: see-through - whether a railing or catwalk lies between two points
+ */
+bool bgSeeThroughBetween(struct coord *from, RoomNum *fromrooms, struct coord *to)
+{
+	RoomNum endrooms[8];
+	RoomNum rooms[32];
+	struct coord dir;
+	struct coord railpos;
+	bool found = false;
+	f32 len;
+
+	if (tilesRailHit(from, to, &railpos)) {
+		return true;
+	}
+
+	dir.x = to->x - from->x;
+	dir.y = to->y - from->y;
+	dir.z = to->z - from->z;
+	len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+
+	if (len < 1.0f) {
+		return false;
+	}
+
+	portal00018148(from, to, fromrooms, endrooms, rooms, ARRAYCOUNT(rooms) - 1);
+	g_BgShotSeeXlu = true;
+
+	for (s32 r = 0; rooms[r] != -1 && !found; r++) {
+		struct coord start = *from;
+		struct hitthing hit;
+
+		for (s32 i = 0; i < 8 && bgTestHitInRoom(&start, to, rooms[r], &hit); i++) {
+			const f32 along = ((hit.pos.x - from->x) * dir.x + (hit.pos.y - from->y) * dir.y
+					+ (hit.pos.z - from->z) * dir.z) / len;
+
+			if (along < 0.0f || along > len) {
+				break;
+			}
+
+			if (bgHitIsSeeThrough(&hit)) {
+				found = true;
+				break;
+			}
+
+			start.x = hit.pos.x + dir.x / len * 2.0f;
+			start.y = hit.pos.y + dir.y / len * 2.0f;
+			start.z = hit.pos.z + dir.z / len * 2.0f;
+		}
+	}
+
+	g_BgShotSeeXlu = false;
+
+	return found;
+}
+#endif
+
 /**
  * MOD: a player's shot against the rooms' drawing. GoldenEye's Facility has
  * railings that are drawn (so bgTestHitInRoom() hits them) but whose collision
  * (geo) lets a bullet through, as it does for NPCs. A hit that the collision
  * says nothing solid is under is skipped and the shot goes on from just past it.
+ * See-through grates (tilesIsGrateAt()) are skipped the same way, and so are
+ * Area 51 Rescue's railings (tilesIsRailAt()).
  */
 bool bgTestHitInRoomShot(struct coord *frompos, struct coord *topos, s32 roomnum, struct hitthing *hitthing)
 {
@@ -5998,7 +6243,22 @@ bool bgTestHitInRoomShot(struct coord *frompos, struct coord *topos, s32 roomnum
 			return false;
 		}
 
-		if (!facility || len < 1.0f || g_Vars.currentplayer == NULL || g_Vars.currentplayer->prop == NULL) {
+		bool grate = false;
+		bool seethrough = false;
+
+#ifndef PLATFORM_N64
+		// floor-like surfaces only, so a wall beside a grate still stops the shot
+		grate = fabsf(hitthing->unk0c.y) >= fabsf(hitthing->unk0c.x)
+			&& fabsf(hitthing->unk0c.y) >= fabsf(hitthing->unk0c.z)
+			&& tilesIsGrateAt(&hitthing->pos);
+
+		// railings: upright surfaces only, so the floor they stand on still stops it
+		grate = grate || (fabsf(hitthing->unk0c.y) < fabsf(hitthing->unk0c.x) + fabsf(hitthing->unk0c.z)
+				&& tilesIsRailAt(&hitthing->pos));
+		seethrough = !grate && bgHitIsSeeThrough(hitthing);
+#endif
+
+		if ((!facility && !grate && !seethrough) || len < 1.0f || g_Vars.currentplayer == NULL || g_Vars.currentplayer->prop == NULL) {
 			return true;
 		}
 
@@ -6006,7 +6266,7 @@ bool bgTestHitInRoomShot(struct coord *frompos, struct coord *topos, s32 roomnum
 		beyond.y = hitthing->pos.y + dir.y / len * 6.0f;
 		beyond.z = hitthing->pos.z + dir.z / len * 6.0f;
 
-		if (!cdTestLos03(frompos, g_Vars.currentplayer->prop->rooms, &beyond, CDTYPE_BG, GEOFLAG_BLOCK_SHOOT)) {
+		if (!grate && !cdTestLos03(frompos, g_Vars.currentplayer->prop->rooms, &beyond, CDTYPE_BG, GEOFLAG_BLOCK_SHOOT)) {
 			return true; // solid: a wall or floor
 		}
 

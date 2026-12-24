@@ -194,6 +194,8 @@ void ragdollOnChrKnockOut(struct chrdata *chr, struct coord *dir, s32 hitpart, s
 // chrTickDruggedComingUp(): the knockout fall starts; true if it's a ragdoll instead
 s32 ragdollOnKnockOutFall(struct chrdata *chr);
 // handInflictMeleeDamage(): a punch lands on a chr (Deadly Punch punches move bodies)
+void ragdollDismemberMelee(struct chrdata *chr, struct coord *dir);
+void ragdollNoteNpcShot(struct chrdata *chr, f32 distance);
 void ragdollOnChrPunched(struct chrdata *chr, s32 hitpart, struct coord *dir, struct gset *gset);
 
 

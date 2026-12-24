@@ -593,6 +593,8 @@ struct modrandomcivilian {
 	s32 nextthink60;
 	bool dead;
 	bool armed; // taken up arms: no longer wandering or surrendering
+	struct coord stuckpos; // where it was when it last made headway
+	s32 stucksince60;
 };
 static struct modrandomcivilian g_ModRandomCivilians[MODRANDOM_CIVILIAN_SLOTS]; // the last MODRANDOM_PURGE_SLOTS are the purge's
 static s32 g_ModRandomCivilianSpawn60;
@@ -2334,10 +2336,6 @@ static void modRandomRollIntroWeapons(void)
 			} while (g_ModRandomUtilityWeapon == g_ModRandomLastUtility && ++tries < 8);
 		} else {
 			g_ModRandomUtilityWeapon = utilities[modRandomBelow(&rng, ARRAYCOUNT(utilities))];
-		}
-		if (g_Vars.stagenum == STAGE_RESCUE) {
-			// Area 51: Rescue is played with a remote mine, whatever the roll
-			g_ModRandomUtilityWeapon = WEAPON_REMOTEMINE;
 		}
 		if (g_ModRandomStartingWeapon == WEAPON_NONE) {
 			g_ModRandomStartingWeapon = WEAPON_FALCON2;
@@ -4948,6 +4946,116 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 	}
 }
 
+/** A closed door a civilian cannot get through, however long it pushes. */
+static bool modRandomDoorStopsCivilian(struct doorobj *door)
+{
+	if (!door || !door->base.prop || !door->base.geoblock || !doorIsClosed(door)) {
+		return false;
+	}
+
+	return modSpawnDoorLocked(door)
+		|| (door->base.flags2 & OBJFLAG2_AICANNOTUSE)
+		|| ((door->base.hidden & OBJHFLAG_LIFTDOOR) && door->keyflags != 0)
+		|| !doorIsPadlockFree(door);
+}
+
+/** Whether walking straight from a to b passes through such a door. */
+static bool modRandomCivilianStepBlocked(const struct coord *a, const struct coord *b)
+{
+	const f32 sx = b->x - a->x;
+	const f32 sz = b->z - a->z;
+
+	for (s32 i = 0; i < g_ModRandomLists.numdoors; i++) {
+		struct doorobj *door = g_ModRandomLists.doors[i];
+
+		if (!modRandomDoorStopsCivilian(door)) {
+			continue;
+		}
+
+		const struct geoblock *geo = door->base.geoblock;
+
+		for (s32 v = 0; v < geo->header.numvertices; v++) {
+			const s32 w = (v + 1) % geo->header.numvertices;
+			const f32 ex = geo->vertices[w][0] - geo->vertices[v][0];
+			const f32 ez = geo->vertices[w][1] - geo->vertices[v][1];
+			const f32 denom = sx * ez - sz * ex;
+
+			if (fabsf(denom) < 0.001f) {
+				continue;
+			}
+
+			const f32 ox = geo->vertices[v][0] - a->x;
+			const f32 oz = geo->vertices[v][1] - a->z;
+			const f32 t = (ox * ez - oz * ex) / denom;
+			const f32 u = (ox * sz - oz * sx) / denom;
+
+			if (t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f) {
+				const f32 y = a->y + (b->y - a->y) * t;
+
+				// same storey only
+				if (y + 100.0f >= geo->ymin && y + 20.0f <= geo->ymax) {
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
+/** Whether the chr's route to a position runs through a door it cannot use. */
+static bool modRandomCivilianRouteBlocked(struct chrdata *chr, struct coord *pos, RoomNum *rooms)
+{
+	static struct waypoint *route[256];
+	struct waypoint *from = waypointFindClosestToPos(&chr->prop->pos, chr->prop->rooms);
+	struct waypoint *to = waypointFindClosestToPos(pos, rooms);
+	struct coord prev = chr->prop->pos;
+	s32 count;
+
+	if (!from || !to) {
+		return false;
+	}
+
+	navSetSeed(CHRNAVSEED(chr), CHRNAVSEED(chr));
+	count = navFindRoute(from, to, route, ARRAYCOUNT(route)) - 1;
+	navSetSeed(0, 0);
+
+	for (s32 i = 0; i < count && route[i]; i++) {
+		struct pad pad;
+
+		padUnpack(route[i]->padnum, PADFIELD_POS, &pad);
+
+		if (modRandomCivilianStepBlocked(&prev, &pad.pos)) {
+			return true;
+		}
+
+		prev = pad.pos;
+	}
+
+	return modRandomCivilianStepBlocked(&prev, pos);
+}
+
+/** Whether the waypoints a running chr has lined up go through such a door
+ * (a door locked since it set off, or a route dealt afresh on the way). */
+static bool modRandomCivilianNextStepsBlocked(struct chrdata *chr)
+{
+	struct coord prev = chr->prop->pos;
+
+	for (s32 i = chr->act_gopos.curindex; i < MAX_CHRWAYPOINTS && chr->act_gopos.waypoints[i]; i++) {
+		struct pad pad;
+
+		padUnpack(chr->act_gopos.waypoints[i]->padnum, PADFIELD_POS, &pad);
+
+		if (modRandomCivilianStepBlocked(&prev, &pad.pos)) {
+			return true;
+		}
+
+		prev = pad.pos;
+	}
+
+	return false;
+}
+
 /** Send a civilian to a distant escape pad, preferring the user's configured
  * Escape spawns and falling back to distant, reachable map waypoints. */
 static bool modRandomCivilianTryEscapePads(struct chrdata *chr,
@@ -4988,7 +5096,7 @@ static bool modRandomCivilianTryEscapePads(struct chrdata *chr,
 			continue;
 		}
 
-		padUnpack(padnum, PADFIELD_POS, &pad);
+		padUnpack(padnum, PADFIELD_POS | PADFIELD_ROOM, &pad);
 		dx = pad.pos.x - chr->prop->pos.x;
 		dz = pad.pos.z - chr->prop->pos.z;
 		if (dx * dx + dz * dz < minimum * minimum) {
@@ -5013,6 +5121,13 @@ static bool modRandomCivilianTryEscapePads(struct chrdata *chr,
 			if (pl > 1.0f && dl > 1.0f && (dx * px + dz * pz) / (pl * dl) > 0.35f) {
 				continue;
 			}
+		}
+
+		// never set off down a route with a locked door in it
+		RoomNum padrooms[2] = { pad.room, -1 };
+
+		if (modRandomCivilianRouteBlocked(chr, &pad.pos, padrooms)) {
+			continue;
 		}
 
 		if (chrGoToPad(chr, padnum, GOPOSFLAG_RUN)) {
@@ -5148,6 +5263,26 @@ static void modRandomTickCivilians(void)
 		if (chr->actiontype == ACT_SURRENDER) {
 			if (dx * dx + dy * dy + dz * dz < 800.0f * 800.0f) continue;
 			chrStand(chr);
+		}
+		// Running but getting nowhere for three seconds, or about to meet a
+		// locked door: give that up and go somewhere else
+		if (chr->actiontype == ACT_GOPOS && chr->liftaction == 0) {
+			const f32 mx = chr->prop->pos.x - civilian->stuckpos.x;
+			const f32 mz = chr->prop->pos.z - civilian->stuckpos.z;
+
+			if (mx * mx + mz * mz > 80.0f * 80.0f) {
+				civilian->stuckpos = chr->prop->pos;
+				civilian->stucksince60 = g_Vars.lvframe60;
+			}
+
+			if (g_Vars.lvframe60 - civilian->stucksince60 > TICKS(180)
+					|| modRandomCivilianNextStepsBlocked(chr)) {
+				chrStop(chr);
+				civilian->stucksince60 = g_Vars.lvframe60;
+			}
+		} else {
+			civilian->stuckpos = chr->prop->pos;
+			civilian->stucksince60 = g_Vars.lvframe60;
 		}
 		if (chr->actiontype != ACT_GOPOS) {
 			modRandomCivilianRunToEscape(chr, civilian);
@@ -5965,7 +6100,7 @@ static void modRandomPlanObjectives(void)
 	s32 wanted;
 	f32 ymin = 0.0f, ymax = 0.0f; // the height of the spots (Defection)
 	bool byheight = false;
-	s32 breakstep = -1; // the leg that is meant to double back (not on Defection, Investigation, GE Facility)
+	s32 breakstep = -1; // the leg that is meant to double back (not on Defection, Investigation, Villa, Escape, GE Facility or Aztec)
 	s32 i, j, step;
 	f32 maxD = 0.0f;
 	f32 minLeg;
@@ -6276,14 +6411,14 @@ static void modRandomPlanObjectives(void)
 	// Every map but Defection: the route is made to double back once. One leg, never
 	// the first, is chosen (seeded) to end somewhere that has to be reached over
 	// ground an earlier leg already covered, so the player has to turn around once.
-	// (Datadyne investigation, Carrington Villa and GoldenEye's Facility are laid out so that the turn-around leg is not wanted there)
+	// (Datadyne investigation, Carrington Villa, Area 51 Escape and GoldenEye's Facility and Aztec are laid out so that the turn-around leg is not wanted there)
 	bool noturnaround = mainGetStageNum() == STAGE_DEFECTION || mainGetStageNum() == STAGE_INVESTIGATION
-			|| mainGetStageNum() == STAGE_VILLA; // (Carrington Villa is long enough as it is)
+			|| mainGetStageNum() == STAGE_VILLA || mainGetStageNum() == STAGE_ESCAPE; // (Villa and Escape are long enough as they are)
 #ifndef PLATFORM_N64
 	{
 		const char *gename = gelevelsName(g_Vars.stagenum);
 
-		if (gename && strcmp(gename, "Facility") == 0) noturnaround = true;
+		if (gename && (strcmp(gename, "Facility") == 0 || strcmp(gename, "Aztec") == 0)) noturnaround = true;
 	}
 #endif
 	if (!noturnaround && wanted >= 2) {
@@ -11486,7 +11621,9 @@ static void modRandomTickArmedCivs(void)
 
 			f32 distance = chrGetSquaredDistanceToCoord(chr, &other->prop->pos);
 
-			if (distance < nearest) {
+			// pass over an enemy that is behind a locked door
+			if (distance < nearest
+					&& !modRandomCivilianRouteBlocked(chr, &other->prop->pos, other->prop->rooms)) {
 				target = other->prop;
 				nearest = distance;
 			}

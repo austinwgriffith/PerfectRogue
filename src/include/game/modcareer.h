@@ -185,7 +185,7 @@ bool modCareerLeaveToGauntletPage(void); // the closing screen's button: back to
 bool modCareerGauntletPageDue(void);
 void modCareerGauntletPageDone(void);
 bool modCareerSummaryTake(bool *won); // true once after a gauntlet ends: show its closing screen
-#define MODCAREER_SUMMARY_LINES 12
+#define MODCAREER_SUMMARY_LINES 13
 #define MODCAREER_SUMMARY_LINELEN 72
 #define MODCAREER_HITS_LINES 6
 #define MODCAREER_WEAPONS_LINES 6

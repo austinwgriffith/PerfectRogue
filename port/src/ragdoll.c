@@ -1802,7 +1802,8 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 	rd->muscletime = rdRollRange(g_RagdollMuscleTimeMin, g_RagdollMuscleTime);
 	rd->reflexstrength = rdRollRange(g_RagdollReflexStrengthMin, g_RagdollReflexStrength);
 	// No blend for a scripted death (its animation has played out), a knockout or a Deadly Punch kill
-	rd->blending = g_RagdollAnimBlend > 0 && (s32)(rngRandom() % 100) < g_RagdollAnimBlend && !g_RagdollSpecialDieEnd
+	s32 labMode = rd->skel->human && chr != g_RagdollCreatingPlayer && !knockout ? rdDeathLabMode() : 0;
+	rd->blending = (labMode || (g_RagdollAnimBlend > 0 && (s32)(rngRandom() % 100) < g_RagdollAnimBlend)) && !g_RagdollSpecialDieEnd
 		&& !g_RdCreatingKnockout && !cheatIsDeadlyPunch(gset);
 
 	// Killed in mid-air (feet at manground, the floor at ground): no blend,
@@ -1879,7 +1880,7 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		rd->canbrace = false;
 	}
 
-	if (limp) {
+	if (limp && !(labMode && rd->blending)) {
 		lifeless = (s32)(rngRandom() % 100) < g_RagdollHeadshotLifelessChance;
 		rd->powered = false;
 		rd->blending = false;
@@ -1888,6 +1889,7 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		rd->clutcharm = -1;
 	}
 
+	rdLabStart(rd, rd->blending ? labMode : 0, dir);
 	g_RagdollChangeSerial++;
 	g_RagdollNumUsed++;
 
@@ -1936,6 +1938,10 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		// With the animation blend the animation leads at first: the shot
 		// knocks its path back instead (decays), so the impact still shows
 		rdVecSet(rd->offvel, dir->x * (allspeed + hitspeed * 0.25f), 0.0f, dir->z * (allspeed + hitspeed * 0.25f));
+		if (labMode && rd->blending) {
+			// Keep the stance near its starting point during the short take.
+			rdVecScale(rd->offvel, 0.22f, rd->offvel);
+		}
 
 		// MOD: gore - the headshot twitch. Stock snaps a shot head's neck
 		// (chrFlinchHead()), which the ragdoll's pose replaces the moment the
@@ -2602,7 +2608,7 @@ static void ragdollTickAll(void)
 {
 	RD_CRASHCTX("tick", -1, -1);
 	f32 joints[PDPHYS_MAX_RAGDOLL_PARTS][16];
-	const f32 timescale = RD_MAX(0.25f, RD_MIN(g_RagdollTimeScale, 1.0f));
+	const f32 timescale = rdDeathLabMode() ? 1.0f : RD_MAX(0.25f, RD_MIN(g_RagdollTimeScale, 1.0f));
 	f32 dt = g_Vars.lvupdate60freal / 60.0f * timescale;
 	s32 i;
 
@@ -3672,6 +3678,7 @@ s32 ragdollIsAnyPieceOnScreen(struct chrdata *chr, f32 size) { return false; }
 s32 ragdollHasCutPieces(struct chrdata *chr) { return false; }
 s32 ragdollWantPlayerBody(void) { return false; }
 void ragdollShotgunVolleyBegin(void) {}
+void ragdollNoteNpcShot(struct chrdata *chr, f32 distance) {}
 void ragdollShotgunPellet(void) {}
 void ragdollShotgunPelletHit(struct chrdata *chr, s32 hitpart, struct coord *dir, struct gset *gset, f32 distance) {}
 void ragdollShotgunVolleyEnd(void) {}

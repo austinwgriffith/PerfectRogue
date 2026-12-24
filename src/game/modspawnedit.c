@@ -814,10 +814,52 @@ static void modSpawnEditModelMake(s32 index)
 	s32 head;
 	s32 i;
 
+	if (spawn->room <= 0 || spawn->room >= g_Vars.roomcount) return;
+
+	// Reuse an out-of-range marker of the same kind. Custom character skin
+	// palettes live in the stage pool even after chrRemove, so recreating
+	// these while touring the editor eventually starves room textures.
 	for (i = 0; i < MODSPAWN_MODELS; i++) {
-		if (g_ModSpawnModels[i].id == 0) {
+		struct modspawnmodel *idle = &g_ModSpawnModels[i];
+		struct prop *candidate = idle->prop;
+		if (!idle->id && idle->kind == spawn->kind && !idle->obj && candidate
+				&& candidate->chr && candidate->chr->chrnum == idle->chrnum
+				&& candidate->chr->model) {
+			modSpawnEditDisplayPos(index, &pos);
+			struct coord feet = pos;
+			feet.y += 50.0f - MODSPAWN_LIFT;
+			RoomNum targetrooms[] = {spawn->room, -1};
+			chrMoveToCheckedPos(candidate->chr, &feet, targetrooms, spawn->angle);
+			propEnable(candidate);
+			modSpawnEditNoCollide(candidate);
+			chrSetLookAngle(candidate->chr, spawn->angle);
+			idle->id = spawn->id;
+			idle->pos = pos;
+			return;
+		}
+	}
+
+	// Leave space for the map's remaining textures and placement previews.
+	// The editor can request 800 characters, including custom heads whose
+	// allocations cannot be reclaimed until the next stage.
+	u32 spare = mempGetPoolFree(MEMPOOL_STAGE, MEMBANK_ONBOARD)
+		+ mempGetPoolFree(MEMPOOL_STAGE, MEMBANK_EXPANSION);
+	if (spare < 4 * 1024 * 1024) return;
+
+	for (i = 0; i < MODSPAWN_MODELS; i++) {
+		if (g_ModSpawnModels[i].id == 0 && !g_ModSpawnModels[i].prop) {
 			model = &g_ModSpawnModels[i];
 			break;
+		}
+	}
+	// A changed mix of marker kinds can need a different model at the cap.
+	if (!model) {
+		for (i = 0; i < MODSPAWN_MODELS; i++) {
+			if (!g_ModSpawnModels[i].id) {
+				model = &g_ModSpawnModels[i];
+				modSpawnEditModelKill(model);
+				break;
+			}
 		}
 	}
 
@@ -1011,7 +1053,13 @@ static void modSpawnEditTickModels(void)
 		}
 
 		if (!keep) {
-			modSpawnEditModelKill(model);
+			if (!model->obj && model->prop && model->prop->chr
+					&& model->prop->chr->chrnum == model->chrnum && model->prop->chr->model) {
+				model->id = 0;
+				propDisable(model->prop);
+			} else {
+				modSpawnEditModelKill(model);
+			}
 		}
 	}
 
@@ -3267,7 +3315,9 @@ static s32 modSpawnConfigAppendPads(const struct modspawn *spawns, s32 count)
 	const s32 oldnum = g_PadsFile->numpads;
 	const u32 headflags = PADFLAG_UPALIGNTOY; // up is Y, the look is stored
 	const size_t each = 32;                   // header, position, look, padded
-	size_t end = (u8 *)&g_PadOffsets[oldnum] - (u8 *)g_StageSetup.padfiledata;
+	// After adding route pads the offsets may live in a separate allocation.
+	// Only the header and the pad records below need copying from the file.
+	size_t end = sizeof(*g_PadsFile);
 	size_t at;
 	u8 *buf;
 	u16 *offsets;

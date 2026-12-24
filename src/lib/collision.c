@@ -2250,6 +2250,11 @@ static f32 cdFindGroundInfoAtCylAip(struct coord *pos, f32 radius, RoomNum *room
 
 	if (floorcol) {
 		cdGetFloorCol(geo, floorcol);
+#ifndef PLATFORM_N64
+		if (g_Vars.stagenum == STAGE_DEFENSE && sp72 && sp72->room == 65) {
+			*floorcol = ciStairFloorColour(geo, ground, *floorcol);
+		}
+#endif
 	}
 
 	if (floortype) {

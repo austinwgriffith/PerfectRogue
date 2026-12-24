@@ -1155,6 +1155,54 @@ static s32 modAlarmAppendPads(const struct coord *pts, const RoomNum *ptrooms, s
 	return oldnum;
 }
 
+// Append links to the existing waypoint and group lists for a new staircase.
+static s32 *ciExtendList(s32 *list, int first, int count)
+{
+	int n = 0;
+	while (list[n] != -1) n++;
+	s32 *out = mempAlloc(ALIGN16((n+count+1)*sizeof(*out)), MEMPOOL_STAGE);
+	memcpy(out, list, n*sizeof(*out));
+	for (int i = 0; i < count; i++) out[n+i] = first+i;
+	out[n+count] = -1;
+	return out;
+}
+
+static void stairRoute(int from, int to, const struct coord *points, const RoomNum *rooms, int count, int split)
+{
+	struct waypoint *old = g_StageSetup.waypoints;
+	struct waygroup *groups = g_StageSetup.waygroups;
+	int n = 0, start = -1, end = -1;
+	if (!old || !groups || !g_PadsFile) return;
+	for (; old[n].padnum >= 0; n++) {
+		if (old[n].padnum == from) start = n;
+		if (old[n].padnum == to) end = n;
+	}
+	if (start < 0 || end < 0) return;
+	int low = old[start].groupnum, high = old[end].groupnum;
+	if (low == high) return;
+	int first = modAlarmAppendPads(points, rooms, count);
+	if (first < 0) return;
+	struct waypoint *path = mempAlloc(ALIGN16((n+count+1)*sizeof(*path)), MEMPOOL_STAGE);
+	memcpy(path, old, n*sizeof(*path));
+	path[n+count] = old[n];
+	s32 *edges = mempAlloc(ALIGN16(count*3*sizeof(*edges)), MEMPOOL_STAGE);
+	for (int i = 0; i < count; i++) {
+		padSetFlag(first+i, PADFLAG_AIWALKDIRECT);
+		edges[0] = i ? n+i-1 : start;
+		edges[1] = i+1 < count ? n+i+1 : end;
+		edges[2] = -1;
+		path[n+i] = (struct waypoint){first+i, edges, i < split ? low : high, -1};
+		edges += 3;
+	}
+	path[start].neighbours = ciExtendList(old[start].neighbours,n,1);
+	path[end].neighbours = ciExtendList(old[end].neighbours,n+count-1,1);
+	groups[low].waypoints = ciExtendList(groups[low].waypoints,n,split);
+	groups[high].waypoints = ciExtendList(groups[high].waypoints,n+split,count-split);
+	groups[low].neighbours = ciExtendList(groups[low].neighbours,high,1);
+	groups[high].neighbours = ciExtendList(groups[high].neighbours,low,1);
+	g_StageSetup.waypoints = path;
+}
+
 /**
  * Adds `count` places to the arrays modAlarmBuildPadWaypoints() builds its
  * graph from, after the `n` already there. Their pad numbers (`spots`) are
@@ -1393,6 +1441,22 @@ void modAlarmBuildPadWaypoints(void)
 	u64 started;
 
 	g_ModAlarmPadGraph = false;
+	if (ciStairsActive()) {
+		static const struct coord points[] = {
+			{.x=-1630,.y=35,.z=-1971}, {.x=-1750,.y=35,.z=-2068},
+			{.x=-2025,.y=35,.z=-1929}, {.x=-2292,.y=198,.z=-1786},
+			{.x=-2550,.y=360,.z=-1647}
+		};
+		static const RoomNum rooms[] = {65,65,65,65,68};
+		stairRoute(43,105,points,rooms,ARRAYCOUNT(points),3);
+	} else if (rescueStairsActive()) {
+		static const struct coord points[] = {
+			{.x=672,.y=-1415,.z=-10392}, {.x=1032,.y=-1215,.z=-10392},
+			{.x=1428,.y=-1015,.z=-10392}
+		};
+		static const RoomNum rooms[] = {113,113,113};
+		stairRoute(402,425,points,rooms,ARRAYCOUNT(points),2);
+	}
 
 	// For a Randomizer run's landings and guards, and for a match's
 	// simulants, who route between waypoints and with none stood where they

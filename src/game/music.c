@@ -12,6 +12,7 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "gemusic.h"
+#include "system.h"
 #endif
 
 #define FADETYPE_STOP  0
@@ -184,6 +185,17 @@ s32 musicGetChannelByTrackType(s32 tracktype)
 
 void musicQueueStartEvent(u32 tracktype, u32 tracknum, f32 arg2, u16 volume)
 {
+#ifndef PLATFORM_N64
+	// Death and cutscene tracks can override the music volume with SFX volume.
+	if (tracktype != TRACKTYPE_AMBIENT && sysArgCheck("--death-lab")) {
+		static bool logged;
+		if (!logged) {
+			sysLogPrintf(LOG_NOTE, "Death Lab: music muted, ambient tracks enabled");
+			logged = true;
+		}
+		return;
+	}
+#endif
 	if (!g_SndDisabled) {
 		g_MusicEventQueue[g_MusicEventQueueLength].tracktype = tracktype;
 		g_MusicEventQueue[g_MusicEventQueueLength].tracknum = tracknum;

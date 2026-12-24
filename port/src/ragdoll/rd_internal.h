@@ -757,6 +757,8 @@ void ragdollGrabTick(void);
 
 // ragdoll/testspawn.c
 void ragdollTestSpawnTick(void);
+s32 rdDeathLabMode(void);
+void rdLabStart(struct ragdoll *rd, s32 mode, const struct coord *dir);
 
 /* ---- shared inline helpers that need struct ragdoll ---- */
 

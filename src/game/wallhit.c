@@ -1135,6 +1135,14 @@ void wallhitCreateWith20Args(struct coord *relpos, struct coord *arg1, struct co
 			struct doorobj *door = objprop->door;
 			struct coord sp84;
 			struct coord sp78;
+			Mtxf liftmtx;
+
+			// MOD: gore - a lift's floor gets pools laid while the model's matrices
+			// aren't usable (splat.c): only the scale is wanted here, so take its own
+			if (obj->type == OBJTYPE_LIFT) {
+				mtx3ToMtx4(obj->realrot, &liftmtx);
+				mtx = &liftmtx;
+			}
 
 			if (obj->type == OBJTYPE_DOOR && (door->doorflags & DOORFLAG_FLIP)) {
 				sp1d0.x = -1.0f * sp1d0.x;

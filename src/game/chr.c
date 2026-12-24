@@ -4034,6 +4034,17 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 	}
 
 	chrGetBloodColour(chr->bodynum, spec, NULL);
+
+	// MOD: paintball - the bruises are paint, one colour for each chr
+	if (g_Vars.currentplayer->prop && chrIsUsingPaintball(g_Vars.currentplayer->prop->chr)) {
+		static const u8 paints[6][3] = { {0xc0, 0, 0}, {0, 0xc0, 0}, {0, 0, 0xc0}, {0xc0, 0xc0, 0}, {0xc0, 0, 0xc0}, {0, 0xc0, 0xc0} };
+		const u8 *paint = paints[(u32) chr->chrnum % 6];
+
+		spec[0] = paint[0];
+		spec[1] = paint[1];
+		spec[2] = paint[2];
+	}
+
 	chr0f0246e4(spec);
 #ifdef PD_MODS
 	if (!modaioNoPropFade()) // MOD: All in One - its arenas' characters don't fade with distance
@@ -4479,10 +4490,7 @@ void chrEmitSparks(struct chrdata *chr, struct prop *prop, s32 hitpart, struct c
 	struct prop *chrprop = chr->prop;
 	s32 race;
 
-	if (chrIsUsingPaintball(chr2)) {
-		sparksCreate(chrprop->rooms[0], chrprop, coord, coord2, 0, SPARKTYPE_PAINT);
-		return;
-	}
+	// MOD: paintball - hits spark as they do without it (sparks.c colours the blood)
 
 	if (chrGetShield(chr) > 0.0f && !CHRARMOUR(chr)) { // MOD: mods - (another game's armour: as no shield)
 		sparksCreate(chrprop->rooms[0], chrprop, coord, coord2, 0, SPARKTYPE_DEFAULT);
@@ -4556,7 +4564,6 @@ void chrShotBlood(struct chrdata *victim, struct prop *victimprop, struct coord 
 	f32 len;
 
 	if (victim == NULL || victimprop == NULL || victimprop->chr != victim || victim->noblood
-			|| (attacker && chrIsUsingPaintball(attacker))
 			|| chrGetShield(victim) > 0) {
 		return;
 	}
@@ -5906,9 +5913,8 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 						darker = false;
 					}
 
-					if (!chrIsUsingPaintball(g_Vars.currentplayer->prop->chr)) {
-						chrBruise(hit->model, hit->hitpart, hit->bboxnode, &sp5c);
-					}
+					// MOD: paintball - bruised as without it (painted where drawn)
+					chrBruise(hit->model, hit->hitpart, hit->bboxnode, &sp5c);
 
 					if (hit->hitpart == HITPART_HEAD) {
 						splatsCreateForChrHeadshot(prop, shotdata, &sp98, &hitpos, darker, 0, g_Vars.currentplayer->prop->chr);

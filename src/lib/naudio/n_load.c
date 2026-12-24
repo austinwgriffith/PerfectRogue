@@ -7,6 +7,61 @@
 
 Acmd *_decodeChunk(Acmd *ptr, N_PVoice *f, s32 tsam, s32 nbytes, s16 outp, s16 inp, u32 flags);
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: outCount samples of an uncompressed (AL_RAW16_WAVE) sound. Perfect
+ * Dark's banks have none, so its player only decodes ADPCM, but GoldenEye's
+ * music has one: the bass of Control and about twenty more of its tracks.
+ */
+static Acmd *n_alRaw16Pull(N_PVoice *f, s16 *outp, s32 outCount, Acmd *ptr)
+{
+	const s32 numsamples = f->dc_table->len / 2;
+	s32 op;
+
+	// where the ADPCM decoder's first sample goes: the resampler writes just
+	// before its input
+	*outp += ADPCMFSIZE << 1;
+	op = *outp;
+
+	while (outCount > 0) {
+		const bool looped = f->dc_loop.count != 0
+			&& f->dc_loop.end > f->dc_loop.start
+			&& f->dc_loop.end <= numsamples;
+		s32 count;
+
+		if (looped && f->dc_sample >= (s32)f->dc_loop.end) {
+			f->dc_sample = f->dc_loop.start;
+
+			// -1 is loop forever
+			if (f->dc_loop.count != -1) {
+				f->dc_loop.count--;
+			}
+
+			continue;
+		}
+
+		count = MIN(outCount, (looped ? (s32)f->dc_loop.end : numsamples) - f->dc_sample);
+
+		if (count <= 0) {
+			// past the end
+			aClearBuffer(ptr++, op, outCount << 1);
+			break;
+		}
+
+		aLoadRaw16Impl((const void *)(f->dc_dma)((intptr_t)f->dc_table->base + (f->dc_sample << 1),
+					count << 1, f->dc_dmaState), op, count);
+
+		f->dc_sample += count;
+		op += count << 1;
+		outCount -= count;
+	}
+
+	f->dc_first = 0;
+
+	return ptr;
+}
+#endif
+
 Acmd *n_alAdpcmPull(N_PVoice *filter, s16 *outp, s32 outCount, Acmd *p)
 {
 	Acmd *ptr = p;
@@ -33,10 +88,18 @@ Acmd *n_alAdpcmPull(N_PVoice *filter, s16 *outp, s32 outCount, Acmd *p)
 	inp = N_AL_DECODER_IN;
 
 #ifndef PLATFORM_N64
+	if (f->dc_table && f->dc_table->type == AL_RAW16_WAVE) {
+		return n_alRaw16Pull(f, outp, outCount, ptr);
+	}
+
 	// MOD: a voice whose wave has no codebook (a sound the bank being played
 	// does not have, as GoldenEye's music bank can give a stock sequence) is
 	// silent; the mixer would copy from address 8 and take the game down
 	if (!f->dc_table || !f->dc_table->waveInfo.adpcmWave.book) {
+		// cleared: the buffer still has the last voice's samples in it, and
+		// they would be played again at this one's pitch
+		*outp += ADPCMFSIZE << 1;
+		aClearBuffer(ptr++, *outp, outCount << 1);
 		return ptr;
 	}
 #endif
