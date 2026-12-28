@@ -1791,7 +1791,13 @@ static void modRunAddThrowable(s32 weaponnum, s32 count)
 	s32 ammo = bgunGetAmmoTypeForWeapon(weaponnum, FUNC_PRIMARY);
 	s32 current = bgunGetReservedAmmoCount(ammo);
 	invGiveSingleWeapon(weaponnum);
-	bgunSetAmmoQuantity(ammo, current + count);
+	count += current;
+
+	if (count > bgunGetCapacityByAmmotype(ammo)) {
+		count = bgunGetCapacityByAmmotype(ammo);
+	}
+
+	bgunSetAmmoQuantity(ammo, count);
 }
 
 /**
@@ -1808,7 +1814,8 @@ void modRunGiveStartingGrenades(void)
 	}
 
 	g_ModRunStartThrowable = throwable;
-	modRunAddThrowable(throwable, MODRUN_START_THROWABLES);
+	modRunAddThrowable(throwable, throwable == WEAPON_GRENADE && modCareerHasPerm(MODCAREER_PERM_GRENADES)
+			? MODCAREER_MASTER_GRENADES : MODRUN_START_THROWABLES);
 	modRunAddThrowable(WEAPON_COMBATKNIFE, MODRUN_START_KNIVES);
 
 	if (modCareerHasPerm(MODCAREER_PERM_KNIFE)) {
@@ -1819,6 +1826,12 @@ void modRunGiveStartingGrenades(void)
 			bgunGetAmmoCount(bgunGetAmmoTypeForWeapon(throwable, FUNC_PRIMARY)),
 			bgunGetAmmoCount(bgunGetAmmoTypeForWeapon(WEAPON_COMBATKNIFE, FUNC_PRIMARY)));
 #endif
+}
+
+/** Grenade Master taken this mission, after the usual grenades were dealt: the rest of the 8. */
+void modRunTopUpGrenades(void)
+{
+	modRunAddThrowable(WEAPON_GRENADE, MODCAREER_MASTER_GRENADES - MODRUN_START_THROWABLES);
 }
 
 /** Knife Expert: the knives are topped up to the most the player can hold. */

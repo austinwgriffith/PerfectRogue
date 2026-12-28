@@ -2866,6 +2866,105 @@ static bool modAlarmPosNearOtherGuard(const struct coord *pos)
 	return false;
 }
 
+#ifndef PLATFORM_N64
+#define MODALARM_SPREAD_MIN 600.0f // the least gap between two hunters' spots, before the gap is given up
+
+/** The distance to the nearest living hunter on this floor, or a huge number. */
+static f32 modAlarmOtherGuardDist(const struct coord *pos)
+{
+	f32 best = 1e30f;
+	s32 i;
+
+	for (i = 0; i < MODALARM_MAXGUARDS; i++) {
+		struct modalarmguard *guard = &g_ModAlarmGuards[i];
+		f32 dx, dy, dz, d;
+
+		if (!modAlarmGuardIsValid(guard) || modAlarmGuardIsDead(guard)) continue;
+
+		dx = pos->x - guard->chr->prop->pos.x;
+		dy = pos->y - guard->chr->prop->pos.y;
+		dz = pos->z - guard->chr->prop->pos.z;
+
+		if (dy >= 300.0f || dy <= -300.0f) continue; // another floor
+
+		d = dx * dx + dz * dz;
+		if (d < best) best = d;
+	}
+
+	return sqrtf(best);
+}
+
+/**
+ * Where a punishment guard comes in: every spot is looked at, not a dozen drawn
+ * blind. (Punishment guards only: the regular waves keep the blind draw, as
+ * the user asked on 2026-12-27.)
+ *
+ * The draw spent its tries on spots within 15 m of the player, which on a
+ * compact map are most of them, and the few left were turned down for being
+ * near a hunter already out, so sixteen of these took nearly two minutes to
+ * arrive (Sewers, 2026-12-27). A spot must be 15 m to 45 m from the player, off screen and not
+ * behind them. Of those, one at random from the best kind there is: 18 m from
+ * every other hunter, then 6 m, then any. One behind the player is taken only
+ * when no hunter is left alive and there is no other.
+ *
+ * avoid: the spots this guard has already been refused at.
+ */
+static struct waypoint *modAlarmPickPunishmentWaypoint(struct waypoint **avoid, s32 numavoid)
+{
+	struct waypoint *chosen[4] = { NULL, NULL, NULL, NULL };
+	s32 count[4] = { 0, 0, 0, 0 };
+	s32 numlist;
+	struct waypoint *list = modSpawnConfigHunters(&numlist);
+	const bool nonealive = modAlarmGetAliveCount() == 0;
+	s32 i, k;
+
+	if (!list) {
+		list = g_StageSetup.waypoints;
+		numlist = g_ModAlarmNumWaypoints;
+	}
+
+	for (i = 0; i < numlist; i++) {
+		struct waypoint *waypoint = &list[i];
+		struct pad pad;
+		RoomNum rooms[2];
+		f32 dist;
+		s32 kind;
+
+		for (k = 0; k < numavoid && avoid[k] != waypoint; k++) {}
+
+		if (k < numavoid) continue;
+
+		padUnpack(waypoint->padnum, PADFIELD_POS | PADFIELD_ROOM, &pad);
+
+		if (modAlarmNearestPlayer(&pad.pos, &dist) < 0) return NULL;
+
+		if (dist < MODALARM_MINDIST || dist > MODALARM_MAXDIST || chrIsPosNearPlayer(&pad.pos)) continue;
+
+		rooms[0] = pad.room;
+		rooms[1] = -1;
+
+		if (pad.room <= 0 || pad.room >= g_Vars.roomcount || !chrIsPosOffScreen(&pad.pos, rooms)) continue;
+
+		if (modAlarmPosIsBehindPlayer(&pad.pos)) {
+			if (!nonealive) continue;
+			kind = 3;
+		} else {
+			const f32 gap = modAlarmOtherGuardDist(&pad.pos);
+
+			kind = gap >= MODALARM_SPREAD_DIST ? 0 : gap >= MODALARM_SPREAD_MIN ? 1 : 2;
+		}
+
+		if (rngRandom() % ++count[kind] == 0) chosen[kind] = waypoint;
+	}
+
+	for (i = 0; i < 4; i++) {
+		if (chosen[i]) return chosen[i];
+	}
+
+	return NULL;
+}
+#endif
+
 static bool modAlarmSpawnOne(const void *tmpl)
 {
 	const bool hunter = modRandomHasReinforcements();
@@ -2880,6 +2979,14 @@ static bool modAlarmSpawnOne(const void *tmpl)
 	s32 behind = 0;
 	s32 spread = 0;
 	s32 bodynum, headnum = -1;
+#ifndef PLATFORM_N64
+	// a punishment guard's spot is picked from all there are (not the hate wave's)
+	const bool pickspot = hunter && g_ModAlarmSpawningPunishment && !g_ModAlarmSpawningHate;
+	struct waypoint *avoid[MODALARM_TRIES_MAX];
+	s32 numavoid = 0;
+#else
+	const bool pickspot = false;
+#endif
 
 	if (hunter && g_ModAlarmSpawningHate) {
 		// MOD: the hate wave is made of co-op partners, turned against the player
@@ -2929,8 +3036,16 @@ static bool modAlarmSpawnOne(const void *tmpl)
 			s32 numhunters;
 			struct waypoint *hunters = modSpawnConfigHunters(&numhunters);
 
-			waypoint = hunters ? &hunters[rngRandom() % numhunters]
-					: &g_StageSetup.waypoints[rngRandom() % g_ModAlarmNumWaypoints];
+			if (pickspot) {
+				waypoint = modAlarmPickPunishmentWaypoint(avoid, numavoid);
+
+				if (waypoint == NULL) break; // nowhere now: it tries again in half a second
+
+				if (numavoid < MODALARM_TRIES_MAX) avoid[numavoid++] = waypoint;
+			} else {
+				waypoint = hunters ? &hunters[rngRandom() % numhunters]
+						: &g_StageSetup.waypoints[rngRandom() % g_ModAlarmNumWaypoints];
+			}
 #else
 			waypoint = &g_StageSetup.waypoints[rngRandom() % g_ModAlarmNumWaypoints];
 #endif
@@ -2968,7 +3083,7 @@ static bool modAlarmSpawnOne(const void *tmpl)
 		// Not where the player has just been, nor on the way back to the
 		// objective they finished: a hunter there arrives at their back. The
 		// spot is not one of the attempts, up to a limit.
-		if (hunter && !modRunIsOn() && behind < MODALARM_BEHIND_TRIES && modAlarmPosIsBehindPlayer(&pad.pos)) {
+		if (hunter && !pickspot && !modRunIsOn() && behind < MODALARM_BEHIND_TRIES && modAlarmPosIsBehindPlayer(&pad.pos)) {
 			behind++;
 			attempt--;
 			continue;
@@ -2976,7 +3091,7 @@ static bool modAlarmSpawnOne(const void *tmpl)
 #endif
 
 		// Hunters do not bunch up where they arrive: not near one already out.
-		if (hunter && !modRunIsOn() && spread < MODALARM_SPREAD_TRIES && modAlarmPosNearOtherGuard(&pad.pos)) {
+		if (hunter && !pickspot && !modRunIsOn() && spread < MODALARM_SPREAD_TRIES && modAlarmPosNearOtherGuard(&pad.pos)) {
 			spread++;
 			attempt--;
 			continue;
@@ -3095,8 +3210,8 @@ static bool modAlarmSpawnOne(const void *tmpl)
 
 #ifndef PLATFORM_N64
 	if (g_ChrSpawnTrace) {
-		sysLogPrintf(LOG_NOTE, "alarm: no place for a guard this time: of %d waypoints tried, %d too near, %d too far, %d in view or blocked, %d with no route to the player, %d behind the player skipped, %d near another hunter skipped",
-				g_ModAlarmTriesNow, toonear, toofar, refused, unreachable, behind, spread);
+		sysLogPrintf(LOG_NOTE, "alarm: no place for a %s this time: of %d waypoints tried, %d too near, %d too far, %d in view or blocked, %d with no route to the player, %d behind the player skipped, %d near another hunter skipped",
+				pickspot ? "punishment guard" : "guard", attempt, toonear, toofar, refused, unreachable, behind, spread);
 	}
 #endif
 
@@ -3653,7 +3768,7 @@ void modAlarmTick(void)
 	g_ModAlarmTriesNow = MIN(MODALARM_TRIES_MAX, MODALARM_TRIES + alive / 8);
 
 	// MOD: a wave in progress carries on (see modAlarmDealWave)
-	if (modRandomHasReinforcements() && g_ModAlarmWaveLeft > 0 && g_ModAlarmPunishmentPending <= 0) {
+	if (modRandomHasReinforcements() && g_ModAlarmWaveLeft > 0) {
 		modAlarmDealWave(alive, maxalive, interval60);
 		return;
 	}
@@ -3684,27 +3799,31 @@ void modAlarmTick(void)
 
 	// Penalty guards get twelve extra live slots above the normal wave cap.
 	// Blocked spawns/full pools retain the debt rather than shrinking a wave.
-	if (g_ModAlarmPunishmentPending > 0 && modRandomHasReinforcements()) {
-		const struct modalarmtemplate *tmpl;
-		s32 limit = MIN(g_ModAlarmReserve, maxalive + 12);
-		if (alive >= limit || g_Vars.lvframe60 < g_ModAlarmPunishmentNext60) return;
+	// The regular waves keep their own time meanwhile: this used to return
+	// here, which stopped them until the last penalty guard was in.
+	if (g_ModAlarmPunishmentPending > 0 && modRandomHasReinforcements()
+			&& alive < MIN(g_ModAlarmReserve, maxalive + 12)
+			&& g_Vars.lvframe60 >= g_ModAlarmPunishmentNext60) {
 		g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(30);
+
 		if (chrsGetNumFree() < 3) {
 			modAlarmRetireOldest();
-			return;
-		}
-		tmpl = modAlarmUsesTemplates() ? modAlarmChooseTemplate() : NULL;
-		if (modAlarmUsesTemplates() && !tmpl) return;
-		g_ModAlarmSpawningPunishment = true;
-		if (modAlarmSpawnOne(tmpl)) {
-			g_ModAlarmPunishmentPending--;
-			g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(60);
+		} else {
+			const struct modalarmtemplate *tmpl = modAlarmUsesTemplates() ? modAlarmChooseTemplate() : NULL;
+
+			if (!modAlarmUsesTemplates() || tmpl) {
+				g_ModAlarmSpawningPunishment = true;
+				if (modAlarmSpawnOne(tmpl)) {
+					alive++;
+					g_ModAlarmPunishmentPending--;
+					g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(60);
 #ifndef PLATFORM_N64
-			sysLogPrintf(0, "civilian: punishment guard arrived (%d pending)", g_ModAlarmPunishmentPending);
+					sysLogPrintf(0, "civilian: punishment guard arrived (%d pending)", g_ModAlarmPunishmentPending);
 #endif
+				}
+				g_ModAlarmSpawningPunishment = false;
+			}
 		}
-		g_ModAlarmSpawningPunishment = false;
-		return;
 	}
 
 	if (alive >= maxalive) {

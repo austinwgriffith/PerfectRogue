@@ -5714,7 +5714,17 @@ bool aiChrSetInvincible(void)
 	u8 *cmd = g_Vars.ailist + g_Vars.aioffset;
 	struct chrdata *chr = chrFindById(g_Vars.chrdata, cmd[2]);
 
-	if (chr && chr->prop && chr->prop->type == PROPTYPE_PLAYER) {
+	// The game's scripts only do this as they end the mission: Chicago's lift,
+	// G5's exit, Villa's cellar and so on, on every map. It also turns off every
+	// pickup (propsTestForPickup()) until the level is over, which a generated
+	// mission or a run never lets a script bring about (aiEndLevel()): the player
+	// was left unhurtable and unable to pick anything up for the rest of it.
+	if (chr && chr->prop && chr->prop->type == PROPTYPE_PLAYER
+#ifndef PLATFORM_N64
+			&& !modRandomIsOn()
+			&& !modRunIsOn()
+#endif
+			) {
 		u32 prevplayernum = g_Vars.currentplayernum;
 		u32 playernum = playermgrGetPlayerNumByProp(chr->prop);
 		setCurrentPlayerNum(playernum);

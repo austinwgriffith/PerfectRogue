@@ -499,12 +499,14 @@ static s32 g_ModRandomNumObjectives;
 static u32 g_ModRandomShieldPaid; // objectives already paid their quarter shield
 static s32 g_ModRandomAnnouncedObjective;
 static struct modrandomtarget *g_ModRandomTargets;
+static s32 g_ModRandomNumTargets;
 #ifndef PLATFORM_N64
 static s32 g_ModRandomPlanPad[64]; // v22 route: the pad of each objective, in order (MODRANDOM_PLAN_MAXOBJ)
 static s32 g_ModRandomPlanCount;
 static bool g_ModRandomPlanned; // the route has been planned (or tried) this level
 static s32 g_ModRandomPlanPool[40]; // the spots the planner chose from (MODRANDOM_PLAN_MAXCANDS): where a refused objective can move to
 static s32 g_ModRandomPlanPoolCount;
+static bool g_ModRandomPlanToppedUp; // the guard sites were too few: the pool has other spots of the level too
 static s32 g_ModRandomBadPads[64]; // spots an objective was taken off for having no path to the player (or being underground)
 static s32 g_ModRandomNumBadPads;
 
@@ -526,8 +528,52 @@ static void modRandomPadMarkBad(s32 padnum)
 	}
 }
 
+/*
+ * dataDyne Central: Defection is a tower. Its objectives go one way, down the
+ * building or up it, and nothing may send the player back: not the plan, not
+ * the search that stands in for a refused spot, not the laptop at the end.
+ * Spots on different floors are apart, however near each other in plan.
+ */
+#define MODRANDOM_TOWER_GAP   220.0f // this far apart in height is another floor
+#define MODRANDOM_TOWER_SLACK 150.0f // a spot may be this much the wrong way (steps, a raised floor)
+static s32 g_ModRandomTowerDir; // +1 up the building, -1 down it, 0 no order (every other level)
+static bool g_ModRandomTowerAnyOrder; // the last resort of the search: any spot rather than none
+
+static bool modRandomIsTower(void)
+{
+	return mainGetStageNum() == STAGE_DEFECTION;
+}
+
+static bool modRandomTowerApart(f32 y1, f32 y2)
+{
+	return modRandomIsTower() && fabsf(y1 - y2) > MODRANDOM_TOWER_GAP;
+}
+
+/** True when a spot for this objective would turn the route round. */
+static bool modRandomTowerOutOfOrder(const struct modrandomtarget *target, f32 y)
+{
+	const s32 index = target - g_ModRandomTargets;
+
+	if (g_ModRandomTowerDir == 0 || g_ModRandomTowerAnyOrder) return false;
+
+	// not back past the one before...
+	if (index > 0 && target[-1].spawned
+			&& (y - target[-1].spawnpos.y) * g_ModRandomTowerDir < -MODRANDOM_TOWER_SLACK) return true;
+
+	// ...nor on past the one after
+	if (index + 1 < g_ModRandomNumTargets && target[1].plannedpad >= 0 && g_PadsFile
+			&& target[1].plannedpad < g_PadsFile->numpads) {
+		struct pad pad;
+
+		padUnpack(target[1].plannedpad, PADFIELD_POS, &pad);
+
+		if ((pad.pos.y - y) * g_ModRandomTowerDir < -MODRANDOM_TOWER_SLACK) return true;
+	}
+
+	return false;
+}
+
 #endif
-static s32 g_ModRandomNumTargets;
 static s32 g_ModRandomAllyProfiles[MODRANDOM_MAX_ALLIES];
 static s32 *g_ModRandomGuardIds;
 static u8 *g_ModRandomGuardPending;
@@ -3351,11 +3397,13 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 	s32 wanted;
 	s32 i;
 
-	if (lists->numchrs <= 0) {
+	// A mission always gets the objectives it asks for, whatever guards the
+	// stage has (see the stand-in rows below)
+	if (lists->numchrs <= 0 && !modRandomSequential()) {
 		return;
 	}
 
-	candidates = modRandomAlloc(lists->numchrs, sizeof(*candidates));
+	candidates = modRandomAlloc(lists->numchrs + MODRANDOM_MAXOBJECTIVES, sizeof(*candidates));
 	if (candidates == NULL) {
 		return;
 	}
@@ -3470,10 +3518,10 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 				numcandidates, asked, used, numbadspot, numsamepad);
 	}
 
-	if (numcandidates == 0) {
+	if (numcandidates == 0 && !modRandomSequential()) {
 		return;
 	}
-	if (modRandomHasReinforcements() && spawnpad >= 0) {
+	if (modRandomHasReinforcements() && spawnpad >= 0 && numcandidates > 0) {
 		// An objective guard stands at least 20 metres (2000 units) from where
 		// the player starts. Farthest first; the near ones are dropped, except
 		// that a map with fewer than two far guards keeps its two farthest.
@@ -3588,13 +3636,56 @@ static void modRandomPrepareKillTargets(struct modrandomlists *lists, s32 spawnp
 		numcandidates -= numallies;
 	}
 
+	// Fewer usable guard sites than objectives asked for (G5 Building had 3 for
+	// 5): the count is not cut. An objective of these missions is not a guard of
+	// the stage, she is made during play on a spot the route planner picks, and
+	// it finds more spots when the guards' own are few. The row is only where
+	// her team and look are written down, so a stand-in that is in no list does.
+	if (modRandomSequential()) {
+		const s32 asked = modCareerIsOn() ? modCareerKillObjectives() : 3;
+		const struct packedchr *model = numcandidates > 0 ? candidates[0] : NULL;
+		s32 added = 0;
+
+		for (i = 0; !model && i < lists->numchrs; i++) {
+			const struct packedchr *row = lists->chrs[i];
+
+			if (row->chrnum >= 0 && row->team != TEAM_00 && !(row->team & (TEAM_01 | TEAM_ALLY | TEAM_NONCOMBAT))) model = row;
+		}
+
+		while (numcandidates < asked && added < MODRANDOM_MAXOBJECTIVES) {
+			struct packedchr *extra = modRandomAlloc(1, sizeof(*extra));
+
+			if (!extra) break;
+
+			if (model) {
+				*extra = *model;
+			} else {
+				memset(extra, 0, sizeof(*extra));
+				extra->team = TEAM_ENEMY;
+				extra->padnum = spawnpad >= 0 ? spawnpad : 0;
+			}
+
+			extra->chrnum = -1;
+			candidates[numcandidates++] = extra;
+			added++;
+		}
+
+		if (added > 0) {
+			sysLogPrintf(0, "randomizer: objective sites: %d objectives added without a guard site, for %d in all", added, numcandidates);
+		}
+	}
+
+	if (numcandidates == 0) {
+		return;
+	}
+
 	if (modRandomIsEndless()) {
 		wanted = numcandidates;
 	} else if (modRandomGetVersion() >= 14) {
 		// Cassandra missions name three distinct guards, or all candidates on
 		// a stage with fewer than three eligible hostiles.
-		// A gauntlet asks for two on its first mission and five on its last
-		// (modcareer.c); a mission with fewer eligible guards gets what it has.
+		// A gauntlet asks for two on its first mission and five from its seventh
+		// on (modcareer.c); the stand-ins above make sure it gets them.
 		const s32 asked = modCareerIsOn() ? modCareerKillObjectives() : 3;
 
 		wanted = numcandidates < asked ? numcandidates : asked;
@@ -4106,8 +4197,11 @@ void modRandomRoll(s32 stagenum)
 	g_ModRandomCivilianWaypoints = -1;
 #ifndef PLATFORM_N64
 	g_ModRandomPlanned = false;
+	g_ModRandomTowerDir = 0;
+	g_ModRandomTowerAnyOrder = false;
 	g_ModRandomPlanCount = 0;
 	g_ModRandomPlanPoolCount = 0;
+	g_ModRandomPlanToppedUp = false;
 	g_ModRandomNumBadPads = 0;
 	memset(g_ModRandomGuaranteedPlaced, 0, sizeof(g_ModRandomGuaranteedPlaced));
 	g_ModRandomGuaranteedTicks = 0;
@@ -5690,6 +5784,7 @@ static bool modRandomPadUsedByEarlier(const struct modrandomtarget *target, s32 
 		f32 dx, dz;
 
 		if (other == target || !other->spawned) continue;
+		if (other->padnum != padnum && modRandomTowerApart(pos->y, other->spawnpos.y)) continue;
 
 		dx = pos->x - other->spawnpos.x;
 		dz = pos->z - other->spawnpos.z;
@@ -5754,6 +5849,7 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 		}
 #ifndef PLATFORM_N64
 		if (!g_ModRandomAllowReuse && modRandomPadUsedByEarlier(target, padnum, &candidate.pos)) continue;
+		if (modRandomTowerOutOfOrder(target, candidate.pos.y)) continue;
 #endif
 		const f32 dx = candidate.pos.x - playerpos->x;
 		const f32 dz = candidate.pos.z - playerpos->z;
@@ -5762,7 +5858,11 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 		// included. A spot the user marked may be nearer than the stock sites'
 		// 800, but not right beside the start they paired it with.
 		const f32 mindist = authored ? MODRANDOM_TARGET_MINDIST_MARKED : MODRANDOM_TARGET_MINDIST;
-		if (dx * dx + dz * dz < mindist * mindist
+		if ((dx * dx + dz * dz < mindist * mindist
+#ifndef PLATFORM_N64
+					&& !modRandomTowerApart(candidate.pos.y, playerpos->y)
+#endif
+					)
 				|| gapSquared < minGapSquared || gapSquared >= maxGapSquared) continue;
 
 		struct prop *prop;
@@ -5827,7 +5927,7 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
  */
 #define MODRANDOM_PLAN_MAXOBJ         64
 #define MODRANDOM_PLAN_MAXCANDS       40
-#define MODRANDOM_PLAN_MAXPOOL        160
+#define MODRANDOM_PLAN_MAXPOOL        400
 #define MODRANDOM_PLAN_MAXWAYPOINTS   20000
 #define MODRANDOM_PLAN_BEAM           8
 #define MODRANDOM_PLAN_STREAM         0x504c414e // "PLAN"
@@ -5845,6 +5945,7 @@ static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f3
 #define MODRANDOM_PLAN_FLOOR_BONUS    12000.0f // dataDyne Central: a spot on a floor no earlier objective is on
 #define MODRANDOM_PLAN_FLOOR_GAP      220.0f // spots this far apart in height are on different floors
 #define MODRANDOM_PLAN_MAXFLOORS      30
+#define MODRANDOM_PLAN_FLOOR_PACE     3000.0f // dataDyne Central: cost per floor off an even spread over the floors
 
 struct modplancand {
 	s32 padnum;
@@ -6004,14 +6105,14 @@ static void modRandomPlanAddCandidate(struct modplancand *cands, s32 *count, s32
 	}
 
 	if ((pad.pos.x - start->x) * (pad.pos.x - start->x) + (pad.pos.z - start->z) * (pad.pos.z - start->z)
-			< mindist * mindist) return;
+			< mindist * mindist && !modRandomTowerApart(pad.pos.y, start->y)) return;
 
 	// two guard posts on the same spot are one spot
 	for (i = 0; i < *count; i++) {
 		f32 dx = pad.pos.x - cands[i].pos.x;
 		f32 dz = pad.pos.z - cands[i].pos.z;
 
-		if (dx * dx + dz * dz < 300.0f * 300.0f) return;
+		if (dx * dx + dz * dz < 300.0f * 300.0f && !modRandomTowerApart(pad.pos.y, cands[i].pos.y)) return;
 	}
 
 	rooms[0] = pad.room;
@@ -6098,8 +6199,6 @@ static void modRandomPlanObjectives(void)
 	s32 pool = 0;
 	s32 k = 0;
 	s32 wanted;
-	f32 ymin = 0.0f, ymax = 0.0f; // the height of the spots (Defection)
-	bool byheight = false;
 	s32 breakstep = -1; // the leg that is meant to double back (not on Defection, Investigation, Villa, Escape, GE Facility or Aztec)
 	s32 i, j, step;
 	f32 maxD = 0.0f;
@@ -6110,6 +6209,7 @@ static void modRandomPlanObjectives(void)
 	const f32 coverscale = arena ? MODRANDOM_PLAN_ARENA_COVER : 1.0f;
 	const f32 legscale = arena ? MODRANDOM_PLAN_ARENA_LEG : 1.0f;
 	s32 nfloors = 0;
+	s32 startfloor = 0;
 	s32 floordir = 0; // dataDyne Central: +1 bottom to top, -1 top to bottom, 0 no order
 	s32 curn = 0;
 	s32 startnode;
@@ -6121,8 +6221,10 @@ static void modRandomPlanObjectives(void)
 	s32 reachablecells = 0;
 
 	g_ModRandomPlanned = true;
+	g_ModRandomTowerDir = 0;
 	g_ModRandomPlanCount = 0;
 	g_ModRandomPlanPoolCount = 0;
+	g_ModRandomPlanToppedUp = false;
 
 	if (!wps || !g_ModRandomReached || !g_PadsFile || !g_Vars.bond || !g_Vars.bond->prop
 			|| g_ModRandomNumTargets <= 0 || customLevelsIsMeridian(mainGetStageNum())) {
@@ -6233,6 +6335,14 @@ static void modRandomPlanObjectives(void)
 			modRandomPlanAddCandidate(cands, &pool, num, padnum, false, &start);
 		}
 
+		// The tower needs a choice of spots on every floor to keep going one
+		// way, and the posts above are few: the config's Guard spawns too.
+		if (modRandomIsTower()) {
+			for (i = 0; i < modSpawnConfigCount(MODSPAWN_GUARD); i++) {
+				modRandomPlanAddCandidate(cands, &pool, num, modSpawnConfigPad(MODSPAWN_GUARD, i), false, &start);
+			}
+		}
+
 		startrooms[0] = g_Vars.bond->prop->rooms[0];
 		startrooms[1] = -1;
 		startwp = waypointFindClosestToPos(&start, startrooms);
@@ -6257,6 +6367,60 @@ static void modRandomPlanObjectives(void)
 	}
 
 	pool = k;
+
+	// Too few spots for this many objectives: the config's Guard spawns, then
+	// any place guards walk (the waypoints), in a seeded order, that passes the
+	// same checks (on a floor, room to stand, reachable from the start). Not a
+	// doorway, and not a lift or the place to wait for one.
+	if (pool < g_ModRandomNumTargets * 2) {
+		const s32 before = pool;
+		const s32 numguard = modSpawnConfigCount(MODSPAWN_GUARD);
+		const s32 numextra = numguard + num;
+		const s32 enough = MIN(g_ModRandomNumTargets * 4, MODRANDOM_PLAN_MAXCANDS);
+		s32 *order = malloc(numextra * sizeof(*order));
+		struct modrandomstream extrarng;
+
+		modRandomOpen(&extrarng, MODRANDOM_PLAN_STREAM, 1);
+
+		for (i = 0; order && i < numextra; i++) order[i] = i;
+
+		for (i = 0; order && i < numextra && pool < enough; i++) {
+			// the Guard spawns are drawn first, the waypoints after them
+			const s32 end = i < numguard ? numguard : numextra;
+			const s32 was = pool;
+			s32 padnum, tmp;
+
+			j = i + modRandomBelow(&extrarng, end - i);
+			tmp = order[i];
+			order[i] = order[j];
+			order[j] = tmp;
+
+			if (order[i] < numguard) {
+				padnum = modSpawnConfigPad(MODSPAWN_GUARD, order[i]);
+			} else {
+				struct pad pad;
+
+				if (dist[order[i] - numguard] >= 1e29f) continue;
+
+				padnum = wps[order[i] - numguard].padnum;
+				padUnpack(padnum, PADFIELD_FLAGS, &pad);
+
+				if (pad.flags & (PADFLAG_HASBBOXDATA | PADFLAG_AIWAITLIFT | PADFLAG_AIONLIFT
+						| PADFLAG_AIDROP | PADFLAG_AICROUCH | PADFLAG_AIDUCK)) continue;
+			}
+
+			if (modSpawnConfigIsPadOfKind(MODSPAWN_OBJECTIVE, padnum)) continue;
+
+			modRandomPlanAddCandidate(cands, &pool, num, padnum, false, &start);
+
+			if (pool > was && dist[cands[pool - 1].wp] >= 1e29f) pool--;
+		}
+
+		free(order);
+		g_ModRandomPlanToppedUp = pool > before;
+		sysLogPrintf(0, "randomizer: objective plan: only %d spots for %d objectives, %d more found around the level",
+				before, g_ModRandomNumTargets, pool - before);
+	}
 
 	if (pool < 1) {
 		sysLogPrintf(0, "randomizer: objective plan: nothing to walk to from the start, objectives spawn the old way");
@@ -6298,11 +6462,10 @@ static void modRandomPlanObjectives(void)
 			cands[i].floor = j;
 		}
 
-		// The route runs floor by floor in one direction: bottom to top if the
-		// player starts on the bottom floor, else top to bottom. The start's
-		// floor is the one whose spots' heights it is nearest.
+		// The route runs floor by floor in one direction from the start: the way
+		// that has more floors to visit. The start's floor is the one whose
+		// spots' heights it is nearest.
 		if (nfloors >= 2) {
-			s32 startfloor = 0;
 			f32 bestgap = 1e30f;
 
 			for (j = 0; j < nfloors; j++) {
@@ -6314,10 +6477,19 @@ static void modRandomPlanObjectives(void)
 				}
 			}
 
-			floordir = startfloor == 0 ? 1 : -1;
+			floordir = nfloors - 1 - startfloor > startfloor ? 1 : -1;
+			g_ModRandomTowerDir = floordir;
+
+			for (j = 0; j < nfloors; j++) {
+				s32 spots = 0;
+
+				for (i = 0; i < pool; i++) spots += cands[i].floor == j;
+
+				sysLogPrintf(0, "randomizer: objective plan: floor %d, heights %.0f to %.0f: %d spots", j + 1, lo[j], hi[j], spots);
+			}
 
 			sysLogPrintf(0, "randomizer: objective plan: dataDyne Central has %d floors among its %d spots, start on floor %d, route %s",
-					nfloors, pool, startfloor + 1, floordir > 0 ? "bottom to top" : "top to bottom");
+					nfloors, pool, startfloor + 1, floordir > 0 ? "going up" : "going down");
 		} else {
 			sysLogPrintf(0, "randomizer: objective plan: dataDyne Central has %d floors among its %d spots", nfloors, pool);
 		}
@@ -6335,10 +6507,18 @@ static void modRandomPlanObjectives(void)
 		if (nfloors >= 2) {
 			s32 f;
 
+			// in a seeded order first, or it is the same few on each floor every time
+			for (i = firstfree; i < pool - 1; i++) {
+				j = i + modRandomBelow(&rng, pool - i);
+				struct modplancand tmp = cands[i];
+				cands[i] = cands[j];
+				cands[j] = tmp;
+			}
+
 			for (f = 0; f < nfloors; f++) {
 				s32 kept = 0;
 
-				for (i = firstfree; i < pool && kept < 3; i++) {
+				for (i = firstfree; i < pool && kept < 3 && firstfree < MODRANDOM_PLAN_MAXCANDS; i++) {
 					if (cands[i].floor == f) {
 						struct modplancand tmp = cands[firstfree];
 						cands[firstfree] = cands[i];
@@ -6394,19 +6574,6 @@ static void modRandomPlanObjectives(void)
 	// How far apart the objectives are to be: a leg (the walk from one to the
 	// next) at least this long, as the crow flies at least minSep. Both are a
 	// share of the level's reach, so a big level spreads them wider.
-	// dataDyne Central: the objectives are spread by height, not by how far the walk
-	// is. Height along the route (0 at the floor it begins on, the building's whole
-	// height at the far end) is spaced evenly across the objectives.
-	if (floordir != 0 && k > 0) {
-		ymin = ymax = cands[0].pos.y;
-
-		for (i = 1; i < k; i++) {
-			if (cands[i].pos.y < ymin) ymin = cands[i].pos.y;
-			if (cands[i].pos.y > ymax) ymax = cands[i].pos.y;
-		}
-
-		byheight = ymax - ymin > 1.0f;
-	}
 
 	// Every map but Defection: the route is made to double back once. One leg, never
 	// the first, is chosen (seeded) to end somewhere that has to be reached over
@@ -6457,7 +6624,9 @@ static void modRandomPlanObjectives(void)
 		s32 numkids = 0;
 		s32 relax;
 		const f32 pace = maxD * (step + 1) / wanted;
-		const f32 heightpace = wanted > 1 ? (ymax - ymin) * step / (wanted - 1) : 0.0f;
+		// the floor (counted from the start's, the way the route goes) an even spread is on by now
+		const f32 floorpace = wanted > 1 && floordir != 0
+			? (f32)(floordir > 0 ? nfloors - 1 - startfloor : startfloor) * step / (wanted - 1) : 0.0f;
 
 		for (relax = 0; relax < 3 && numkids == 0; relax++) {
 			s32 p;
@@ -6479,13 +6648,25 @@ static void modRandomPlanObjectives(void)
 					// dataDyne Central: floors in order (the first on the end floor
 					// the route starts from); only the last resort breaks the order
 					if (floordir != 0 && relax < 2 && cands[c].floor >= 0) {
-						if (st->count == 0) {
-							if (relax == 0 && cands[c].floor != (floordir > 0 ? 0 : nfloors - 1)) continue;
-						} else {
-							const s32 lastfloor = cands[st->seq[st->count - 1]].floor;
+						const f32 lasty = st->count == 0 ? start.y : cands[st->seq[st->count - 1]].pos.y;
+						s32 ahead = 0;
+						s32 c2;
 
-							if (lastfloor >= 0 && (cands[c].floor - lastfloor) * floordir < 0) continue;
+						if (st->count == 0) {
+							if ((cands[c].floor - startfloor) * floordir < 0) continue;
+							if (relax == 0 && cands[c].floor != startfloor) continue;
+						} else if ((cands[c].pos.y - lasty) * floordir < -MODRANDOM_TOWER_SLACK) {
+							continue;
 						}
+
+						// and not so far along that too few spots are left
+						// ahead for the objectives still to come
+						for (c2 = 0; c2 < k; c2++) {
+							if (c2 != c && !(st->used & ((u64)1 << c2))
+									&& (cands[c2].pos.y - cands[c].pos.y) * floordir >= -MODRANDOM_TOWER_SLACK) ahead++;
+						}
+
+						if (ahead < wanted - step - 1) continue;
 					}
 
 					leg = dist[(size_t)srcrow * num + cands[c].wp];
@@ -6530,9 +6711,9 @@ static void modRandomPlanObjectives(void)
 					jitter = (f32)(modRandomNext(&rng) & 0xffff) / 65535.0f * MODRANDOM_PLAN_JITTER;
 					cost = st->cost + legscale * leg * (1.0f + jitter)
 							+ (step == breakstep && !relax ? -MODRANDOM_PLAN_BACKTRACK : MODRANDOM_PLAN_BACKTRACK) * linear * over
-							+ MODRANDOM_PLAN_PACE * linear * (byheight
-								? fabsf((floordir > 0 ? cands[c].pos.y - ymin : ymax - cands[c].pos.y) - heightpace)
-								: fabsf(dist[cands[c].wp] - pace))
+							+ (floordir != 0
+								? MODRANDOM_PLAN_FLOOR_PACE * fabsf((f32)((cands[c].floor - startfloor) * floordir) - floorpace)
+								: MODRANDOM_PLAN_PACE * linear * fabsf(dist[cands[c].wp] - pace))
 							+ (leg < minLeg ? MODRANDOM_PLAN_SHORTLEG * (minLeg - leg) : 0.0f)
 							- MODRANDOM_PLAN_COVER * coverscale * MODRANDOM_PLAN_CELL * newcells
 							- (cands[c].authored ? MODRANDOM_PLAN_AUTHORED_BONUS : 0.0f)
@@ -6637,8 +6818,8 @@ static void modRandomPlanObjectives(void)
 				g_ModRandomTargets[i].plannedpad = cand->padnum;
 			}
 
-			sysLogPrintf(0, "randomizer: objective plan: %d: pad %d (%s) room %d, leg %.0f, backtrack %.0f, %d new areas, %.0f from the start",
-					i + 1, cand->padnum, cand->authored ? "marked" : "guard post",
+			sysLogPrintf(0, "randomizer: objective plan: %d: pad %d (%s) height %.0f room %d, leg %.0f, backtrack %.0f, %d new areas, %.0f from the start",
+					i + 1, cand->padnum, cand->authored ? "marked" : "guard post", cand->pos.y,
 					modRandomPadRoom(cand->padnum), cur[best].leg[i], cur[best].over[i], cur[best].covers[i], dist[cand->wp]);
 		}
 
@@ -6773,10 +6954,13 @@ static s32 modRandomPickReplacementPad(const struct modrandomtarget *target, s32
 		if (padnum == failedpad || modRandomPadIsBad(padnum) || padnum < 0 || padnum >= g_PadsFile->numpads) continue;
 
 		padUnpack(padnum, PADFIELD_POS, &pad);
+
+		if (modRandomTowerOutOfOrder(target, pad.pos.y)) continue;
+
 		dx = pad.pos.x - playerpos->x;
 		dz = pad.pos.z - playerpos->z;
 
-		if (dx * dx + dz * dz < mindist * mindist) continue;
+		if (dx * dx + dz * dz < mindist * mindist && !modRandomTowerApart(pad.pos.y, playerpos->y)) continue;
 
 		for (k = 0; k < g_ModRandomNumTargets && !taken; k++) {
 			const struct modrandomtarget *other = &g_ModRandomTargets[k];
@@ -6785,7 +6969,7 @@ static s32 modRandomPickReplacementPad(const struct modrandomtarget *target, s32
 
 			if (other->plannedpad == padnum || (other->spawned && other->padnum == padnum)) {
 				taken = true;
-			} else if (other->spawned) {
+			} else if (other->spawned && !modRandomTowerApart(pad.pos.y, other->spawnpos.y)) {
 				dx = pad.pos.x - other->spawnpos.x;
 				dz = pad.pos.z - other->spawnpos.z;
 				taken = dx * dx + dz * dz < 1500.0f * 1500.0f;
@@ -6865,7 +7049,7 @@ static struct prop *modRandomSpawnPlannedTarget(struct modrandomtarget *target, 
 	dx = candidate.pos.x - playerpos->x;
 	dz = candidate.pos.z - playerpos->z;
 
-	if (dx * dx + dz * dz < mindist * mindist) return NULL;
+	if (dx * dx + dz * dz < mindist * mindist && !modRandomTowerApart(candidate.pos.y, playerpos->y)) return NULL;
 
 	prop = modRandomSpawnRoundNpc(padnum, target->bodynum, target->headnum, target->team);
 	g_ModRandomNpcPlayerClear = 200.0f;
@@ -7105,6 +7289,22 @@ static void modRandomTickRounds(void)
 						if (target->planblocked < 3 && g_Vars.lvframe60 - target->planfirst60 < TICKS(10 * 60)) return;
 						sysLogPrintf(0, "randomizer: objective %d: planned pad %d refused (blocked %d times), choosing another spot",
 								g_ModRandomCleared + 1, target->plannedpad, target->planblocked);
+
+						if (modRandomIsTower() || g_ModRandomPlanToppedUp) {
+							// another of the plan's own spots (on the tower, still going
+							// the same way): the search below knows only the guard sites
+							const s32 refused = target->plannedpad;
+							const s32 instead = modRandomPickReplacementPad(target, refused);
+
+							if (instead >= 0) {
+								modRandomPadMarkBad(refused);
+								target->plannedpad = instead;
+								target->planblocked = 0;
+								target->planfirst60 = 0;
+								sysLogPrintf(0, "randomizer: objective %d: moved to pad %d", g_ModRandomCleared + 1, instead);
+								return;
+							}
+						}
 					}
 				}
 			}
@@ -7115,8 +7315,10 @@ static void modRandomTickRounds(void)
 			const s32 numspacing = modRandomGetVersion() >= 22 ? ARRAYCOUNT(g_ModRandomTargetSpacingV22) : ARRAYCOUNT(g_ModRandomTargetSpacing);
 			// A spot an earlier objective stood on is the last resort: the second
 			// pass (reuse allowed) only runs when the first found nothing.
-			for (s32 pass = 0; !prop && pass < 2; pass++) {
-				g_ModRandomAllowReuse = pass == 1 || modRandomGetVersion() < 22;
+			// (On the tower a third drops the rule that the route goes one way.)
+			for (s32 pass = 0; !prop && pass < (g_ModRandomTowerDir != 0 ? 3 : 2); pass++) {
+				g_ModRandomAllowReuse = pass >= 1 || modRandomGetVersion() < 22;
+				g_ModRandomTowerAnyOrder = pass == 2;
 				maxGapSquared = 1e31f;
 				for (s32 i = 0; !prop && i < numspacing; i++) {
 					const f32 gap = spacing[i];
@@ -7128,9 +7330,10 @@ static void modRandomTickRounds(void)
 				if (prop && pass == 1 && g_ModRandomCleared > 0) {
 					sysLogPrintf(0, "randomizer: objective %d: no unused spot was left, using one an earlier objective used", g_ModRandomCleared + 1);
 				}
-				if (g_ModRandomCleared == 0 || modRandomGetVersion() < 22) break;
+				if ((g_ModRandomCleared == 0 && g_ModRandomTowerDir == 0) || modRandomGetVersion() < 22) break;
 			}
 			g_ModRandomAllowReuse = false;
+			g_ModRandomTowerAnyOrder = false;
 			if (!prop || !prop->chr) return; // retry blocked locations, never fail a future objective
 #ifndef PLATFORM_N64
 			{
@@ -7348,7 +7551,7 @@ static bool modRandomClimaxPickZone(s32 attempt, const s32 *failedPads)
 	struct modrandomstream rng;
 	struct coord from;
 	f32 bestscore = 1e30f;
-	s32 bestTier = ARRAYCOUNT(g_ModRandomTargetSpacing);
+	s32 bestTier = 1000;
 	s32 best = -1;
 	s32 tries;
 
@@ -7405,6 +7608,18 @@ static bool modRandomClimaxPickZone(s32 attempt, const s32 *failedPads)
 		const f32 gapSquared = modRandomPreviousTargetDistanceSquared(&pad.pos);
 		s32 tier = 0;
 		while (gapSquared < g_ModRandomTargetSpacing[tier] * g_ModRandomTargetSpacing[tier]) tier++;
+
+#ifndef PLATFORM_N64
+		// The tower: the laptop is on along the route, never back the way the
+		// player came (unless there is nowhere else for it)
+		if (g_ModRandomTowerDir != 0 && g_ModRandomNumTargets > 0) {
+			const f32 on = (pad.pos.y - g_ModRandomTargets[g_ModRandomNumTargets - 1].spawnpos.y) * g_ModRandomTowerDir;
+
+			if (on < -MODRANDOM_TOWER_SLACK) {
+				tier += 100;
+			}
+		}
+#endif
 
 		if (tier < bestTier || (tier == bestTier && score < bestscore)) {
 			bestTier = tier;
@@ -7666,11 +7881,14 @@ static s32 g_ModRandomAlienAllyGot;
 static s32 g_ModRandomAlienAllyFaction;
 static s32 g_ModRandomAlienAllyTries;
 
-// MOD: the allied Skedar swarm. The first few stay with the player; the rest
-// hunt the level's enemies (modRandomTickSwarmHunters).
+// MOD: the allied Skedar swarm, claws only. The first few stay with the player;
+// the rest hunt the level's enemies (modRandomTickSwarmHunters).
+#define MODRANDOM_SWARM_SIZE      8
 #define MODRANDOM_SWARM_FOLLOWERS 3
+#define MODRANDOM_SWARM_LEASH     1500.0f // followers only go for enemies this near the player
 #define MODRANDOM_SWARM_MAXHUNTERS 24
 static s32 g_ModRandomSwarmHunters[MODRANDOM_SWARM_MAXHUNTERS];
+static bool g_ModRandomSwarmFollows[MODRANDOM_SWARM_MAXHUNTERS];
 static s32 g_ModRandomNumSwarmHunters;
 
 void modRandomUseFriendPhone(void)
@@ -7735,22 +7953,21 @@ static s32 modRandomSpawnAlienAllies(s32 count, s32 faction)
 		prop->chr->voicebox = VOICEBOX_MALE0;
 		prop->chr->maxdamage *= MODRANDOM_ALLY_HEALTH_MULTIPLIER;
 		if (faction == 1) {
+			// (granted: the guards' own rule lets one chr in ten have a Callisto,
+			// and refused it to the rest, who came with no gun at all)
+			const bool eventgrant = g_ModRandomEventGrant;
+
+			g_ModRandomEventGrant = true;
 			chrGiveWeaponWithAutoModel(prop->chr, WEAPON_CALLISTO, 0);
+			g_ModRandomEventGrant = eventgrant;
 		} else {
-			// MOD: the swarm carries a Reaper, a Mauler or nothing but claws,
-			// and all but the first few go after the level's enemies
-			static const s32 swarmguns[] = { WEAPON_REAPER, WEAPON_MAULER, WEAPON_NONE };
-			const s32 gun = swarmguns[rngRandom() % ARRAYCOUNT(swarmguns)];
-
-			if (gun != WEAPON_NONE) {
-				chrGiveWeaponWithAutoModel(prop->chr, gun, 0);
-			}
-
-			if (g_ModRandomAlienAllyGot + spawned >= MODRANDOM_SWARM_FOLLOWERS
-					&& g_ModRandomNumSwarmHunters < MODRANDOM_SWARM_MAXHUNTERS) {
+			// MOD: nothing but claws. Each goes for the nearest enemy, the
+			// first few only for one near the player
+			if (g_ModRandomNumSwarmHunters < MODRANDOM_SWARM_MAXHUNTERS) {
+				g_ModRandomSwarmFollows[g_ModRandomNumSwarmHunters] = g_ModRandomAlienAllyGot + spawned < MODRANDOM_SWARM_FOLLOWERS;
 				g_ModRandomSwarmHunters[g_ModRandomNumSwarmHunters++] = prop->chr->chrnum;
 				prop->chr->flags |= CHRFLAG0_AIVSAI;
-				prop->chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE;
+				prop->chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE | CHRCFLAG_PUSHABLE;
 				prop->chr->target = -1;
 				prop->chr->ailist = ailistFindById(GAILIST_IDLE);
 				prop->chr->aioffset = 0;
@@ -8121,6 +8338,8 @@ static void modRandomTickSurrendered(void)
  */
 #define MODRANDOM_TACTICS_DEBUG 1
 #define MODRANDOM_MAX_ATTACKERS 4
+#define MODRANDOM_HUNTER_ATTACKERS (MODRANDOM_MAX_ATTACKERS + 1)
+#define MODRANDOM_CHASE_LOST60 TICKS(3 * 60) // an attacking hunter that has not seen the player this long runs at them again
 #define MODRANDOM_POST_ROUTE_MAX 64
 #define MODRANDOM_POST_STANDOFF 500.0f
 #define MODRANDOM_POST_ARRIVAL 120.0f
@@ -9216,6 +9435,26 @@ static struct prop *modRandomObjectiveGuardOf(struct chrdata *chr)
 	return objective->prop;
 }
 
+/** Sent straight at the player, running, wherever they are. */
+static void modRandomTacticsCharge(struct chrdata *chr, struct prop *playerprop)
+{
+	chr->ailist = ailistFindById(GAILIST_SEARCH_FOR_PLAYER);
+	chr->aioffset = 0;
+	chr->sleep = 0;
+	chr->alertness = 100;
+	chr->chrpreset1 = CHR_BOND;
+	chr->target = playerprop - g_Vars.props;
+	chrGoToProp(chr, playerprop, GOPOSFLAG_RUN);
+}
+
+static bool modRandomIsHunterCategory(struct chrdata *chr)
+{
+	const s32 id = chr->chrnum & 1023;
+
+	return g_ModDbgModel[id] == chr->model && (g_ModDbgCat[id] == MODDBG_REINF || g_ModDbgCat[id] == MODDBG_EVENT)
+		&& !(chr->hidden2 & CHRH2FLAG_PUNISHMENT);
+}
+
 #define MODRANDOM_OBJGUARD_LEASH 1200.0f // how far from her a guard strays before he is sent back
 
 static void modRandomTickTactics(void)
@@ -9238,6 +9477,9 @@ static void modRandomTickTactics(void)
 
 	struct chrdata *pool[g_NumChrSlots];
 	f32 dist[g_NumChrSlots];
+	struct chrdata *posted[g_NumChrSlots]; // hunters at a post or on the way to one
+	s32 numposted = 0;
+	const bool playerhidden = (own->hidden & (CHRHFLAG_CLOAKED | CHRHFLAG_UNTARGETABLE)) != 0;
 
 	s32 targetnum = modRandomGetObjectiveTarget();
 	struct chrdata *target = targetnum >= 0 ? chrFindByLiteralId(targetnum) : NULL;
@@ -9343,6 +9585,11 @@ static void modRandomTickTactics(void)
 
 		if (!punishment && !guardof && g_ModRandomPosts[chr->chrnum & 1023].model == chr->model) {
 			modRandomTickPost(chr, player->prop, objective);
+
+			if (g_ModRandomPosts[chr->chrnum & 1023].model == chr->model && modRandomIsHunterCategory(chr)
+					&& g_ModRandomRetreatRun[chr->chrnum & 1023] != chr->model) {
+				posted[numposted++] = chr;
+			}
 			continue;
 		}
 
@@ -9445,6 +9692,60 @@ static void modRandomTickTactics(void)
 		}
 	}
 
+	// Hunters used to go to a post and wait there for the player to come within
+	// 10 m, so their attacker places stood empty. The nearest leave their posts
+	// to fill them, and run at the player; the rest hold the way as before.
+	if (!playerhidden) {
+		s32 hunting = 0;
+
+		for (i = 0; i < count; i++) {
+			if (modRandomIsHunterCategory(pool[i]) && g_ModRandomFlanker[pool[i]->chrnum & 1023] != pool[i]->model) {
+				hunting++;
+			}
+		}
+
+		while (hunting < MODRANDOM_HUNTER_ATTACKERS) {
+			s32 best = -1;
+			f32 bestdist = 0;
+
+			for (i = 0; i < numposted; i++) {
+				if (posted[i] && modRandomTacticsCanGiveOrder(posted[i])) {
+					const f32 d = chrGetSquaredDistanceToCoord(posted[i], &player->prop->pos);
+
+					if (best < 0 || d < bestdist) {
+						best = i;
+						bestdist = d;
+					}
+				}
+			}
+
+			if (best < 0) {
+				break;
+			}
+
+			struct chrdata *chr = posted[best];
+			const s32 id = chr->chrnum & 1023;
+
+			posted[best] = NULL;
+			g_ModRandomPosts[id].model = NULL;
+			g_ModRandomPosts[id].pad = -1;
+			g_ModRandomTacticsModel[id] = chr->model;
+			g_ModRandomBorn60[id] = (s32)g_Vars.lvframe60 - MODRANDOM_PASSIVE60;
+			g_ModRandomArrived[id] = 1;
+			g_ModRandomHold[id] = 0;
+			g_ModRandomHoldUntil60[id] = 0;
+			g_ModRandomDefCover[id] = 0;
+			g_ModRandomRole[id] = TACTICS_ATTACKER;
+			chrTryStop(chr);
+			modRandomTacticsCharge(chr, player->prop);
+
+			pool[count] = chr;
+			dist[count] = sqrtf(bestdist);
+			count++;
+			hunting++;
+		}
+	}
+
 	// the nearest enemies attack: whoever is already attacking is let off a
 	// little distance, so two at the same range do not trade places every time
 	for (i = 0; i < count; i++) {
@@ -9467,7 +9768,7 @@ static void modRandomTickTactics(void)
 
 		// three queues of their own: stage guards (4 attackers), hunters (5: reinforcement and
 		// event guards), punishment guards (6)
-		static const s32 limits[3] = { MODRANDOM_MAX_ATTACKERS, MODRANDOM_MAX_ATTACKERS + 1, MODRANDOM_MAX_ATTACKERS + 2 };
+		static const s32 limits[3] = { MODRANDOM_MAX_ATTACKERS, MODRANDOM_HUNTER_ATTACKERS, MODRANDOM_MAX_ATTACKERS + 2 };
 
 		for (s32 queue = 0; queue < 3; queue++) {
 			for (s32 attackers = 0; attackers < limits[queue]; attackers++) {
@@ -9519,7 +9820,12 @@ static void modRandomTickTactics(void)
 
 				bool waiting = chr->ailist == ailistFindById(GAILIST_IDLE);
 
-				if ((chr->hidden2 & CHRH2FLAG_PUNISHMENT) && (role != TACTICS_ATTACKER || waiting)) {
+				if (modRandomIsHunterCategory(chr) && !playerhidden && chr->actiontype != ACT_GOPOS
+						&& chr->actiontype != ACT_RUNPOS && !chrHasLosToProp(chr, player->prop)
+						&& (waiting || g_Vars.lvframe60 - chr->lastseetarget60 > MODRANDOM_CHASE_LOST60)) {
+					// a hunter with an attacker's place comes looking, it does not wait
+					modRandomTacticsCharge(chr, player->prop);
+				} else if ((chr->hidden2 & CHRH2FLAG_PUNISHMENT) && (role != TACTICS_ATTACKER || waiting)) {
 					modRandomTacticsGetUp(chr);
 					chr->alertness = 100;
 					chr->target = player->prop - g_Vars.props;
@@ -11660,8 +11966,8 @@ static void modRandomTickArmedCivs(void)
 }
 
 /**
- * The allied Skedar swarm's hunters (all but the first few to join) go after
- * the level's enemies wherever they are: each picks the nearest living enemy,
+ * The allied Skedar swarm goes after the level's enemies wherever they are (the
+ * first few to join only near the player, and come back to them otherwise): each picks the nearest living enemy,
  * shoots it once it is in sight and in range, claws it when it is close and
  * unarmed, and otherwise runs at it. About twice a second per Skedar.
  */
@@ -11673,6 +11979,7 @@ static void modRandomTickSwarmHunters(void)
 
 	for (s32 h = 0; h < g_ModRandomNumSwarmHunters; h++) {
 		struct chrdata *chr = chrFindByLiteralId(g_ModRandomSwarmHunters[h]);
+		struct prop *home = g_ModRandomSwarmFollows[h] && g_Vars.bond ? g_Vars.bond->prop : NULL;
 		struct prop *target = NULL;
 		f32 nearest = FLT_MAX;
 
@@ -11695,6 +12002,10 @@ static void modRandomTickSwarmHunters(void)
 				continue;
 			}
 
+			if (home && chrGetSquaredDistanceToCoord(other, &home->pos) > MODRANDOM_SWARM_LEASH * MODRANDOM_SWARM_LEASH) {
+				continue;
+			}
+
 			f32 distance = chrGetSquaredDistanceToCoord(chr, &other->prop->pos);
 
 			if (distance < nearest) {
@@ -11705,6 +12016,20 @@ static void modRandomTickSwarmHunters(void)
 
 		if (target == NULL) {
 			chr->target = -1;
+
+			if (home) { // nothing near the player: stay by them
+				const f32 away = chrGetSquaredDistanceToCoord(chr, &home->pos);
+
+				if (away < 200.0f * 200.0f) {
+					if (chr->actiontype == ACT_GOPOS) {
+						chrTryStop(chr);
+					}
+				} else if (away > 350.0f * 350.0f && (chr->actiontype != ACT_GOPOS
+						|| chrGetSquaredDistanceToCoord(g_Vars.bond->prop->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f)) {
+					chrGoToProp(chr, home, GOPOSFLAG_RUN);
+				}
+			}
+
 			continue;
 		}
 
@@ -12399,7 +12724,7 @@ static void modRandomTickSpentItem(void)
 		player->devicesactive &= ~DEVICE_SKEDARSWARM;
 		invRemoveItemByNum(WEAPON_DISGUISE41);
 		g_ModRandomAlienAllyFaction = 2;
-		g_ModRandomAlienAllyWanted = 12;
+		g_ModRandomAlienAllyWanted = MODRANDOM_SWARM_SIZE;
 		g_ModRandomAlienAllyGot = g_ModRandomAlienAllyTries = 0;
 	}
 }

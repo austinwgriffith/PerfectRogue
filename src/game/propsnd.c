@@ -1150,6 +1150,15 @@ void psModify(s32 channelnum, s32 volume, s16 padnum, struct prop *prop, s32 vol
 			channelnum, volume, padnum, prop, volchangetimer60, dist2, dist3, flags);
 
 	if (CHANNEL_IS_AI(channelnum)) {
+#ifndef PLATFORM_N64
+		// MOD: a script changing a channel no sound was ever assigned to this stage (Area 51:
+		// Escape's gas hiss, whose assign_sound is skipped): there is nothing to change, and
+		// ticking it crashed on leftover pointers
+		if (channel->type != PSTYPE_MARKER && channel->uuid == 0) {
+			return;
+		}
+#endif
+
 		if (channel->type == PSTYPE_MARKER) {
 			osSyncPrintf("AISOUND : This channel has a marker -> Shall start and use ID = %d(%x)\n", channelnum, &g_PsChannels[channelnum]);
 

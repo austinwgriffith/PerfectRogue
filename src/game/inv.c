@@ -4,6 +4,7 @@
 #include "game/modrandom.h"
 #endif
 #include "constants.h"
+#include "game/modcareer.h"
 #include "game/cheats.h"
 #include "game/bondgun.h"
 #include "game/game_0b0fd0.h"
@@ -673,6 +674,10 @@ s32 invGiveWeaponsByProp(struct prop *prop)
 				return 1;
 			}
 
+#ifndef PLATFORM_N64
+			const bool makespair = modCareerCanPairPickup(weaponnum); // Akimbo SMG Master
+#endif
+
 			if (invGiveSingleWeapon(weaponnum)) {
 				numgiven = 1;
 			}
@@ -724,6 +729,12 @@ s32 invGiveWeaponsByProp(struct prop *prop)
 					}
 				}
 			}
+
+#ifndef PLATFORM_N64
+			if (makespair && invGiveDoubleWeapon(weaponnum, weaponnum)) {
+				numgiven = 2;
+			}
+#endif
 		}
 	}
 

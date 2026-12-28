@@ -3366,6 +3366,12 @@ u32 propDoorGetCdTypes(struct prop *prop)
 		types |= CDTYPE_DOORSLOCKEDTOAI;
 	}
 
+#ifndef PLATFORM_N64
+	if (door->doortype == DOORTYPE_SWINGING && door->frac > 0 && door->mode == DOORMODE_IDLE) {
+		types |= CDTYPE_SWUNGDOORS;
+	}
+#endif
+
 	return types;
 }
 

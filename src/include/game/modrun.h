@@ -72,6 +72,7 @@ bool modRunSkipsMapKit(void);
 bool modRunGiveArenaKit(void);
 void modRunRestoreInventory(void);
 void modRunGiveStartingGrenades(void);
+void modRunTopUpGrenades(void); // Grenade Master, just picked: the rest of the 8
 void modRunFillKnives(void); // Knife Expert: the knives to the most the player can hold
 s32 modRunGetHandWeapon(s32 handnum);
 void modRunRestoreHealth(void);

@@ -359,6 +359,7 @@ enum {
 struct rdcapvtx {
 	s16 mtx;         // model matrix index the vertex is drawn with
 	s16 v[3];        // its coordinates (as in the mesh)
+	s16 s, t;        // rest-pose texture coordinates
 };
 
 struct rdcap {

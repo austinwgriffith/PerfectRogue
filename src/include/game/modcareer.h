@@ -138,23 +138,25 @@ void modCareerBoonTake(s32 slot);     // the player's pick (an offer slot)
 // Permanent boons: offered after every third mission cleared, kept for the run.
 enum {
 	MODCAREER_PERM_PHONE,      // Free Friend Phone (every mission)
-	MODCAREER_PERM_CIVS,       // Free Riot Button (every mission)
 	MODCAREER_PERM_KNIFE,      // Knife Expert: max knives, and they one-shot anything, shield or not
 	MODCAREER_PERM_PSYCHOSIS_KNIVES,
 	MODCAREER_PERM_PROXIMITY_MINER, // Proximity Miner: 5 proximity mines every mission
 	MODCAREER_PERM_POCKET_SENTRY,   // Pocket Sentry: a throwable laptop sentry, 150 rounds, every mission
 	// Offered only once every one above is owned (the list is refreshed with these)
-	MODCAREER_PERM_PHONE2,     // a second free Friend Phone every mission
-	MODCAREER_PERM_SKEDAR,     // a free Skedar Swarm every mission
-	MODCAREER_PERM_MAIAN,      // a free Maian Backup every mission
+	MODCAREER_PERM_AKIMBO_SMG, // Akimbo SMG Master: a second SMG of a kind picked up goes in the other hand
+	MODCAREER_PERM_GRENADES,   // Grenade Master: 8 grenades at the start of every mission
+	MODCAREER_PERM_VAMPIRE,    // Vampire Knives: every combat knife kill gives shield
 	MODCAREER_PERM_COUNT
 };
-#define MODCAREER_PERM_FIRST_REFRESH MODCAREER_PERM_PHONE2
+#define MODCAREER_PERM_FIRST_REFRESH MODCAREER_PERM_AKIMBO_SMG
+#define MODCAREER_VAMPIRE_SHIELD 0.1f // a knife kill, on top of the 10% a thrown knife to the head gives
+#define MODCAREER_MASTER_GRENADES 8   // Grenade Master: in place of the usual 3
 bool modCareerPermPending(void);       // a permanent pick is owed before the mission is played
 s32 modCareerPermCount(void);          // how many are on offer
 const char *modCareerPermLabel(s32 slot);
 void modCareerPermTake(s32 slot);
 bool modCareerHasPerm(s32 perm);
+bool modCareerCanPairPickup(s32 weaponnum); // Akimbo SMG Master: another of this SMG would make a pair
 #define MODCAREER_POCKET_SENTRIES 2     // thrown per mission with the Pocket Sentry boon
 #define MODCAREER_POCKET_SENTRY_AMMO 250 // (255 would be unlimited)
 

@@ -5346,14 +5346,14 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 				}
 
 				attacker->mercyBurstAnimNum = animnum;
-				if (attacker->mercyBurstHitCount < 4) {
+				if (attacker->mercyBurstHitCount < 5) { // one past the limit below
 					attacker->mercyBurstHitCount++;
 				}
 
 				if (gset->weaponnum == WEAPON_FARSIGHT) {
 					mercyNoDamage = attacker->mercyBurstHitCount > 1;
 				} else {
-					mercyNoDamage = attacker->mercyBurstHitCount > 2; // was 3 hits a burst
+					mercyNoDamage = attacker->mercyBurstHitCount > 4; // 4 hits a burst
 				}
 
 				// diagnostic: every guard hit on the player, to check the mercy rule
@@ -14312,11 +14312,22 @@ void chrNavTickMain(struct chrdata *chr, struct coord *nextpos, struct waydata *
 	if (geRoomActive()) {
 		cdtypes |= CDTYPE_OPENDOORS;
 	}
+
+	// The same for the doors that swing on every other level (Villa, G5,
+	// Felicity...), but not for the ones that slide
+	cdtypes |= CDTYPE_SWUNGDOORS;
 #endif
 
 	if (chr->hidden & CHRHFLAG_BLOCKINGDOOR) {
 		cdtypes = CDTYPE_ALL;
 	}
+
+#ifndef PLATFORM_N64
+	// Walking through a leaf it couldn't get round (chrNoteSwingDoor()): straight on
+	if (chrIsPassingSwingDoor(chr)) {
+		cdtypes &= ~(CDTYPE_DOORS | CDTYPE_OPENDOORS | CDTYPE_SWUNGDOORS);
+	}
+#endif
 
 	for (i = 0; i < 1; i++) {
 		if (0.0f);
@@ -14573,6 +14584,17 @@ void chrNavTickMain(struct chrdata *chr, struct coord *nextpos, struct waydata *
 	// Every 10 ticks, attempt to open any door in front of the chr
 	if (WAYSTEP60 && waydata->age % 10 == 0) {
 		struct prop *doorprop = chrOpenDoor(chr, &waydata->aimposobj);
+
+#ifndef PLATFORM_N64
+		// A swinging door jammed part open: don't stand waiting for it for good
+		if (doorprop) {
+			chrNoteSwingDoor(chr, doorprop, TICKS(120));
+
+			if (chrIsPassingSwingDoor(chr) && doorprop->door == chr->swingdoor) {
+				doorprop = NULL;
+			}
+		}
+#endif
 
 		// Consider returning to stand animation while door is opening
 		if (doorprop

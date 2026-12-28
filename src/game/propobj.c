@@ -19939,6 +19939,13 @@ s32 objTestForPickup(struct prop *prop)
 				}
 			}
 
+#ifndef PLATFORM_N64
+			// Akimbo SMG Master: worth taking for the other hand, however full the ammo is
+			if (modCareerCanPairPickup(pickupnum)) {
+				maybe = false;
+			}
+#endif
+
 			if (maybe) {
 				if (weapon->dualweapon || weapon->dualweaponnum >= 0) {
 					if (weapon->dualweapon) {

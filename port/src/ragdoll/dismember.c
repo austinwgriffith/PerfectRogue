@@ -16,7 +16,13 @@ struct rdvolley g_RdVolley;
 /* ---- dismemberment ---- */
 
 
-#define RD_CUTCOLOUR_LIFT 1.35f // cap colour = blood droplet colour x this
+static const u8 g_RdStumpTexture[64 * 64] __attribute__((aligned(16))) = {
+#include "stump.i8.inc"
+};
+
+// Half of the texture in 5-bit fractional texel coordinates.
+#define RD_CAP_MID (32 * 32)
+#define RD_CAP_RADIUS (RD_CAP_MID - 16)
 #define RD_CUTPAINT_CENTRE 190  // Paintball Mode: the cap's centre is the paint x this / 255
 
 /**
@@ -720,6 +726,17 @@ static f32 rdCutRadius(struct ragdoll *rd, s32 part)
 	return rd->skel->cutradius[part] * (rd->partradius[part] > 0.0f ? rd->partradius[part] : rd->torso * 0.2f) * 1.15f;
 }
 
+static void rdCapAxes(const f32 *n, f32 *u, f32 *v)
+{
+	if (fabsf(n[1]) < 0.9f) {
+		u[0] = n[2]; u[1] = 0.0f; u[2] = -n[0];
+	} else {
+		u[0] = 0.0f; u[1] = -n[2]; u[2] = n[1];
+	}
+	rdVecNorm(u);
+	rdVecCross(n, u, v);
+}
+
 // Fallback when the mesh gives no border: a small disc at the joint
 static void ragdollAddDiscCap(struct ragdoll *rd, s32 cut, bool childside)
 {
@@ -765,14 +782,7 @@ static void ragdollAddDiscCap(struct ragdoll *rd, s32 cut, bool childside)
 		cap->normal[k] = n[k];
 	}
 
-	if (fabsf(n[1]) < 0.9f) {
-		u[0] = n[2]; u[1] = 0.0f; u[2] = -n[0];
-	} else {
-		u[0] = 0.0f; u[1] = -n[2]; u[2] = n[1];
-	}
-
-	rdVecNorm(u);
-	rdVecCross(n, u, v);
+	rdCapAxes(n, u, v);
 
 	for (k = 0; k < 8; k++) {
 		f32 a0 = k * (M_BADTAU / 8.0f);
@@ -780,6 +790,10 @@ static void ragdollAddDiscCap(struct ragdoll *rd, s32 cut, bool childside)
 		s32 c;
 
 		cap->edges[k][0].mtx = cap->edges[k][1].mtx = rd->mtxindex[frame];
+		cap->edges[k][0].s = RD_CAP_MID + RD_CAP_RADIUS * cosf(a0);
+		cap->edges[k][0].t = RD_CAP_MID + RD_CAP_RADIUS * sinf(a0);
+		cap->edges[k][1].s = RD_CAP_MID + RD_CAP_RADIUS * cosf(a1);
+		cap->edges[k][1].t = RD_CAP_MID + RD_CAP_RADIUS * sinf(a1);
 
 		for (c = 0; c < 3; c++) {
 			cap->edges[k][0].v[c] = (s16)(cap->centre[c] + (u[c] * cosf(a0) + v[c] * sinf(a0)) * r);
@@ -1354,6 +1368,7 @@ static void ragdollBuildCaps(struct ragdoll *rd)
 				f32 pf[3], pc[3], pp[3];
 				struct rdcap *cap;
 				f32 ringr = 0.0f;
+				f32 u[3], v[3];
 
 				for (j = 0; j < i; j++) {
 					if (bgroup[j] == g && rdFind(uf, border[j]->a) == root) {
@@ -1414,6 +1429,7 @@ static void ragdollBuildCaps(struct ragdoll *rd)
 				}
 
 				rdVecNorm(cap->normal);
+				rdCapAxes(cap->normal, u, v);
 
 				for (j = i; j < numborder; j++) {
 					if (bgroup[j] == g && rdFind(uf, border[j]->a) == root) {
@@ -1435,6 +1451,13 @@ static void ragdollBuildCaps(struct ragdoll *rd)
 
 							rdVecSub(mb.fpos[id], centre, d);
 							ringr += rdVecLen(d);
+							// Project in the common rest frame before the bones move apart.
+							struct rdcapvtx *cv = &cap->edges[cap->numedges - 1][k];
+							f32 x = rdVecDot(d, u), y = rdVecDot(d, v);
+							f32 radius = sqrtf(x * x + y * y);
+							f32 scale = radius > 0.001f ? RD_CAP_RADIUS / radius : 0.0f;
+							cv->s = RD_CAP_MID + x * scale;
+							cv->t = RD_CAP_MID + y * scale;
 						}
 					}
 				}
@@ -2139,11 +2162,15 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 		return gdl;
 	}
 
-	gSPClearGeometryMode(gdl++, G_CULL_BOTH);
+	gSPClearGeometryMode(gdl++, G_CULL_BOTH | G_LIGHTING | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
 	gSPSetGeometryMode(gdl++, G_SHADE | G_SHADING_SMOOTH);
 	texSelect(&gdl, NULL, 2, 0, 2, 1, NULL);
 	gDPSetCycleType(gdl++, G_CYC_1CYCLE);
-	gDPSetCombineMode(gdl++, G_CC_SHADE, G_CC_SHADE);
+	gSPTexture(gdl++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_ON);
+	gDPSetTextureLUT(gdl++, G_TT_NONE);
+	gDPLoadTextureBlock(gdl++, g_RdStumpTexture, G_IM_FMT_I, G_IM_SIZ_8b, 64, 64, 0,
+			G_TX_CLAMP, G_TX_CLAMP, 6, 6, G_TX_NOLOD, G_TX_NOLOD);
+	gDPSetCombineMode(gdl++, G_CC_MODULATEI, G_CC_MODULATEI);
 
 	if (alpha < 255) {
 		gDPSetRenderMode(gdl++, G_RM_AA_ZB_XLU_SURF, G_RM_AA_ZB_XLU_SURF2);
@@ -2153,22 +2180,12 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 
 	colours = gfxAllocateColours(2);
 
-	// Same colours as the blood droplets (chrGetBloodColour: red for humans,
-	// green for Maians), slightly lifted because the caps are unlit
+	// Use the wall splat tint. Only vertex alpha controls corpse fading.
 	{
-		u32 blood[3];
-		s32 k;
-
-		chrGetBloodColour(chr->bodynum, NULL, blood);
-
-		for (k = 0; k < 2; k++) {
-			u32 c = blood[k == 0 ? 1 : 0];
-			u32 r = ((c >> 24) & 0xff) * RD_CUTCOLOUR_LIFT;
-			u32 g = ((c >> 16) & 0xff) * RD_CUTCOLOUR_LIFT;
-			u32 b = ((c >> 8) & 0xff) * RD_CUTCOLOUR_LIFT;
-
-			colours[k].word = PD_BE32((RD_MIN(r, 255) << 24) | (RD_MIN(g, 255) << 16) | (RD_MIN(b, 255) << 8) | alpha);
-		}
+		u8 blood[3];
+		chrGetBloodColour(chr->bodynum, blood, NULL);
+		colours[0].word = colours[1].word = PD_BE32(((u32)blood[0] << 24)
+				| (blood[1] << 16) | (blood[2] << 8) | alpha);
 	}
 
 	gSPColor(gdl++, osVirtualToPhysical(colours), 2);
@@ -2185,7 +2202,7 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 		}
 
 		// Paintball Mode: the cut's paint (the same on both ends), the
-		// centre a little darker, as the blood's is
+		// centre a little darker
 		if (paint != curpaint) {
 			if (paint) {
 				Col *pc = gfxAllocateColours(2);
@@ -2228,6 +2245,7 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 						vx->y = (s16) cap->centre[1];
 						vx->z = (s16) cap->centre[2];
 						vx->colour = 0;
+						vx->s = vx->t = RD_CAP_MID;
 					} else {
 						struct rdcapvtx *cv = &cap->edges[e + t][k - 1];
 
@@ -2236,11 +2254,11 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 						vx->y = cv->v[1];
 						vx->z = cv->v[2];
 						vx->colour = 4;
+						vx->s = cv->s;
+						vx->t = cv->t;
 					}
 
 					vx->flags = 0;
-					vx->s = 0;
-					vx->t = 0;
 
 					if (mtx != curmtx) {
 						gSPMatrix(gdl++, osVirtualToPhysical(&model->matrices[mtx]), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
@@ -2266,6 +2284,8 @@ Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr)
 		}
 	}
 
+	gSPTexture(gdl++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_OFF);
+	gDPSetCombineMode(gdl++, G_CC_SHADE, G_CC_SHADE);
 	return gdl;
 }
 

@@ -2,6 +2,7 @@
 #include "constants.h"
 #include "prcompat.h"
 #include "bss.h"
+#include "game/playermgr.h"
 #include "game/game_0b0fd0.h"
 #include "game/modcareer.h"
 #include "game/chraction.h"
@@ -570,6 +571,7 @@ static s32 g_ModCareerStatMissions;       // missions cleared
 static s32 g_ModCareerStatRegion[7];      // by SHOTREGION: shots fired (TOTAL) and where the hits landed
 static s32 g_ModCareerStatWeaponKills[MODCAREER_KILLSLOTS]; // enemies the player killed, by weapon (and sentry type)
 s32 g_ModCareerSentryShot = 0;
+static bool g_ModCareerPerm[MODCAREER_PERM_COUNT]; // the permanent boons owned this run
 
 /** The kill type of the hit being applied: a sentry's own, else the weapon's (0 = none). */
 static s32 modCareerKillSlot(void)
@@ -678,6 +680,17 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		}
 
 		return;
+	}
+
+	// Vampire Knives: a kill with the combat knife, thrown or slashed
+	if (g_ModCareerPerm[MODCAREER_PERM_VAMPIRE] && !g_ChrDamageExplosion && g_ModCareerSentryShot == 0
+			&& weaponHost(g_ChrDamageWeapon) == WEAPON_COMBATKNIFE && aplayernum < PLAYERCOUNT()
+			&& g_Vars.players[aplayernum] && g_Vars.players[aplayernum]->prop && !g_Vars.players[aplayernum]->isdead) {
+		const s32 prevplayernum = g_Vars.currentplayernum;
+
+		setCurrentPlayerNum(aplayernum);
+		playerAddBonusShield(MODCAREER_VAMPIRE_SHIELD);
+		setCurrentPlayerNum(prevplayernum);
 	}
 
 	if (chr->chrnum >= 0 && g_ModCareerShotSurrender[chr->chrnum & 1023]
@@ -1216,16 +1229,14 @@ static s32 g_ModCareerNumOffers;
 // (the window is as wide as the screen allows: about 20 letters of its font)
 static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
 	[MODCAREER_PERM_PHONE] = "Free Friend Phone",
-	[MODCAREER_PERM_CIVS] = "Free Riot Button",
 	[MODCAREER_PERM_PSYCHOSIS_KNIVES] = "Psychosis Knives",
 	[MODCAREER_PERM_PROXIMITY_MINER] = "Proximity Miner", // 5 proximity mines every mission
 	[MODCAREER_PERM_POCKET_SENTRY] = "Pocket Sentry",     // a throwable sentry every mission
 	[MODCAREER_PERM_KNIFE] = "Knife Expert",         // max knives; a knife kills in one hit, shield or not
-	[MODCAREER_PERM_PHONE2] = "Second Friend Phone", // a second free phone every mission (on top of Free Friend Phone)
-	[MODCAREER_PERM_SKEDAR] = "Free Skedar Swarm",
-	[MODCAREER_PERM_MAIAN] = "Free Maian Backup",
+	[MODCAREER_PERM_AKIMBO_SMG] = "Akimbo SMG Master", // pick up a second SMG of a kind to dual wield it
+	[MODCAREER_PERM_GRENADES] = "Grenade Master",    // 8 grenades every mission
+	[MODCAREER_PERM_VAMPIRE] = "Vampire Knives",     // knife kills give shield
 };
-static bool g_ModCareerPerm[MODCAREER_PERM_COUNT];
 static bool g_ModCareerPermNew[MODCAREER_PERM_COUNT]; // taken at the start of this mission
 static s32 g_ModCareerPermOffers[MODCAREER_PERM_COUNT];
 static s32 g_ModCareerNumPermOffers;
@@ -1309,6 +1320,27 @@ bool modCareerHasPerm(s32 perm)
 	return g_ModCareerOn && perm >= 0 && perm < MODCAREER_PERM_COUNT && g_ModCareerPerm[perm];
 }
 
+bool modCareerCanPairPickup(s32 weaponnum)
+{
+	if (!modCareerHasPerm(MODCAREER_PERM_AKIMBO_SMG) || !weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD)
+			|| !invHasSingleWeaponExcAllGuns(weaponnum) || invHasDoubleWeaponExcAllGuns(weaponnum, weaponnum)) {
+		return false;
+	}
+
+	switch (weaponHost(weaponnum)) {
+	// (the Callisto and RCP-120 are two-handed: the game has no pair of them)
+	case WEAPON_CMP150:
+	case WEAPON_CYCLONE:
+	case WEAPON_KL01313:
+	case WEAPON_ZZT:
+	case WEAPON_DMC:
+	case WEAPON_RCP45:
+		return true;
+	}
+
+	return false;
+}
+
 f32 modCareerCivShieldScale(void)
 {
 	return 2.0f; // MOD: civilian kills always give double shield (was the Double Civ Shields permanent boon)
@@ -1324,8 +1356,8 @@ static void modCareerRollPermOffers(void)
 		}
 	}
 
-	// every one of those taken: the list is refreshed with Friend Phone,
-	// Skedar Swarm and Maian Backup
+	// every one of those taken: the second set (Akimbo SMG Master, Grenade
+	// Master and Vampire Knives)
 	if (g_ModCareerNumPermOffers == 0) {
 		for (s32 i = MODCAREER_PERM_FIRST_REFRESH; i < MODCAREER_PERM_COUNT; i++) {
 			if (!g_ModCareerPerm[i]) {
@@ -1675,20 +1707,8 @@ void modCareerTick(void)
 		modCareerAddCharge(WEAPON_TESTER);
 	}
 
-	if (g_ModCareerPerm[MODCAREER_PERM_CIVS]) {
-		modCareerAddCharge(WEAPON_PRESIDENTSCANNER);
-	}
-
-	if (g_ModCareerPerm[MODCAREER_PERM_PHONE2]) {
-		modCareerAddCharge(WEAPON_TESTER);
-	}
-
-	if (g_ModCareerPerm[MODCAREER_PERM_SKEDAR]) {
-		invGiveSingleWeapon(WEAPON_DISGUISE41);
-	}
-
-	if (g_ModCareerPerm[MODCAREER_PERM_MAIAN]) {
-		invGiveSingleWeapon(WEAPON_DISGUISE40);
+	if (g_ModCareerPermNew[MODCAREER_PERM_GRENADES]) {
+		modRunTopUpGrenades(); // (from the next mission on, modRunGiveStartingGrenades() deals all 8)
 	}
 
 	if (g_ModCareerPermNew[MODCAREER_PERM_KNIFE]) {

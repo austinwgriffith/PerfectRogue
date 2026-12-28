@@ -242,6 +242,66 @@ void chrSetPerimEnabled(struct chrdata *chr, bool enable)
 	}
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: NPCs and open swinging doors. An open leaf stands out into the room, and
+ * an NPC that can't get round it (a narrow passage, a corner, a door jammed part
+ * open) ran into it for good. One held up by the same leaf for [limit60] walks
+ * through it, and only it, until it is clear of it.
+ */
+void chrNoteSwingDoor(struct chrdata *chr, struct prop *doorprop, s32 limit60)
+{
+	struct doorobj *door;
+
+	if (!doorprop || doorprop->type != PROPTYPE_DOOR || chr->prop->type != PROPTYPE_CHR) {
+		return;
+	}
+
+	door = doorprop->door;
+
+	if (!door || door->doortype != DOORTYPE_SWINGING || door->frac <= 0) {
+		return;
+	}
+
+	if (chr->swingdoor != door || g_Vars.lvframe60 - chr->swingdoorlast60 > TICKS(20)) {
+		chr->swingdoor = door;
+		chr->swingdoorstart60 = g_Vars.lvframe60;
+		chr->swingdoorpass60 = 0;
+	}
+
+	chr->swingdoorlast60 = g_Vars.lvframe60;
+
+	if (g_Vars.lvframe60 - chr->swingdoorstart60 >= limit60) {
+		if (!chrIsPassingSwingDoor(chr)) {
+			sysLogPrintf(LOG_NOTE, "SWINGDOOR: chr %d held up by door prop %d (frac %.1f of %.1f): walking through it",
+					chr->chrnum, (s32)(doorprop - g_Vars.props), door->frac, door->maxfrac);
+		}
+
+		chr->swingdoorpass60 = g_Vars.lvframe60 + TICKS(60);
+	}
+}
+
+bool chrIsPassingSwingDoor(struct chrdata *chr)
+{
+	return chr->swingdoor && g_Vars.lvframe60 < chr->swingdoorpass60 && chr->swingdoor->frac > 0;
+}
+
+/** The leaf (and the other leaf of a pair) in or out of the collision checks. */
+static void chrSwingDoorSetPerim(struct doorobj *door, bool enable)
+{
+	struct doorobj *leaf = door;
+
+	do {
+		if (enable) {
+			leaf->base.hidden &= ~OBJHFLAG_PERIMDISABLED;
+		} else {
+			leaf->base.hidden |= OBJHFLAG_PERIMDISABLED;
+		}
+
+		leaf = leaf->sibling;
+	} while (leaf && leaf != door);
+}
+#endif
 
 /**
  * When a chr is being pushed by a player, this function is called with the new
@@ -298,6 +358,14 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 		}
 	}
 
+#ifndef PLATFORM_N64
+	struct doorobj *passdoor = arg3 && chrIsPassingSwingDoor(chr) ? chr->swingdoor : NULL;
+
+	if (passdoor) {
+		chrSwingDoorSetPerim(passdoor, false);
+	}
+#endif
+
 	func0f065dfc(&prop->pos, prop->rooms, dstpos, dstrooms, sp84, 20);
 
 #if VERSION < VERSION_NTSC_1_0
@@ -353,6 +421,12 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 			cdGetEdge(&sp78, &sp6c, 453, "chr/chr.c");
 #else
 			cdGetEdge(&sp78, &sp6c, 451, "chr.c");
+#endif
+
+#ifndef PLATFORM_N64
+			if (arg3) {
+				chrNoteSwingDoor(chr, cdGetObstacleProp(), TICKS(30));
+			}
 #endif
 
 			// Attempt to find a valid position - method #1
@@ -531,6 +605,19 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 		roomsCopy(prop->rooms, dstrooms);
 		chr->invalidmove = 1;
 	}
+
+#ifndef PLATFORM_N64
+	if (passdoor) {
+		chrSwingDoorSetPerim(passdoor, true);
+
+		// still in the leaf: keep going until it is out the other side
+		if (chr->swingdoorpass60 < g_Vars.lvframe60 + TICKS(15)
+				&& cdTestVolume(dstpos, radius, dstrooms, CDTYPE_DOORS, CHECKVERTICAL_YES,
+					ymax - prop->pos.y, ymin - prop->pos.y) == CDRESULT_COLLISION) {
+			chr->swingdoorpass60 = g_Vars.lvframe60 + TICKS(15);
+		}
+	}
+#endif
 
 	chrSetPerimEnabled(chr, true);
 
@@ -1385,6 +1472,12 @@ void chrInit(struct prop *prop, u8 *ailist)
 	chr->model = NULL;
 	chr->numarghs = 0;
 	chr->lastwalk60 = 0;
+#ifndef PLATFORM_N64
+	chr->swingdoor = NULL;
+	chr->swingdoorstart60 = 0;
+	chr->swingdoorlast60 = 0;
+	chr->swingdoorpass60 = 0;
+#endif
 	chr->invalidmove = 0;
 	chr->lastmoveok60 = g_Vars.lvframe60;
 	chr->visionrange = 250;

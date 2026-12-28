@@ -252,6 +252,12 @@ void artifactsCalculateGlaresForRoom(s32 roomnum)
 	if (videoGetGlareBrightness() <= 0.f) {
 		return;
 	}
+
+	// Area 51: Rescue and Escape have no light glares: their lamps were blinding
+	if (g_Vars.stagenum == STAGE_RESCUE || g_Vars.stagenum == STAGE_ESCAPE) {
+		return;
+	}
+
 	var800a41a0 = schedGetPlayerLightTable(); // MOD: split-screen glares - by joshuarwood (perfect_dark PR #760)
 #endif
 

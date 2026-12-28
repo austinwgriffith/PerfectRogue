@@ -7,6 +7,10 @@
 void chrSetChrnum(struct chrdata *chr, s16 chrnum);
 void chrDeregister(s32 chrnum);
 void chrCalculatePushPos(struct chrdata *chr, struct coord *pos, RoomNum *rooms, bool arg3);
+#ifndef PLATFORM_N64
+void chrNoteSwingDoor(struct chrdata *chr, struct prop *doorprop, s32 limit60);
+bool chrIsPassingSwingDoor(struct chrdata *chr);
+#endif
 
 #if VERSION >= VERSION_NTSC_1_0
 bool chr0f01f264(struct chrdata *chr, struct coord *pos, RoomNum *rooms, f32 arg3, bool arg4);

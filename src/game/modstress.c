@@ -314,15 +314,28 @@ static struct {
 	s32 origfps;
 	s32 origmaxguards;
 	s32 origspawncount;
+	bool saved; // the settings above are held (modBenchTestRestore puts them back if it is closed part way)
 } g_Bn;
 
 static void modBenchRestore(void)
 {
+	g_Bn.saved = false;
 	g_DecalLimit = g_Bn.origdecals;
 	g_BenchStockBlood = 0;
 	videoSetFramerateLimit(g_Bn.origfps);
 	g_ModOptions.randommaxguards = g_Bn.origmaxguards;
 	g_ModOptions.randomspawncount = g_Bn.origspawncount;
+}
+
+/**
+ * At exit (main.c's cleanup, before the settings are saved): a bench closed part
+ * way through left its own "1 reinforcement at most" in pd.ini for good.
+ */
+void modBenchTestRestore(void)
+{
+	if (g_Bn.saved) {
+		modBenchRestore();
+	}
 }
 
 /** Decals the game is holding: settled ones on the walls plus the ones still fading or growing. */
@@ -441,6 +454,7 @@ void modBenchTick(void)
 			g_Bn.origfps = videoGetFramerateLimit();
 			g_Bn.origmaxguards = g_ModOptions.randommaxguards;
 			g_Bn.origspawncount = g_ModOptions.randomspawncount;
+			g_Bn.saved = true;
 
 			if (g_BenchDecals >= 0) {
 				g_DecalLimit = g_BenchDecals == 1 ? DECALS_MAX : DECALS_VANILLA; // takes hold when the mission loads (CE v3: the top is unlimited)

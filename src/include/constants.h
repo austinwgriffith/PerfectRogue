@@ -872,6 +872,7 @@ s32 modweaponsMpHidden(s32 mpweaponnum);
 #ifdef PD_PHYSICS
 #define CDTYPE_BGLADDERONLY           0x10000 // MOD: clipping checks - with CDTYPE_BG: only the level's ladder tiles
 #endif
+#define CDTYPE_SWUNGDOORS             0x20000 // MOD: swinging doors standing (part) open, their leaf out in the room
 #define CDTYPE_ALL                    0x003f
 
 #define CHECKVERTICAL_NO  0

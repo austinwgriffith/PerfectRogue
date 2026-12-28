@@ -113,6 +113,8 @@ static void cleanup(void)
 	sysLogPrintf(LOG_NOTE, "shutdown");
 	{
 		extern void modDecalTestRestore(void);
+		extern void modBenchTestRestore(void);
+		modBenchTestRestore();
 		modDecalTestRestore(); // MOD: --decals-play puts back the settings it changed, before they are saved
 	}
 	inputSaveBinds();

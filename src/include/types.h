@@ -1366,6 +1366,10 @@ struct chrdata {
 	u32 mercyBurstHitSerial; // Perfect Random: burst serial used by the current hit count.
 	s16 mercyBurstAnimNum; // Perfect Random: firing animation for the current burst.
 	u8 mercyBurstHitCount; // Perfect Random: hits dealt to the target in the current burst.
+	struct doorobj *swingdoor; // MOD: the open swinging door it is held up by (chrNoteSwingDoor)
+	s32 swingdoorstart60; // when that door began holding it up
+	s32 swingdoorlast60; // when that door last did
+	s32 swingdoorpass60; // it walks through that door until then
 #endif
 #ifdef PD_PHYSICS
 	u32 distantcorpseSerial;
