@@ -223,10 +223,12 @@ static void configSaveEntry(struct configentry *cfg, FILE *f)
 	}
 }
 
-s32 configSave(const char *fname)
+/** Every setting to one file; 0 if any of it could not be written. */
+static s32 configWrite(const char *fname)
 {
 	FILE *f = fsFileOpenWrite(fname);
 	if (!f) {
+		sysLogPrintf(LOG_ERROR, "configSave: can't open %s for writing", fname);
 		return 0;
 	}
 
@@ -261,7 +263,43 @@ s32 configSave(const char *fname)
 		}
 	}
 
-	fsFileFree(f);
+	const s32 ok = !ferror(f);
+
+	// (what is still buffered is written here: a full disk may only show now)
+	if (fclose(f) != 0 || !ok) {
+		sysLogPrintf(LOG_ERROR, "configSave: %s could not be written in full", fname);
+		return 0;
+	}
+
+	return 1;
+}
+
+s32 configSave(const char *fname)
+{
+	char temp[FS_MAXPATH + 1];
+
+	// MOD: written next to the old file first, which it only replaces once it is
+	// whole: a full disk or a crash half way no longer costs every setting
+	snprintf(temp, sizeof(temp), "%s.new", fname);
+
+	if (!configWrite(temp)) {
+		remove(fsFullPath(temp));
+		return 0;
+	}
+
+	if (!fsReplaceFile(temp, fname)) {
+		// (held open by another program: over it, as before)
+		const s32 ok = configWrite(fname);
+
+		if (ok) {
+			remove(fsFullPath(temp));
+		} else {
+			sysLogPrintf(LOG_ERROR, "configSave: the settings are in %s", temp);
+		}
+
+		return ok;
+	}
+
 	return 1;
 }
 

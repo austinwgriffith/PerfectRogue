@@ -5,10 +5,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "game/modcoop.h"
 #include "game/atan2f.h"
 #include "game/cheats.h"
 #include "game/lv.h"
 #include "game/chr.h"
+#include "game/chraction.h"
+#include "lib/rng.h"
+#include "lib/ailist.h"
+#include "game/hudmsg.h"
+#include "game/menu.h"
+#include "game/pad.h"
+#include "game/pdmode.h"
+#include "game/player.h"
+#include "game/playermgr.h"
+#include "game/propobj.h"
+#include "game/title.h"
+#include "lib/main.h"
 #include "game/modalarm.h"
 #include "game/modoptions.h"
 #include "game/modrandom.h"
@@ -22,6 +35,7 @@
 #include "types.h"
 #include "system.h"
 #include "video.h"
+#include "input.h"
 
 /* ---------------------------------------------------------------------
  * Guard-cap stress test, run with:
@@ -1081,5 +1095,418 @@ void modDecalTestTick(void)
 		modDecalFinish();
 		break;
 	}
+	}
+}
+
+/* ---------------------------------------------------------------------
+ * Mercy rule test, played. Debug menu > Mercy Rule Test, or:
+ *
+ *   pd.x86_64.exe --mercy-test
+ *
+ * The Duel's room, without its walk-in: the player with a full shield, and the
+ * Duel's guard across from them with a Farsight and perfect aim. He can't be
+ * hurt, so he goes on shooting.
+ *
+ * The rule under test (chrDamageInner()): a Farsight may hurt the player once
+ * an attack, and every further hit of that attack costs nothing. One hit takes
+ * a full shield, whatever is left of it does not reach the health, and a second
+ * one would kill. So shield and health are filled again when he starts a new
+ * attack, and every attack is a test of its own: dying means that two hits of
+ * one attack got through.
+ *
+ * Every hit is on the screen and in pd.log ("MERCYTEST:", next to the "MERCY:"
+ * lines). The time since the last hit that hurt is there too: a very short one
+ * on the first hit of an attack means that he began a new attack straight away,
+ * which the rule allows.
+ * --------------------------------------------------------------------- */
+
+#define MERCYTEST_GUARD      0      // the Duel's first opponent (setupate.c)
+#define MERCYTEST_COMBAT     0x0402 // his fighting list
+#define MERCYTEST_GUARDPAD   0x0274
+
+extern struct prop *chrGiveWeaponWithAutoModel(struct chrdata *chr, s32 weaponnum, u32 flags);
+
+static struct {
+	bool on;
+	bool entered;    // the level has come up
+	bool ready;      // everyone is in place
+	s32 prevframe;
+	bool placed;     // the guard stands where he should, the guard's own gun is on its way out
+	u32 serial;      // the guard's attack, as last seen
+	s32 attacks;     // attacks that hit the player
+	s32 hurt;        // hits that hurt in this attack
+	s32 lasthurt60;  // when the last one did, -1 never
+	s32 hits;        // hits of this attack
+	s32 blocked;     // hits blocked, in all
+	s32 failed;      // hits that should have been blocked, in all
+} g_Mt;
+
+bool modMercyTestIsOn(void)
+{
+	return g_Mt.on && g_Vars.stagenum == STAGE_DUEL;
+}
+
+static void modMercyTestArm(void)
+{
+	memset(&g_Mt, 0, sizeof(g_Mt));
+
+	modRunStop();
+	modRandomDisarmMission();
+
+	g_MissionConfig.iscoop = false;
+	g_MissionConfig.isanti = false;
+	g_MissionConfig.stagenum = STAGE_DUEL;
+	g_MissionConfig.difficulty = DIFF_PA;
+
+	g_Mt.on = true;
+	g_Mt.lasthurt60 = -1;
+	sysLogPrintf(LOG_NOTE, "MERCYTEST: start");
+}
+
+void modMercyTestBoot(void)
+{
+	modMercyTestArm();
+}
+
+void modMercyTestStart(void)
+{
+	modMercyTestArm();
+
+	g_Vars.bondplayernum = 0;
+	g_Vars.coopplayernum = -1;
+	g_Vars.antiplayernum = -1;
+	setNumPlayers(1);
+
+	menuStop();
+	titleSetNextStage(STAGE_DUEL);
+	lvSetDifficulty(DIFF_PA);
+	titleSetNextMode(TITLEMODE_SKIP);
+	mainChangeToStage(STAGE_DUEL);
+}
+
+static void modMercyTestRefill(void)
+{
+	g_Vars.currentplayer->bondhealth = 1.0f;
+	playerSetShieldFrac(1.0f);
+}
+
+static bool modMercyTestPlace(struct chrdata *chr, s32 padnum, s32 facepadnum)
+{
+	struct pad pad;
+	struct pad face;
+	RoomNum rooms[2];
+	f32 angle;
+
+	padUnpack(padnum, PADFIELD_POS | PADFIELD_ROOM, &pad);
+	padUnpack(facepadnum, PADFIELD_POS, &face);
+	rooms[0] = pad.room;
+	rooms[1] = -1;
+	angle = atan2f(face.pos.x - pad.pos.x, face.pos.z - pad.pos.z);
+
+	if (angle < 0.0f) {
+		angle += M_BADTAU;
+	}
+
+	return chrMoveToPos(chr, &pad.pos, rooms, angle, true);
+}
+
+/** A guard's hit on the player (chrDamageInner()), after the rule has had its say. shield: before the hit, 8 is full. */
+void modMercyTestNoteHit(struct chrdata *attacker, bool blocked, f32 shield)
+{
+	char text[96];
+	char since[32];
+
+	if (!modMercyTestIsOn() || !g_Mt.ready) {
+		return;
+	}
+
+	if (g_Mt.hits++ == 0) {
+		g_Mt.attacks++;
+	}
+
+	since[0] = '\0';
+
+	if (g_Mt.lasthurt60 >= 0) {
+		snprintf(since, sizeof(since), ", %.1fs since hurt", (g_Vars.lvframe60 - g_Mt.lasthurt60) / 60.0f);
+	}
+
+	if (blocked) {
+		g_Mt.blocked++;
+	} else {
+		g_Mt.hurt++;
+		g_Mt.lasthurt60 = g_Vars.lvframe60;
+
+		if (g_Mt.hurt > 1) {
+			g_Mt.failed++;
+		}
+	}
+
+	snprintf(text, sizeof(text), "Attack %d, hit %d: %s%s\n", g_Mt.attacks, g_Mt.hits,
+			blocked ? "BLOCKED" : g_Mt.hurt > 1 ? "HURT AGAIN - RULE FAILED" : "HURT", since);
+	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+
+	sysLogPrintf(LOG_NOTE, "MERCYTEST: attack %d (serial %u) hit %d: %s, shield before %.0f%%%s; in all %d blocked, %d wrongly let through",
+			g_Mt.attacks, attacker->mercyBurstSerial, g_Mt.hits, blocked ? "blocked" : "hurt", shield * 12.5f, since,
+			g_Mt.blocked, g_Mt.failed);
+}
+
+/** Called every tick from modRunTick(). */
+void modMercyTestTick(void)
+{
+	struct player *player = g_Vars.currentplayer;
+	struct chrdata *guard;
+
+	if (!g_Mt.on || player == NULL || player != g_Vars.bond) {
+		return;
+	}
+
+	if (g_Vars.stagenum != STAGE_DUEL) {
+		if (g_Mt.entered) {
+			// the room was left: the Duel is the Duel again
+			sysLogPrintf(LOG_NOTE, "MERCYTEST: end, %d attacks hit, %d hits blocked, %d wrongly let through",
+					g_Mt.attacks, g_Mt.blocked, g_Mt.failed);
+			memset(&g_Mt, 0, sizeof(g_Mt));
+		}
+
+		return;
+	}
+
+	if (g_Vars.lvframenum < g_Mt.prevframe) {
+		g_Mt.ready = g_Mt.placed = false; // started again from the end screen
+	}
+
+	g_Mt.entered = true;
+	g_Mt.prevframe = g_Vars.lvframenum;
+
+	if (player->prop == NULL || player->prop->chr == NULL || player->isdead || lvIsPaused()) {
+		return;
+	}
+
+	guard = chrFindByLiteralId(MERCYTEST_GUARD);
+
+	if (guard == NULL || guard->prop == NULL || guard->model == NULL) {
+		return;
+	}
+
+	if (!g_Mt.ready) {
+		// once the fade is over and the guard's own setup list has run
+		if (g_Vars.lvframe60 < TICKS(60) || g_Vars.tickmode != TICKMODE_NORMAL) {
+			return;
+		}
+
+		if (g_Mt.placed) {
+			if (chrGetHeldProp(guard, HAND_LEFT) || chrGetHeldProp(guard, HAND_RIGHT)) {
+				return; // a deleted gun goes on the next prop tick
+			}
+		} else if (!modMercyTestPlace(guard, MERCYTEST_GUARDPAD, MERCYTEST_PLAYERPAD)) {
+			return;
+		} else {
+			weaponDeleteFromChr(guard, HAND_LEFT);
+			weaponDeleteFromChr(guard, HAND_RIGHT);
+			g_Mt.placed = true;
+			player->vv_theta = atan2f(-(guard->prop->pos.x - player->prop->pos.x), guard->prop->pos.z - player->prop->pos.z) * 360.0f / M_BADTAU;
+			player->vv_verta = 0;
+			return;
+		}
+
+		if (chrGiveWeaponWithAutoModel(guard, WEAPON_FARSIGHT, 0) == NULL) {
+			sysLogPrintf(LOG_WARNING, "MERCYTEST: the guard could not be given a Farsight");
+		}
+
+		guard->chrflags |= CHRCFLAG_INVINCIBLE;
+		guard->ailist = ailistFindById(MERCYTEST_COMBAT);
+		guard->aioffset = 0;
+
+		g_Mt.serial = guard->mercyBurstSerial;
+		g_Mt.hurt = 0;
+		g_Mt.hits = 0;
+		g_Mt.lasthurt60 = -1;
+		g_Mt.ready = true;
+		inputAutoLockMouse(true); // booted straight here, no menu has closed to do it
+		modMercyTestRefill();
+		playerDisplayShield();
+		hudmsgCreateWithFlags("Mercy rule test: Farsight, 1 hit an attack\n", HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE);
+		sysLogPrintf(LOG_NOTE, "MERCYTEST: ready, shield %.0f%%", chrGetShield(player->prop->chr) * 12.5f);
+		return;
+	}
+
+	if (guard->mercyBurstSerial != g_Mt.serial) {
+		// a new attack: a new test
+		g_Mt.serial = guard->mercyBurstSerial;
+		g_Mt.hurt = 0;
+
+		if (g_Mt.hits > 0) {
+			g_Mt.hits = 0;
+			modMercyTestRefill();
+			playerDisplayShield();
+		}
+	}
+}
+
+/* ---------------------------------------------------------------------
+ * Co-op benchmark: --coop-bench N [--bench-seconds S] [--bench-stage 0x32]
+ * (or double-click "Run Co-op Benchmark.cmd", which does 1 to 4 players).
+ *
+ * N invincible players in N windows, and the shipped limit of 32 hunters for
+ * each of them up all the time. Everyone turns slowly on the spot, and every
+ * player kills one hunter a second, so there are bodies and blood too. The first
+ * ten seconds, while the hunters arrive, are not counted. Nothing in pd.ini is
+ * changed; the frame limiter is lifted for the run.
+ * --------------------------------------------------------------------- */
+
+s32 g_CoopBench = 0;
+s32 g_CoopBenchWave = 0;  // --bench-wave: waves of this many, 5 seconds apart, not as many as fit
+s32 g_CoopBenchKills = 1; // --bench-kills: a second, by each player
+
+static struct {
+	s32 phase;
+	s32 waited;
+	s32 origfps;
+	u64 start;
+	u64 last;
+	u64 nextkill;
+	u64 nextinfo;
+	u32 *dt;
+	s32 frames;
+	s32 peak;
+	u64 upsum;
+	u32 minfree;
+	s32 kills;
+} g_Cb;
+
+static void modCoopBenchKill(s32 playernum)
+{
+	const s32 num = chrsGetNumSlots();
+	const s32 from = rngRandom() % num;
+	s32 i;
+
+	for (i = 0; i < num; i++) {
+		struct chrdata *chr = &g_ChrSlots[(from + i) % num];
+
+		if (chr->chrnum >= 0 && chr->prop && chr->model && chr->prop->type == PROPTYPE_CHR && chr->team == TEAM_ENEMY
+				&& !chrIsDead(chr) && (!modCoopIsOn() || modCoopHasSeek(chr))) {
+			struct coord dir = {0, 0, 1};
+			struct gset gset = {0};
+
+			gset.weaponnum = WEAPON_FALCON2;
+			chrBeginDeath(chr, &dir, 0, HITPART_TORSO, &gset, false, playernum);
+			g_Cb.kills++;
+			return;
+		}
+	}
+}
+
+static void modCoopBenchFinish(void)
+{
+	char line[320];
+	const s32 n = g_Cb.frames;
+	const f32 avg = modBenchAvgMs(g_Cb.dt, 0, n);
+	f32 p95 = 0;
+	f32 p99 = 0;
+	FILE *fp;
+
+	if (n > 0) {
+		qsort(g_Cb.dt, n, sizeof(u32), modBenchCmpU32);
+		p95 = g_Cb.dt[(s32)(n * 0.95f)] / 1000.0f;
+		p99 = g_Cb.dt[(s32)(n * 0.99f)] / 1000.0f;
+	}
+
+	snprintf(line, sizeof(line),
+			"%d player%s: %.0f fps on average (%.2f ms), slowest 5%% under %.0f fps, slowest 1%% under %.0f fps | "
+			"hunters up %.0f on average, %d at most of %d, %d killed | stage 0x%02x, %d frames, least memory free %u KB",
+			g_CoopBench, g_CoopBench > 1 ? "s" : "", avg > 0 ? 1000.0f / avg : 0.0f, avg, p95 > 0 ? 1000.0f / p95 : 0.0f,
+			p99 > 0 ? 1000.0f / p99 : 0.0f, n ? (f32)g_Cb.upsum / n : 0.0f, g_Cb.peak, g_CoopBench * 32, g_Cb.kills,
+			g_BenchStage, n, g_Cb.minfree / 1024);
+	sysLogPrintf(LOG_NOTE, "COOP BENCH %s", line);
+
+	fp = fopen("coop-bench-results.txt", "a");
+
+	if (fp) {
+		fprintf(fp, "%s\n", line);
+		fclose(fp);
+	}
+
+	videoSetFramerateLimit(g_Cb.origfps);
+	exit(0);
+}
+
+void modCoopBenchTick(void)
+{
+	u64 now;
+	s32 up;
+	s32 i;
+
+	if (g_CoopBench <= 0 || g_ModGuideTest > 0 || g_ModWheelTest > 0 || g_ModHelpersTest > 0 || !g_Vars.currentplayer || g_Vars.currentplayernum != 0) {
+		return;
+	}
+
+	if (g_Cb.phase == 0) {
+		if (g_Vars.lvframenum > 60) {
+			g_CoopBench = MIN(g_CoopBench, MAX_PLAYERS);
+			g_Cb.dt = malloc(sizeof(u32) * BENCH_MAXFRAMES);
+			g_Cb.origfps = videoGetFramerateLimit();
+			g_Cb.minfree = 0xffffffffu;
+			sysLogPrintf(LOG_NOTE, "SELFTEST START coop bench, %d players, stage 0x%02x, %d seconds", g_CoopBench, g_BenchStage, g_BenchSeconds);
+			modRunStartArenaMission(g_BenchStage);
+			g_Cb.phase = 1;
+		}
+
+		return;
+	}
+
+	if (g_Cb.phase == 1) {
+		if (g_Vars.stagenum == g_BenchStage && g_Vars.lvframenum > 60 && modRandomIsOn() && PLAYERCOUNT() == g_CoopBench) {
+			videoSetFramerateLimit(5000);
+			g_Cb.start = g_Cb.last = g_Cb.nextkill = sysGetMicroseconds();
+			g_Cb.phase = 2;
+		} else if (++g_Cb.waited > 4000) {
+			sysLogPrintf(LOG_ERROR, "SELFTEST FAIL coop bench: the mission did not start");
+			videoSetFramerateLimit(g_Cb.origfps);
+			exit(1);
+		}
+
+		return;
+	}
+
+	now = sysGetMicroseconds();
+	up = modAlarmGetAliveCount();
+
+	for (i = 0; i < PLAYERCOUNT(); i++) {
+		g_Vars.players[i]->invincible = true;
+		g_Vars.players[i]->vv_theta += 0.3f * g_Vars.lvupdate60f;
+
+		if (g_Vars.players[i]->vv_theta >= 360.0f) {
+			g_Vars.players[i]->vv_theta -= 360.0f;
+		}
+	}
+
+	if (now - g_Cb.start > 10000000u) {
+		if (g_Cb.dt && g_Cb.frames < BENCH_MAXFRAMES) {
+			g_Cb.dt[g_Cb.frames++] = now - g_Cb.last;
+			g_Cb.upsum += up;
+		}
+
+		g_Cb.peak = MAX(g_Cb.peak, up);
+		g_Cb.minfree = MIN(g_Cb.minfree, mempGetStageFreeTotal());
+
+		if (now >= g_Cb.nextkill) {
+			g_Cb.nextkill = now + 1000000u;
+
+			for (i = 0; i < PLAYERCOUNT() * g_CoopBenchKills; i++) {
+				modCoopBenchKill(i % PLAYERCOUNT());
+			}
+		}
+	}
+
+	g_Cb.last = now;
+
+	if (now >= g_Cb.nextinfo) {
+		g_Cb.nextinfo = now + 5000000u;
+		sysLogPrintf(LOG_NOTE, "SELFTEST INFO coop bench t=%d s (%d s of the game's): %d hunters up", (s32)((now - g_Cb.start) / 1000000u),
+				g_Vars.lvframe60 / 60, up);
+	}
+
+	if (now - g_Cb.start > (u64)(g_BenchSeconds + 10) * 1000000u) {
+		modCoopBenchFinish();
 	}
 }

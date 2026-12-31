@@ -4421,6 +4421,8 @@ struct activemenu {
 	/*    */ f32 mousex;
 	/*    */ f32 mousey;
 	/*    */ u8 grenades; // the menu is the grenade picker (hold Cycle Quick Grenade)
+	/*    */ u8 weaponpage; // MOD: weapon pages - which eight of the weapons it shows
+	/*    */ u8 numweaponpages;
 #endif
 };
 
@@ -6290,6 +6292,11 @@ struct extplayerconfig {
 	s32 usereloads;
 	s32 hidethrowables;
 	s32 lefthanded; // MOD: left-handed - the guns mirrored to the left (bondgun.c)
+	// MOD: Perfect Rogue: the Gameplay Helpers, each player's own
+	s32 guidearrows; // Objective Path: arrows on the ground to the objective (modguide.c)
+	s32 gunsloaded; // Guns Start Loaded: a gun picked up has a full clip (bgunLoadPickup())
+	s32 highlightallies; // Highlight Allies: partners and the other players in green (modguide.c)
+	s32 highlightobjectives; // Highlight Objectives: yellow to kill, blue to pacify (modguide.c)
 };
 
 struct setupblock {

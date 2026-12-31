@@ -33,6 +33,7 @@
 #include "game/tex.h"
 #include "game/camera.h"
 #include "game/player.h"
+#include "game/modcoop.h"
 #include "game/modeldef.h"
 #include "game/healthbar.h"
 #include "game/hudmsg.h"
@@ -623,6 +624,8 @@ void playerStartNewLife(void)
 		// Mission Respawn: where the player fell, facing the way they
 		// faced; or, with no floor there, where they last stood on one
 		// (modrespawn.c). With neither, the mission's spawn pad below.
+	} else if (modCoopTakeSpawn(&pos, rooms, &angle)) {
+		// Perfect Rogue co-op: beside a living teammate. See modcoop.c.
 	} else if (modRunTakeSpawn(&pos, rooms, &angle)) {
 		// A Randomizer run: the room this hop landed in, which is the whole
 		// of what a hop is. See modrun.c.
@@ -672,7 +675,11 @@ void playerStartNewLife(void)
 	playerSetCamPropertiesWithRoom(&pos, &g_Vars.currentplayer->bond2.unk28,
 			&g_Vars.currentplayer->bond2.unk1c, rooms[0]);
 
-	if (g_Vars.coopplayernum >= 0) {
+	if (modCoopIsOn()) {
+		// Perfect Rogue co-op: the guns and ammunition stay as they were, and the
+		// stage's own kit is not dealt again
+		cmd = NULL;
+	} else if (g_Vars.coopplayernum >= 0) {
 		u32 stack;
 		bool ammotypesheld[33];
 		s32 stack2[2];
@@ -832,6 +839,7 @@ void playerStartNewLife(void)
 	// And the damage the run has taken so far, after playerSpawn() has set the
 	// shield back to zero.
 	modRunRestoreHealth();
+	modCoopRestoreShield();
 
 	// netplay: a match carried on: the player's health and shield as they were
 	if (g_NetMode == NETMODE_SERVER) {
@@ -1150,6 +1158,14 @@ static bool playerSpawnRandomWeapons(void)
 		}
 
 		invGiveSingleWeapon(weaponnum);
+
+		// Perfect Rogue co-op: a new life in a mission under way keeps the guns and
+		// ammunition it had. No second kit.
+		if (!fresh && modCoopIsOn()) {
+			bgunEquipWeapon2(HAND_LEFT, WEAPON_NONE);
+			bgunEquipWeapon2(HAND_RIGHT, weaponnum);
+			return true;
+		}
 
 		if (utility > WEAPON_NONE) {
 			invGiveSingleWeapon(utility);
@@ -1500,8 +1516,13 @@ void playerChooseBodyAndHead(s32 *bodynum, s32 *headnum, s32 *arg2)
 		return;
 	}
 
+	// Perfect Rogue co-op: who they chose to be in the lobby
+	if (modCoopChooseBodyAndHead(bodynum, headnum)) {
+		return;
+	}
+
 	outfit = g_Vars.currentplayer->bondtype;
-	solo = !(g_Vars.coopplayernum >= 0) || (g_Vars.currentplayer != g_Vars.coop);
+	solo = !(g_Vars.coopplayernum >= 0) || (modCoopIsOn() ? g_Vars.currentplayer == g_Vars.bond : g_Vars.currentplayer != g_Vars.coop);
 
 #ifdef PLATFORM_N64
 	if (cheatIsActive(CHEAT_PLAYASELVIS)) {
@@ -1826,9 +1847,7 @@ void playerTickChrBody(void)
 			texGetPoolLeftPos(&texpool);
 		} else {
 			// 2-4 players
-			if (g_HeadsAndBodies[bodynum].modeldef == NULL) {
-				g_HeadsAndBodies[bodynum].modeldef = modeldefLoadToNew(g_HeadsAndBodies[bodynum].filenum);
-			}
+			bodyLoad(bodynum); // MOD: (which makes a custom model of it too)
 
 			bodymodeldef = g_HeadsAndBodies[bodynum].modeldef;
 
@@ -4880,6 +4899,14 @@ void playerTick(bool arg0)
 				{
 					mainEndStage();
 				}
+			} else if (modCoopIsOn()) {
+				if (modCoopEveryoneIsDead()) {
+					if (!g_MainIsEndscreen) {
+						mainEndStage();
+					}
+				} else {
+					chrsClearRefsToPlayer(g_Vars.currentplayernum);
+				}
 			} else if (g_Vars.coopplayernum >= 0) {
 				if (g_Vars.currentplayer == g_Vars.bond
 						&& g_Vars.coop->isdead
@@ -5374,6 +5401,19 @@ Gfx *playerRenderHud(Gfx *gdl)
 							if (joyGetButtons(optionsGetContpadNum1(g_Vars.currentplayerstats->mpindex), 0xb000) && !mpIsPaused()) {
 								g_Vars.currentplayer->dostartnewlife = true;
 							}
+						} else if (modCoopIsOn()) {
+							// Perfect Rogue co-op: after the wait, a life the living pay for. See modcoop.c.
+							g_Vars.currentplayer->coopcanrestart = modCoopNumAlive() > 0;
+
+							if (modCoopCanRespawn() && !mpIsPaused()
+									&& joyGetButtons(optionsGetContpadNum1(g_Vars.currentplayerstats->mpindex), 0xb000)) {
+								modCoopTakeRespawnHealth();
+								g_Vars.currentplayer->dostartnewlife = true;
+								g_Vars.currentplayer->oldhealth = 0;
+								g_Vars.currentplayer->oldarmour = 0;
+								g_Vars.currentplayer->apparenthealth = 0;
+								g_Vars.currentplayer->apparentarmour = 0;
+							}
 						} else {
 							// Coop
 							if (g_Vars.coopplayernum >= 0 &&
@@ -5637,7 +5677,8 @@ void playerDieByShooter(u32 shooter, bool force)
 		if (g_Vars.mplayerisrunning &&
 				(g_Vars.antiplayernum < 0
 				 || g_Vars.currentplayernum != g_Vars.antiplayernum
-				 || shooter != g_Vars.antiplayernum)) {
+				 || shooter != g_Vars.antiplayernum)
+				&& !modCoopIsOn()) { // (Perfect Rogue co-op: guns are kept for the next life)
 			currentPlayerDropAllItems();
 		}
 

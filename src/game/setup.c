@@ -1,6 +1,7 @@
 #include <string.h>
 #include <ultra64.h>
 #include "game/modrun.h"
+#include "game/modcoop.h"
 #include "game/modrandom.h"
 #include "game/modspawnedit.h"
 #include "game/modoptions.h"
@@ -997,7 +998,7 @@ void setupCreateMine(struct mineobj *mine, s32 cmdindex)
 	setupCreateObject(&mine->base, cmdindex);
 
 	if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
-		mine->base.hidden = (mine->base.hidden & 0x0fffffff) | (2 << 28);
+		mine->base.hidden = (mine->base.hidden & 0x0fffffff) | ((modCoopIsOn() ? 0xfu : 2u) << 28); // (nobody's: 2 is a player in Perfect Rogue co-op)
 	}
 
 	mine->base.prop->forcetick = true;

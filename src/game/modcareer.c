@@ -5,6 +5,7 @@
 #include "game/playermgr.h"
 #include "game/game_0b0fd0.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/chraction.h"
 #include "game/hudmsg.h"
 #include "game/modghost.h"
@@ -86,8 +87,146 @@ static bool g_ModCareerStartOption;  // ...but only by the Starting Mission opti
 #define MODACHV_BANDIT_CIVS      5 // civilians killed in one mission
 #define MODACHV_AIM_MINSHOTS     1 // Perfect Aim needs at least this many shots fired
 
+// The intermission shows the mission just cleared on its own: the run's
+// totals now minus the totals when that mission began.
+struct modcareerrunstats {
+	s32 kills, civs, knockouts, friendlies;
+	s32 region[7];
+	s32 weaponkills[MODCAREER_KILLSLOTS];
+	s32 knifeheads, psychosis, friendkills, explosions;
+};
+
+/** Achievements of the mission just played: each one unlocks a boon for the next. */
+enum { ACH_CIVS, ACH_BUDDY, ACH_SURRENDER, ACH_COUNT };
+
+/**
+ * What is a player's own in a Gauntlet: the boons, what earns them, and the
+ * stats. (The mission, the ramp and the modifiers are everyone's.) The names the
+ * code uses, g_ModCareerBoonPick and so on, are those of the player it is running
+ * for: modCareerMe().
+ */
+static struct modcareerplayer {
+	s32 PermOwed; // permanent picks still to offer, one after the other
+	s32 BoonPick; // pool entry taken for this mission, -1 for none
+	s32 Offers[MODCAREER_NUM_OFFERS]; // the pool entries on offer
+	char OfferLabels[MODCAREER_NUM_OFFERS][48];
+	s32 NumOffers;
+	bool BoonPending;
+	bool BoonApplied;
+	bool BriefDone; // the enemy briefing has been confirmed for this mission
+	bool CloakReward;
+	bool MineLayerHit; // 3 kills with one grenade this mission
+	bool MineLayerOffer; // ...earned last mission: offered now
+	s32 AlienReward; // bits: 1 Maian backup, 2 Skedar swarm, offered on next map
+	bool BlondReward; // Mr Blonde killed in his revenge: a Devastator is offered on next map
+	s32 StatRegion[7]; // by SHOTREGION: shots fired (TOTAL) and where the hits landed
+	s32 StatWeaponKills[MODCAREER_KILLSLOTS]; // enemies the player killed, by weapon (and sentry type)
+	bool Perm[MODCAREER_PERM_COUNT]; // the permanent boons owned this run
+	s32 StatKnifeHeads; // combat knife hits to the head
+	s32 StatPsychosis; // enemies sent psychotic by the player
+	s32 StatExplosions; // the player's kills made by explosions
+	s32 StatFriendKills; // enemies killed by friendlies (allies, not the player)
+	s32 MostKills; // most kills in one map
+	char MostKillsName[48];
+	s32 KillBase; // kills at the start of the map being played
+	struct modcareerrunstats Base; // the totals when the mission being played began
+	struct modcareerrunstats Last; // the mission just cleared
+	bool IntermissionPending;
+	bool Hurt[ACH_COUNT]; // broken during the mission being played
+	bool Earned[ACH_COUNT]; // earned in the mission before: what the boon pick is built from
+	u8 ShotSurrender[1024]; // by chrnum: hit by the player while surrendering
+	bool PermNew[MODCAREER_PERM_COUNT]; // taken at the start of this mission
+	s32 PermOffers[MODCAREER_PERM_COUNT];
+	s32 NumPermOffers;
+	bool PermPending;
+	s32 Charges[2];
+	s32 PocketSentries;
+	f32 CarryShield; // shield kept from the last mission
+	s32 StatKills;
+	s32 StatCivs;
+	s32 StatKnockouts;
+	s32 StatFriendlies;
+	s32 StatShots;
+	s32 StatHits;
+} g_ModCareerPlayers[MAX_PLAYERS];
+
+static s32 g_ModCareerFor = -1; // working for this player whoever's turn it is, -1 for no one
+
+s32 modCareerMe(void)
+{
+	if (g_ModCareerFor >= 0) {
+		return g_ModCareerFor;
+	}
+
+	return modCoopIsOn() && g_Vars.currentplayernum >= 0 && g_Vars.currentplayernum < MAX_PLAYERS ? g_Vars.currentplayernum : 0;
+}
+
+/** Work for one player until this is called again with what it returns. */
+s32 modCareerActAs(s32 playernum)
+{
+	const s32 prev = g_ModCareerFor;
+
+	g_ModCareerFor = playernum >= MAX_PLAYERS ? -1 : playernum;
+
+	return prev;
+}
+
+/** The same, for the player whose chr this is. */
+static s32 modCareerActAsProp(struct prop *prop)
+{
+	return modCareerActAs(modCoopIsOn() && prop && prop->type == PROPTYPE_PLAYER ? playermgrGetPlayerNumByProp(prop) : g_ModCareerFor);
+}
+
+// the block that follows, once for every player there may be
+#define MODCAREER_EACH for (s32 each = 0, eachprev = modCareerActAs(0); each < MAX_PLAYERS || (modCareerActAs(eachprev), false); modCareerActAs(++each))
+
+#define g_ModCareerPermOwed (g_ModCareerPlayers[modCareerMe()].PermOwed)
+#define g_ModCareerBoonPick (g_ModCareerPlayers[modCareerMe()].BoonPick)
+#define g_ModCareerOffers (g_ModCareerPlayers[modCareerMe()].Offers)
+#define g_ModCareerOfferLabels (g_ModCareerPlayers[modCareerMe()].OfferLabels)
+#define g_ModCareerNumOffers (g_ModCareerPlayers[modCareerMe()].NumOffers)
+#define g_ModCareerBoonPending (g_ModCareerPlayers[modCareerMe()].BoonPending)
+#define g_ModCareerBoonApplied (g_ModCareerPlayers[modCareerMe()].BoonApplied)
+#define g_ModCareerBriefDone (g_ModCareerPlayers[modCareerMe()].BriefDone)
+#define g_ModCareerCloakReward (g_ModCareerPlayers[modCareerMe()].CloakReward)
+#define g_ModCareerMineLayerHit (g_ModCareerPlayers[modCareerMe()].MineLayerHit)
+#define g_ModCareerMineLayerOffer (g_ModCareerPlayers[modCareerMe()].MineLayerOffer)
+#define g_ModCareerAlienReward (g_ModCareerPlayers[modCareerMe()].AlienReward)
+#define g_ModCareerBlondReward (g_ModCareerPlayers[modCareerMe()].BlondReward)
+#define g_ModCareerStatRegion (g_ModCareerPlayers[modCareerMe()].StatRegion)
+#define g_ModCareerStatWeaponKills (g_ModCareerPlayers[modCareerMe()].StatWeaponKills)
+#define g_ModCareerPerm (g_ModCareerPlayers[modCareerMe()].Perm)
+#define g_ModCareerStatKnifeHeads (g_ModCareerPlayers[modCareerMe()].StatKnifeHeads)
+#define g_ModCareerStatPsychosis (g_ModCareerPlayers[modCareerMe()].StatPsychosis)
+#define g_ModCareerStatExplosions (g_ModCareerPlayers[modCareerMe()].StatExplosions)
+#define g_ModCareerStatFriendKills (g_ModCareerPlayers[modCareerMe()].StatFriendKills)
+#define g_ModCareerMostKills (g_ModCareerPlayers[modCareerMe()].MostKills)
+#define g_ModCareerMostKillsName (g_ModCareerPlayers[modCareerMe()].MostKillsName)
+#define g_ModCareerKillBase (g_ModCareerPlayers[modCareerMe()].KillBase)
+#define g_ModCareerBase (g_ModCareerPlayers[modCareerMe()].Base)
+#define g_ModCareerLast (g_ModCareerPlayers[modCareerMe()].Last)
+#define g_ModCareerIntermissionPending (g_ModCareerPlayers[modCareerMe()].IntermissionPending)
+#define g_ModCareerHurt (g_ModCareerPlayers[modCareerMe()].Hurt)
+#define g_ModCareerEarned (g_ModCareerPlayers[modCareerMe()].Earned)
+#define g_ModCareerShotSurrender (g_ModCareerPlayers[modCareerMe()].ShotSurrender)
+#define g_ModCareerPermNew (g_ModCareerPlayers[modCareerMe()].PermNew)
+#define g_ModCareerPermOffers (g_ModCareerPlayers[modCareerMe()].PermOffers)
+#define g_ModCareerNumPermOffers (g_ModCareerPlayers[modCareerMe()].NumPermOffers)
+#define g_ModCareerPermPending (g_ModCareerPlayers[modCareerMe()].PermPending)
+#define g_ModCareerCharges (g_ModCareerPlayers[modCareerMe()].Charges)
+#define g_ModCareerPocketSentries (g_ModCareerPlayers[modCareerMe()].PocketSentries)
+#define g_ModCareerCarryShield (g_ModCareerPlayers[modCareerMe()].CarryShield)
+#define g_ModCareerStatKills (g_ModCareerPlayers[modCareerMe()].StatKills)
+#define g_ModCareerStatCivs (g_ModCareerPlayers[modCareerMe()].StatCivs)
+#define g_ModCareerStatKnockouts (g_ModCareerPlayers[modCareerMe()].StatKnockouts)
+#define g_ModCareerStatFriendlies (g_ModCareerPlayers[modCareerMe()].StatFriendlies)
+#define g_ModCareerStatShots (g_ModCareerPlayers[modCareerMe()].StatShots)
+#define g_ModCareerStatHits (g_ModCareerPlayers[modCareerMe()].StatHits)
+
 static s32 g_ModCareerMission; // (tentative definition: the gauntlet state below uses the same one)
 s32 g_ModAchvLevel[MODACHV_COUNT];
+s32 g_ModAchvLevelCoop[MODACHV_COUNT]; // co-op's own set: earned together, kept apart from solo's
+s32 g_ModCareerBestCoop;                // and its own best score
 static const struct { const char *name; const char *desc; } g_ModAchvInfo[MODACHV_COUNT] = {
 	{ "Pacifist", "Beat a gauntlet mission 9+ without killing anyone besides objectives." },
 	{ "Green star agent", "Beat a gauntlet mission without missing a shot." },
@@ -106,9 +245,15 @@ static s32 g_ModAchvNew[MODACHV_COUNT]; // earned (or upgraded) since the last m
 static s32 g_ModAchvRun[MODACHV_COUNT]; // earned (or upgraded) in the whole run: each gets a popup when the run ends
 static s32 g_ModAchvRunCursor;          // the next one of those to show
 
+/** Solo's achievements or co-op's own, whichever the menu open or the Gauntlet starting is about. */
+s32 *modAchvLevels(void)
+{
+	return modCoopIsOn() || g_ModCoopPlayers > 1 ? g_ModAchvLevelCoop : g_ModAchvLevel;
+}
+
 bool modCareerStartMissionUnlocked(void)
 {
-	return g_ModAchvLevel[MODACHV_WORTH] > 0;
+	return modAchvLevels()[MODACHV_WORTH] > 0;
 }
 
 /** The Starting Mission options: Mission 1, 9 (Proved your worth), 15 (Gauntlet Enjoyer), 20 (Gauntlet Master). */
@@ -122,9 +267,9 @@ s32 modCareerStartMissionNumber(s32 option)
 bool modCareerStartOptionUnlocked(s32 option)
 {
 	switch (option) {
-	case 1: return g_ModAchvLevel[MODACHV_WORTH] > 0;
-	case 2: return g_ModAchvLevel[MODACHV_ENJOYER] > 0;
-	case 3: return g_ModAchvLevel[MODACHV_MASTER] > 0;
+	case 1: return modAchvLevels()[MODACHV_WORTH] > 0;
+	case 2: return modAchvLevels()[MODACHV_ENJOYER] > 0;
+	case 3: return modAchvLevels()[MODACHV_MASTER] > 0;
 	}
 
 	return option == 0;
@@ -146,6 +291,7 @@ const char *modAchvDescription(s32 index)
 /** Earn an achievement on the run's difficulty; remembered only if it beats the best so far. */
 static void modAchvAward(s32 index)
 {
+	s32 *const levels = modCoopIsOn() ? g_ModAchvLevelCoop : g_ModAchvLevel;
 	static const char *const diffname[] = { "", "Agent", "Special Agent", "Perfect Agent" };
 	char text[96];
 	s32 level;
@@ -159,15 +305,15 @@ static void modAchvAward(s32 index)
 	if (level < 1) level = 1;
 	if (level > 3) level = 3;
 
-	if (level <= g_ModAchvLevel[index]) {
+	if (level <= levels[index]) {
 		return;
 	}
 
-	g_ModAchvLevel[index] = level;
+	levels[index] = level;
 	g_ModAchvNew[index] = level;
 	g_ModAchvRun[index] = level;
 	snprintf(text, sizeof(text), "Achievement: %s (%s)\n", g_ModAchvInfo[index].name, diffname[level]);
-	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+	modCoopMessageAll(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 #ifndef PLATFORM_N64
 	configSave(CONFIG_PATH);
 #endif
@@ -241,12 +387,20 @@ bool modAchvRunNext(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, size_t
 /** A mission was cleared (call before its per-mission counters are banked and reset). */
 static void modAchvMissionCleared(void)
 {
-	const struct playerstats *stats = &g_Vars.playerstats[g_Vars.bondplayernum < 0 ? 0 : g_Vars.bondplayernum];
+	s32 shots = 0;
 	s32 hits = 0;
 	s32 i;
+	s32 p;
 
-	for (i = SHOTREGION_HEAD; i <= SHOTREGION_OBJECT; i++) {
-		hits += stats->shotcount[i];
+	// (co-op: everyone's shots together)
+	for (p = 0; p < PLAYERCOUNT(); p++) {
+		const struct playerstats *stats = &g_Vars.playerstats[p];
+
+		shots += stats->shotcount[SHOTREGION_TOTAL];
+
+		for (i = SHOTREGION_HEAD; i <= SHOTREGION_OBJECT; i++) {
+			hits += stats->shotcount[i];
+		}
 	}
 
 	if (g_ModCareerMission + 1 >= MODACHV_PACIFIST_MISSION && g_ModAchvMissionKills == 0) {
@@ -254,7 +408,7 @@ static void modAchvMissionCleared(void)
 	}
 
 	// every shot fired found something to hit (the stats count one hit per shot)
-	if (stats->shotcount[SHOTREGION_TOTAL] >= MODACHV_AIM_MINSHOTS && hits >= stats->shotcount[SHOTREGION_TOTAL]) {
+	if (shots >= MODACHV_AIM_MINSHOTS && hits >= shots) {
 		modAchvAward(MODACHV_PERFECTAIM);
 	}
 
@@ -276,7 +430,6 @@ static void modAchvMissionCleared(void)
 
 	modAchvStartMission();
 }
-static s32 g_ModCareerPermOwed; // permanent picks still to offer, one after the other
 
 s32 modCareerEventKind(s32 index)
 {
@@ -301,7 +454,7 @@ bool modCareerEventAllowed(s32 kind)
 }
 s32 g_ModCareerStepGuards = 1;
 s32 g_ModCareerStepSpawn = 25;
-s32 g_ModCareerStepAccuracy = 30;
+s32 g_ModCareerStepAccuracy = 40;
 s32 g_ModCareerStepDamage = 20; // unused: damage is no longer ramped
 s32 g_ModCareerStepAkimbo = 10;  // % more guards dual wielding, per mission
 s32 g_ModCareerStepRespawn = 25;
@@ -365,19 +518,10 @@ static char g_ModCareerStatus[96] = "";
 
 // Boons picked so far, whether one is still owed for the mission just loaded,
 // and whether this mission's have been handed out yet.
-static s32 g_ModCareerBoonPick = -1;   // pool entry taken for this mission, -1 for none
-static s32 g_ModCareerOffers[MODCAREER_NUM_OFFERS]; // the pool entries on offer
-static char g_ModCareerOfferLabels[MODCAREER_NUM_OFFERS][48];
-static bool g_ModCareerBoonPending;
-static bool g_ModCareerBoonApplied;
 #ifndef PLATFORM_N64
 static char g_ModCareerMapName[48];
 static u32 g_ModCareerMapNameStart60;
 #endif
-static bool g_ModCareerBriefDone; // the enemy briefing has been confirmed for this mission
-static bool g_ModCareerCloakReward;
-static bool g_ModCareerMineLayerHit;   // 3 kills with one grenade this mission
-static bool g_ModCareerMineLayerOffer; // ...earned last mission: offered now
 static s16 g_ModCareerGrenadePending;  // the id an explosion made now gets
 static s16 g_ModCareerGrenadeCurrent;  // whose explosion is dealing damage now
 static s32 g_ModCareerGrenadeNext;
@@ -403,8 +547,6 @@ void modCareerGrenadeSource(s16 id)
 {
 	g_ModCareerGrenadeCurrent = id;
 }
-static s32 g_ModCareerAlienReward; // bits: 1 Maian backup, 2 Skedar swarm, offered on next map
-static bool g_ModCareerBlondReward; // Mr Blonde killed in his revenge: a Devastator is offered on next map
 
 void modCareerBriefAck(void)
 {
@@ -505,10 +647,10 @@ static bool modCareerPercent(s32 chrnum, u32 salt, u32 pct)
  */
 void modCareerTickMods(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	s32 i;
 
-	if (!g_ModCareerOn || !player || !player->prop || g_Vars.currentplayer != player || lvIsPaused()
+	if (!g_ModCareerOn || !player || !player->prop || g_Vars.currentplayer != player || modCoopIsPaused()
 			|| (!g_ModCareerModOn[MOD_SHIELDED] && !modCareerAkimboChance() && !g_ModCareerModOn[MOD_GRENADIERS]
 				&& !g_ModCareerDebugAllGrenades)) {
 		return;
@@ -564,14 +706,9 @@ void modCareerTickMods(void)
 
 // What the whole gauntlet adds up to, for the closing screen. Kept to what the
 // player did: kills, civilians, knock outs and friendlies are the player's own.
-static s32 g_ModCareerStatKills, g_ModCareerStatCivs, g_ModCareerStatKnockouts, g_ModCareerStatFriendlies;
-static s32 g_ModCareerStatShots, g_ModCareerStatHits;
 static s32 g_ModCareerStatMissions;       // missions cleared
 // Run totals for the closing screen's detail pages.
-static s32 g_ModCareerStatRegion[7];      // by SHOTREGION: shots fired (TOTAL) and where the hits landed
-static s32 g_ModCareerStatWeaponKills[MODCAREER_KILLSLOTS]; // enemies the player killed, by weapon (and sentry type)
 s32 g_ModCareerSentryShot = 0;
-static bool g_ModCareerPerm[MODCAREER_PERM_COUNT]; // the permanent boons owned this run
 
 /** The kill type of the hit being applied: a sentry's own, else the weapon's (0 = none). */
 static s32 modCareerKillSlot(void)
@@ -584,66 +721,49 @@ static s32 modCareerKillSlot(void)
 
 	return weapon > WEAPON_UNARMED && weapon <= WEAPON_PSYCHOSIS_KNIFE ? weapon : 0;
 }
-static s32 g_ModCareerStatKnifeHeads;     // combat knife hits to the head
-static s32 g_ModCareerStatPsychosis;      // enemies sent psychotic by the player
-static s32 g_ModCareerStatExplosions;     // the player's kills made by explosions
-static s32 g_ModCareerStatFriendKills;    // enemies killed by friendlies (allies, not the player)
 static s32 g_ModCareerLongestTime60;      // longest time spent in one map (60 ticks a second)
 static char g_ModCareerLongestName[48];
-static s32 g_ModCareerMostKills;          // most kills in one map
-static char g_ModCareerMostKillsName[48];
-static s32 g_ModCareerKillBase;           // kills at the start of the map being played
 static u32 g_ModCareerShotgunFrame;       // the frame a shotgun hit was last counted (a blast's pellets count once)
 static bool g_ModCareerSummaryPending;
 static bool g_ModCareerSummaryWon;
 
-// The intermission shows the mission just cleared on its own: the run's
-// totals now minus the totals when that mission began.
-struct modcareerrunstats {
-	s32 kills, civs, knockouts, friendlies;
-	s32 region[7];
-	s32 weaponkills[MODCAREER_KILLSLOTS];
-	s32 knifeheads, psychosis, friendkills, explosions;
-};
-static struct modcareerrunstats g_ModCareerBase;  // the totals when the mission being played began
-static struct modcareerrunstats g_ModCareerLast;  // the mission just cleared
 static s32 g_ModCareerLastTime60;
 static s32 g_ModCareerTotalTime60;         // every map of the run added up
 static s32 g_ModCareerLastNumber;                 // 1-based
 static char g_ModCareerLastName[48];
-static bool g_ModCareerIntermissionPending;
 static bool g_ModCareerAdvancePending; // a mission is cleared; its intermission is up (or about to be) and the next map loads after it
 static bool modCareerAdvance(void);
 
 static void modCareerResetStats(void)
 {
-	memset(&g_ModCareerBase, 0, sizeof(g_ModCareerBase));
-	memset(&g_ModCareerLast, 0, sizeof(g_ModCareerLast));
+	MODCAREER_EACH {
+		memset(&g_ModCareerBase, 0, sizeof(g_ModCareerBase));
+		memset(&g_ModCareerLast, 0, sizeof(g_ModCareerLast));
+		g_ModCareerIntermissionPending = false;
+		g_ModCareerStatKills = g_ModCareerStatCivs = g_ModCareerStatKnockouts = g_ModCareerStatFriendlies = 0;
+		g_ModCareerStatShots = g_ModCareerStatHits = 0;
+		memset(g_ModCareerStatRegion, 0, sizeof(g_ModCareerStatRegion));
+		memset(g_ModCareerStatWeaponKills, 0, sizeof(g_ModCareerStatWeaponKills));
+		g_ModCareerStatKnifeHeads = g_ModCareerStatPsychosis = g_ModCareerStatFriendKills = g_ModCareerStatExplosions = 0;
+		g_ModCareerMostKills = g_ModCareerKillBase = 0;
+		g_ModCareerMostKillsName[0] = '\0';
+	}
+
 	g_ModCareerLastTime60 = g_ModCareerLastNumber = g_ModCareerTotalTime60 = 0;
 	g_ModCareerLastName[0] = '\0';
-	g_ModCareerIntermissionPending = false;
 	g_ModCareerAdvancePending = false;
-	g_ModCareerStatKills = g_ModCareerStatCivs = g_ModCareerStatKnockouts = g_ModCareerStatFriendlies = 0;
-	g_ModCareerStatShots = g_ModCareerStatHits = 0;
 	g_ModCareerStatMissions = 0;
-	memset(g_ModCareerStatRegion, 0, sizeof(g_ModCareerStatRegion));
-	memset(g_ModCareerStatWeaponKills, 0, sizeof(g_ModCareerStatWeaponKills));
-	g_ModCareerStatKnifeHeads = g_ModCareerStatPsychosis = g_ModCareerStatFriendKills = g_ModCareerStatExplosions = 0;
-	g_ModCareerLongestTime60 = g_ModCareerMostKills = g_ModCareerKillBase = 0;
-	g_ModCareerLongestName[0] = g_ModCareerMostKillsName[0] = '\0';
+	g_ModCareerLongestTime60 = 0;
+	g_ModCareerLongestName[0] = '\0';
 	g_ModCareerShotgunFrame = 0;
 	g_ModCareerSummaryPending = false;
 	g_ModCareerSummaryWon = false;
 }
 
 /** Achievements of the mission just played: each one unlocks a boon for the next. */
-enum { ACH_CIVS, ACH_BUDDY, ACH_SURRENDER, ACH_COUNT };
 static const char *g_ModCareerAchName[ACH_COUNT] = {
 	"No harm to civilians", "No partner killed", "A guard surrendered and none was killed",
 };
-static bool g_ModCareerHurt[ACH_COUNT];   // broken during the mission being played
-static bool g_ModCareerEarned[ACH_COUNT]; // earned in the mission before: what the boon pick is built from
-static u8 g_ModCareerShotSurrender[1024]; // by chrnum: hit by the player while surrendering
 static bool g_ModCareerSawSurrender;      // a guard (not an objective, not a civilian) gave up this mission
 
 /** A guard surrendered: the Psychosis Gun achievement can only be earned if one ever did. */
@@ -666,7 +786,7 @@ static bool modCareerChrFightingBack(const struct chrdata *chr)
 		|| chr->actiontype == ACT_PUNCH;
 }
 
-void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
+static void modCareerNoteDeath(struct chrdata *chr, s32 aplayernum)
 {
 	if (!g_ModCareerOn || !chr) {
 		return;
@@ -676,7 +796,9 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 		// Not the player's kill: an enemy a friendly (an ally of the player) brought down
 		if (chr->lastattacker && chr->lastattacker->team == TEAM_ALLY
 				&& chr->team != TEAM_ALLY && chr->team != TEAM_NONCOMBAT && !modRandomIsCivilianChr(chr)) {
-			g_ModCareerStatFriendKills++;
+			MODCAREER_EACH {
+				g_ModCareerStatFriendKills++; // (friends are everyone's)
+			}
 		}
 
 		return;
@@ -787,17 +909,40 @@ void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
 	}
 }
 
+/** A death on the books. What it gives (a grenade, a message) goes to the player who caused it. */
+void modCareerRecordDeath(struct chrdata *chr, s32 aplayernum)
+{
+	const s32 prevplayernum = g_Vars.currentplayernum;
+	const bool other = modCoopIsOn() && modCoopIsPlayerNum(aplayernum) && aplayernum != prevplayernum;
+
+	if (other) {
+		setCurrentPlayerNum(aplayernum);
+	}
+
+	modCareerNoteDeath(chr, aplayernum);
+
+	if (other) {
+		setCurrentPlayerNum(prevplayernum);
+	}
+}
+
 void modCareerRecordKnockout(struct chrdata *chr)
 {
-	if (g_ModCareerOn && chr && chr->team != TEAM_ALLY && chr->team != TEAM_NONCOMBAT) {
+	struct prop *attacker = chr && chr->lastattacker ? chr->lastattacker->prop : NULL;
+	const s32 prev = modCareerActAsProp(attacker);
+
+	// (an NPC's knockout is no player's)
+	if (g_ModCareerOn && attacker && attacker->type == PROPTYPE_PLAYER && chr->team != TEAM_ALLY && chr->team != TEAM_NONCOMBAT) {
 		g_ModCareerStatKnockouts++;
 	}
+
+	modCareerActAs(prev);
 }
 
 /** The mission just played, added to the totals (its own counters reset with the next stage). */
 static void modCareerBankShots(void)
 {
-	const struct playerstats *stats = &g_Vars.playerstats[g_Vars.bondplayernum < 0 ? 0 : g_Vars.bondplayernum];
+	const struct playerstats *stats = &g_Vars.playerstats[modCareerMe()];
 	s32 hits = 0;
 	s32 i;
 
@@ -817,9 +962,7 @@ static void modCareerBankShots(void)
 static void modCareerBankMap(void)
 {
 	const s32 time60 = g_Vars.currentplayer ? playerGetMissionTime() : 0;
-	const s32 kills = g_ModCareerStatKills - g_ModCareerKillBase;
 
-	g_ModCareerKillBase = g_ModCareerStatKills;
 	g_ModCareerLastTime60 = time60;
 	g_ModCareerTotalTime60 += time60;
 	snprintf(g_ModCareerLastName, sizeof(g_ModCareerLastName), "%s", g_ModCareerMapName);
@@ -829,9 +972,15 @@ static void modCareerBankMap(void)
 		snprintf(g_ModCareerLongestName, sizeof(g_ModCareerLongestName), "%s", g_ModCareerMapName);
 	}
 
-	if (kills > g_ModCareerMostKills) {
-		g_ModCareerMostKills = kills;
-		snprintf(g_ModCareerMostKillsName, sizeof(g_ModCareerMostKillsName), "%s", g_ModCareerMapName);
+	MODCAREER_EACH {
+		const s32 kills = g_ModCareerStatKills - g_ModCareerKillBase;
+
+		g_ModCareerKillBase = g_ModCareerStatKills;
+
+		if (kills > g_ModCareerMostKills) {
+			g_ModCareerMostKills = kills;
+			snprintf(g_ModCareerMostKillsName, sizeof(g_ModCareerMostKillsName), "%s", g_ModCareerMapName);
+		}
 	}
 }
 
@@ -850,7 +999,7 @@ static void modCareerTakeStats(struct modcareerrunstats *out)
 }
 
 /** A mission was just cleared (after its shots and map are banked): work out what it alone came to and queue the intermission. */
-static void modCareerBankIntermission(void)
+static void modCareerBankIntermission(s32 each)
 {
 	struct modcareerrunstats now;
 	s32 i;
@@ -876,7 +1025,7 @@ static void modCareerBankIntermission(void)
 
 	g_ModCareerBase = now;
 	g_ModCareerLastNumber = g_ModCareerMission + 1;
-	g_ModCareerIntermissionPending = true;
+	g_ModCareerIntermissionPending = each < PLAYERCOUNT();
 }
 
 bool modCareerIntermissionPending(void)
@@ -906,7 +1055,10 @@ void modCareerRecordWeaponHit(struct chrdata *chr, struct gset *gset, struct pro
 	}
 
 	if (weaponnum == WEAPON_COMBATKNIFE && hitpart == HITPART_HEAD) {
+		const s32 prev = modCareerActAsProp(aprop);
+
 		g_ModCareerStatKnifeHeads++;
+		modCareerActAs(prev);
 	}
 }
 
@@ -919,10 +1071,14 @@ void modCareerNotePsychosis(struct chrdata *chr, struct prop *aprop)
 		return;
 	}
 
+	const s32 prev = modCareerActAsProp(aprop);
+
 	g_ModCareerStatPsychosis++;
+	modCareerActAs(prev);
 }
 
 static bool g_ModCareerLeaveToMenu;   // the closing screen is up: its button goes back to the Gauntlet page
+static s32 g_ModCareerLeftStage;      // the map it goes back from: its last frames are not the arrival
 static bool g_ModCareerOpenOnArrival; // and the page is opened once the Institute is loaded
 
 /** The closing screen was dismissed: true once, if it should go to the Gauntlet page and not the title. */
@@ -932,6 +1088,7 @@ bool modCareerLeaveToGauntletPage(void)
 
 	g_ModCareerLeaveToMenu = false;
 	g_ModCareerOpenOnArrival = leave;
+	g_ModCareerLeftStage = g_Vars.stagenum;
 
 	return leave;
 }
@@ -939,7 +1096,7 @@ bool modCareerLeaveToGauntletPage(void)
 /** True once, in the stage the closing screen went to, when the Gauntlet page should open. */
 bool modCareerGauntletPageDue(void)
 {
-	return g_ModCareerOpenOnArrival;
+	return g_ModCareerOpenOnArrival && g_Vars.stagenum != g_ModCareerLeftStage;
 }
 
 void modCareerGauntletPageDone(void)
@@ -1013,7 +1170,7 @@ void modCareerSummaryText(char lines[][MODCAREER_SUMMARY_LINELEN], char *title, 
 		lines[6][0] = '\0'; // hidden at zero
 	}
 	snprintf(lines[7], MODCAREER_SUMMARY_LINELEN, "Combat knife headshots: %d\n", g_ModCareerStatKnifeHeads);
-	snprintf(lines[10], MODCAREER_SUMMARY_LINELEN, "Enemies killed by Friendlies: %d\n", g_ModCareerStatFriendKills);
+	snprintf(lines[10], MODCAREER_SUMMARY_LINELEN, modCoopPlayerCount() >= 3 ? "Friendlies' kills: %d\n" : "Enemies killed by Friendlies: %d\n", g_ModCareerStatFriendKills);
 	snprintf(lines[11], MODCAREER_SUMMARY_LINELEN, "Explosion kills: %d\n", g_ModCareerStatExplosions);
 	modCareerFormatTimeLong(timebuf, sizeof(timebuf), g_ModCareerTotalTime60);
 	snprintf(lines[12], MODCAREER_SUMMARY_LINELEN, "Total time: %s\n", timebuf);
@@ -1122,7 +1279,8 @@ void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *ti
 	}
 
 	snprintf(lines[3], MODCAREER_SUMMARY_LINELEN, "Kills: %d\n", m->kills);
-	snprintf(lines[4], MODCAREER_SUMMARY_LINELEN, "Civs killed: %d, Knock outs: %d, Friendlies killed: %d\n",
+	snprintf(lines[4], MODCAREER_SUMMARY_LINELEN, modCoopPlayerCount() >= 3 ? "Civs %d, KOs %d, Friendlies %d\n"
+			: "Civs killed: %d, Knock outs: %d, Friendlies killed: %d\n",
 			m->civs, m->knockouts, m->friendlies);
 	snprintf(lines[5], MODCAREER_SUMMARY_LINELEN, "Accuracy: %d.%d%%\n", acc / 10, acc % 10);
 	snprintf(lines[6], MODCAREER_SUMMARY_LINELEN, "Shot Total: %d\n", shots);
@@ -1139,7 +1297,7 @@ void modCareerIntermissionText(char lines[][MODCAREER_SUMMARY_LINELEN], char *ti
 	} else {
 		snprintf(lines[11], MODCAREER_SUMMARY_LINELEN, "Combat knife headshots: %d\n", m->knifeheads);
 	}
-	snprintf(lines[12], MODCAREER_SUMMARY_LINELEN, "Enemies killed by Friendlies: %d\n", m->friendkills);
+	snprintf(lines[12], MODCAREER_SUMMARY_LINELEN, modCoopPlayerCount() >= 3 ? "Friendlies' kills: %d\n" : "Enemies killed by Friendlies: %d\n", m->friendkills);
 	snprintf(lines[13], MODCAREER_SUMMARY_LINELEN, "Explosion kills: %d\n", m->explosions);
 
 	// the achievements this mission earned (or raised to a higher difficulty)
@@ -1219,7 +1377,6 @@ static const struct modcareerboon g_ModCareerBoonPool[] = {
 	{ WEAPON_DEVASTATOR,     AMMOTYPE_DEVASTATOR, 16, "Devastator", -8 }, // 16 rounds; earned by killing Mr Blonde in his revenge
 };
 
-static s32 g_ModCareerNumOffers;
 
 /*
  * Permanent boons: every third mission cleared (before missions 4, 7, 10...)
@@ -1236,15 +1393,11 @@ static const char *const g_ModCareerPermName[MODCAREER_PERM_COUNT] = {
 	[MODCAREER_PERM_AKIMBO_SMG] = "Akimbo SMG Master", // pick up a second SMG of a kind to dual wield it
 	[MODCAREER_PERM_GRENADES] = "Grenade Master",    // 8 grenades every mission
 	[MODCAREER_PERM_VAMPIRE] = "Vampire Knives",     // knife kills give shield
+	[MODCAREER_PERM_NBOMBS] = "Neutron Dropper",     // 3 N-Bombs every mission
 };
-static bool g_ModCareerPermNew[MODCAREER_PERM_COUNT]; // taken at the start of this mission
-static s32 g_ModCareerPermOffers[MODCAREER_PERM_COUNT];
-static s32 g_ModCareerNumPermOffers;
-static bool g_ModCareerPermPending;
 
 // Friend Phones and Riot Button held this mission: a boon and a permanent
 // boon stack, and using one keeps the item while another is left.
-static s32 g_ModCareerCharges[2];
 
 static s32 modCareerChargeIndex(s32 weaponnum)
 {
@@ -1290,7 +1443,6 @@ bool modCareerSpendCharge(s32 weaponnum)
 	return true;
 }
 
-static s32 g_ModCareerPocketSentries;
 
 /** Owned through the boon, or handed out by the debug "Max throwables" option. */
 bool modCareerPocketSentryOwned(void)
@@ -1313,6 +1465,17 @@ void modCareerUsePocketSentry(void)
 	if (g_ModCareerPocketSentries > 0) {
 		g_ModCareerPocketSentries--;
 	}
+}
+
+/** Whether the player with this prop has a permanent boon. */
+bool modCareerPropHasPerm(struct prop *prop, s32 perm)
+{
+	const s32 prev = modCareerActAsProp(prop);
+	const bool has = modCareerHasPerm(perm);
+
+	modCareerActAs(prev);
+
+	return has;
 }
 
 bool modCareerHasPerm(s32 perm)
@@ -1357,7 +1520,7 @@ static void modCareerRollPermOffers(void)
 	}
 
 	// every one of those taken: the second set (Akimbo SMG Master, Grenade
-	// Master and Vampire Knives)
+	// Master, Vampire Knives and Neutron Dropper)
 	if (g_ModCareerNumPermOffers == 0) {
 		for (s32 i = MODCAREER_PERM_FIRST_REFRESH; i < MODCAREER_PERM_COUNT; i++) {
 			if (!g_ModCareerPerm[i]) {
@@ -1403,7 +1566,6 @@ void modCareerPermTake(s32 slot)
 }
 
 /** Deal this mission's offers: the defaults, and a boon for each achievement earned last mission. */
-static f32 g_ModCareerCarryShield; // shield kept from the last mission
 
 static void modCareerRollOffers(void)
 {
@@ -1474,6 +1636,8 @@ void modCareerNoteHit(struct chrdata *chr, struct prop *aprop, bool gunfire)
 		return; // a proximity mine's blast breaks no achievement
 	}
 
+	const s32 prev = modCareerActAsProp(aprop);
+
 	if (chr->team == TEAM_NONCOMBAT || modRandomIsCivilianChr(chr)) {
 		// shooting one fails it even if they live; a punch, a pistol whip or a
 		// dart that leaves them standing or knocked out does not (a kill does:
@@ -1492,33 +1656,41 @@ void modCareerNoteHit(struct chrdata *chr, struct prop *aprop, bool gunfire)
 		// modCareerRecordDeath); a knock out is fine
 		g_ModCareerShotSurrender[chr->chrnum & 1023] = 1;
 	}
+
+	modCareerActAs(prev);
 }
 
 /** The mission just ended well: what was earned in it decides the next pick. */
 static void modCareerBankAchievements(void)
 {
-	s32 i;
+	MODCAREER_EACH {
+		s32 i;
 
-	for (i = 0; i < ACH_COUNT; i++) {
-		g_ModCareerEarned[i] = !g_ModCareerHurt[i];
-		g_ModCareerHurt[i] = false;
+		for (i = 0; i < ACH_COUNT; i++) {
+			g_ModCareerEarned[i] = !g_ModCareerHurt[i];
+			g_ModCareerHurt[i] = false;
+		}
+
+		// no guard ever surrendered: nothing to be spared, no Psychosis Gun
+		if (!g_ModCareerSawSurrender) {
+			g_ModCareerEarned[ACH_SURRENDER] = false;
+		}
+
+		memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
 	}
 
-	// no guard ever surrendered: nothing to be spared, no Psychosis Gun
-	if (!g_ModCareerSawSurrender) {
-		g_ModCareerEarned[ACH_SURRENDER] = false;
-	}
 	g_ModCareerSawSurrender = false;
-
-	memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
 }
 
 static void modCareerClearAchievements(void)
 {
 	g_ModCareerSawSurrender = false;
-	memset(g_ModCareerHurt, 0, sizeof(g_ModCareerHurt));
-	memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
-	memset(g_ModCareerEarned, 0, sizeof(g_ModCareerEarned));
+
+	MODCAREER_EACH {
+		memset(g_ModCareerHurt, 0, sizeof(g_ModCareerHurt));
+		memset(g_ModCareerShotSurrender, 0, sizeof(g_ModCareerShotSurrender));
+		memset(g_ModCareerEarned, 0, sizeof(g_ModCareerEarned));
+	}
 }
 
 /** True once there is a mission behind the pick: the list below is only meaningful then. */
@@ -1561,6 +1733,25 @@ void modCareerBoonTake(s32 slot)
 	sysLogPrintf(LOG_NOTE, "gauntlet: boon slot %d taken (pool %d)", slot, g_ModCareerBoonPick);
 }
 
+/** Whether any player still has a window of the Gauntlet's to get through: the game waits for them all. */
+bool modCareerWindowsPending(void)
+{
+	bool pending = false;
+
+	if (!g_ModCareerOn) {
+		return false;
+	}
+
+	MODCAREER_EACH {
+		if (each < PLAYERCOUNT() && (g_ModCareerAdvancePending ? g_ModCareerIntermissionPending
+				: !g_ModCareerBoonApplied && g_Vars.players[each] && !g_Vars.players[each]->isdead)) {
+			pending = true;
+		}
+	}
+
+	return pending;
+}
+
 /**
  * Called every frame of a gauntlet mission. Once the player is in control the
  * pick owed from the last mission is put to them (the game stops while they
@@ -1570,15 +1761,21 @@ void modCareerTick(void)
 {
 	struct player *pl = g_Vars.currentplayer;
 
+
 #ifndef PLATFORM_N64
 	// A mission was just cleared: its intermission comes first, over the map
 	// just played, and the next map only starts loading once it is dismissed.
 	if (g_ModCareerOn && g_ModCareerAdvancePending) {
 		if (g_ModCareerIntermissionPending) {
-			if (pl && pl->prop && !pl->isdead && !g_InCutscene && !g_Vars.in_cutscene) {
+			// (co-op: a player who is down when the mission ends still gets theirs)
+			if (pl && pl->prop && (!pl->isdead || modCoopIsOn()) && !g_InCutscene && !g_Vars.in_cutscene) {
 				randomMenuIntermissionShow();
 			}
 			return;
+		}
+
+		if (modCareerWindowsPending()) {
+			return; // another player is still reading
 		}
 
 		g_ModCareerAdvancePending = false;
@@ -1626,7 +1823,7 @@ void modCareerTick(void)
 		char note[80];
 
 		snprintf(note, sizeof(note), "New modifier: %s\n", g_ModCareerModNew);
-		hudmsgCreateWithFlags(note, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+		modCoopMessageAll(note, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		g_ModCareerModNew = NULL;
 	}
 
@@ -1634,7 +1831,7 @@ void modCareerTick(void)
 		char note[80];
 
 		snprintf(note, sizeof(note), "Harder: %s\n", g_ModCareerAnnounce);
-		hudmsgCreateWithFlags(note, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+		modCoopMessageAll(note, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		g_ModCareerAnnounce = NULL;
 	}
 
@@ -1731,6 +1928,14 @@ void modCareerTick(void)
 		bgunSetAmmoQuantity(pmammo, bgunGetReservedAmmoCount(pmammo) + 5);
 	}
 
+	// Neutron Dropper: 3 N-Bombs every mission
+	if (g_ModCareerPerm[MODCAREER_PERM_NBOMBS]) {
+		const s32 nbammo = bgunGetAmmoTypeForWeapon(WEAPON_NBOMB, FUNC_PRIMARY);
+
+		invGiveSingleWeapon(WEAPON_NBOMB);
+		bgunSetAmmoQuantity(nbammo, bgunGetReservedAmmoCount(nbammo) + MODCAREER_DROPPER_NBOMBS);
+	}
+
 	memset(g_ModCareerPermNew, 0, sizeof(g_ModCareerPermNew));
 
 	for (s32 i = 0; i < 2; i++) {
@@ -1746,8 +1951,8 @@ void modCareerTick(void)
 #ifndef PLATFORM_N64
 Gfx *modCareerRenderHudNames(Gfx *gdl)
 {
-	if (!g_Vars.currentplayer || g_Vars.currentplayer != g_Vars.bond || g_Vars.currentplayer->isdead
-			|| lvIsPaused() || g_InCutscene || g_Vars.in_cutscene) {
+	if (!g_Vars.currentplayer || (g_Vars.currentplayer != g_Vars.bond && !modCoopIsOn()) || g_Vars.currentplayer->isdead
+			|| modCoopIsPaused() || g_InCutscene || g_Vars.in_cutscene) {
 		return gdl;
 	}
 
@@ -1765,7 +1970,7 @@ Gfx *modCareerRenderHudNames(Gfx *gdl)
 	const s32 top = viGetViewTop() + 28;
 
 	textBackupAndResetBlends();
-	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeL);
+	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(false));
 	gdl = text0f153628(gdl);
 	if (showMap) {
 		s32 x = left;
@@ -1922,8 +2127,18 @@ static void modCareerPoolBuild(void)
 			}
 			modCareerPoolAdd(MODCAREER_KIND_GEN, LEVELGEN_POOLID(l), names[l]);
 
-			if (firsttime && !wason) {
+			// (the streets are one of the fun maps: on from the start, or Perfect
+			// Gauntlet, which needs every one of them, could not be earned)
+			if (firsttime && !wason && l != LG_LAYOUT_STREET) {
 				modCareerPoolSetPicked(g_ModCareerPoolCount - 1, false);
+			}
+
+			// Whoever has a list from before that had them left off by this and
+			// not by choice: ticked on, the once (marker -6)
+			if (l == LG_LAYOUT_STREET && strstr(g_ModCareerOff, ",-6,") == NULL
+					&& strlen(g_ModCareerOff) + 4 < sizeof(g_ModCareerOff)) {
+				modCareerPoolSetPicked(g_ModCareerPoolCount - 1, true);
+				strcat(g_ModCareerOff, strlen(g_ModCareerOff) == 0 ? ",-6," : "-6,");
 			}
 		}
 
@@ -2448,14 +2663,15 @@ static bool modCareerEnter(void)
 	const s32 kind = modCareerPoolKind(index);
 
 	g_ModCareerUsed[g_ModCareerNumUsed++] = stage;
-	modAchvPerfectEnter(stage);
-	g_ModCareerBoonApplied = false;
-	g_ModCareerBriefDone = false;
-	g_ModCareerBoonPick = -1; // a boon is for the one mission it was picked for
-	memset(g_ModCareerCharges, 0, sizeof(g_ModCareerCharges));
-	g_ModCareerMineLayerHit = false;
+	MODCAREER_EACH {
+		g_ModCareerBoonApplied = false;
+		g_ModCareerBriefDone = false;
+		g_ModCareerBoonPick = -1; // a boon is for the one mission it was picked for
+		memset(g_ModCareerCharges, 0, sizeof(g_ModCareerCharges));
+		g_ModCareerMineLayerHit = false;
+		modCareerRollOffers();
+	}
 	memset(g_ModCareerGrenadeTally, 0, sizeof(g_ModCareerGrenadeTally));
-	modCareerRollOffers();
 	if (modCareerLength() == MODCAREER_UNLIMITED) {
 		sysLogPrintf(LOG_NOTE, "gauntlet: mission %d on stage 0x%02x (%s)", g_ModCareerMission + 1, stage,
 				modCareerPoolName(index));
@@ -2491,6 +2707,7 @@ static bool modCareerEnter(void)
 		modLevelGenForceTheme(-1, -1);
 
 		if (started) {
+			modAchvPerfectEnter(stage); // (seen only once it is really on its way)
 			const LgLayout *generated = levelgenGetLayout();
 			if (generated) {
 				snprintf(g_ModCareerMapName, sizeof(g_ModCareerMapName), "%s", modLevelGenLayoutName(generated->theme.layout));
@@ -2507,9 +2724,12 @@ static bool modCareerEnter(void)
 		// arena start the Combat Maps page uses (it arms the roll itself).
 		// So is a GoldenEye level: its setup is an arena's (gelevels.c).
 		modRunStartArenaMission(stage);
+		modAchvPerfectEnter(stage);
 		return true;
 	}
 #endif
+
+	modAchvPerfectEnter(stage);
 
 	// A Perfect Dark or GoldenEye mission. An arena mission just before it
 	// left its flag on.
@@ -2519,10 +2739,7 @@ static bool modCareerEnter(void)
 	g_MissionConfig.isanti = false;
 	g_MissionConfig.stagenum = stage;
 	g_MissionConfig.difficulty = modGetRunDifficulty();
-	g_Vars.bondplayernum = 0;
-	g_Vars.coopplayernum = -1;
-	g_Vars.antiplayernum = -1;
-	setNumPlayers(1);
+	modCoopSetupPlayers();
 	g_MpTrackSwitchDue = true; // MOD: gauntlet music - each map draws its own track
 	titleSetNextStage(stage);
 	lvSetDifficulty(g_MissionConfig.difficulty);
@@ -2538,11 +2755,8 @@ void modCareerStart(void)
 	g_ModCareerOn = true;
 	modRandomEventHistoryReset();
 	modRandomAlienItemsSet(true);
-	g_ModCareerCloakReward = false;
 	g_ModCareerMission = 0;
 	g_ModCareerNumUsed = 0;
-	g_ModCareerAlienReward = 0;
-	g_ModCareerBlondReward = false;
 	memset(g_ModCareerLevel, 0, sizeof(g_ModCareerLevel));
 	if (g_ModCareerStartPreset == 1) {
 		for (i = 0; i < RAMP_COUNT; i++) g_ModCareerLevel[i] = 1;
@@ -2563,7 +2777,6 @@ void modCareerStart(void)
 	memset(g_ModAchvRun, 0, sizeof(g_ModAchvRun));
 	g_ModAchvRunCursor = 0;
 	modAchvPerfectStart();
-	g_ModCareerCarryShield = 0.0f;
 	modCareerResetMods();
 	g_ModCareerLastRamp = -1;
 	g_ModCareerAnnounce = NULL;
@@ -2571,19 +2784,25 @@ void modCareerStart(void)
 	// the opening point directly and the random ramp starts after mission one.
 	g_ModCareerLastRamp = RAMP_ACCURACY;
 	g_ModCareerAnnounce = NULL;
-	memset(g_ModCareerPerm, 0, sizeof(g_ModCareerPerm));
-	g_ModCareerMineLayerOffer = false;
-	memset(g_ModCareerPermNew, 0, sizeof(g_ModCareerPermNew));
-	g_ModCareerNumPermOffers = 0;
-	g_ModCareerPermPending = false;
-	g_ModCareerBoonPick = -1;
-	g_ModCareerBoonPending = false;
+	MODCAREER_EACH {
+		g_ModCareerCloakReward = false;
+		g_ModCareerAlienReward = 0;
+		g_ModCareerBlondReward = false;
+		g_ModCareerCarryShield = 0.0f;
+		g_ModCareerPermOwed = 0;
+		memset(g_ModCareerPerm, 0, sizeof(g_ModCareerPerm));
+		g_ModCareerMineLayerOffer = false;
+		memset(g_ModCareerPermNew, 0, sizeof(g_ModCareerPermNew));
+		g_ModCareerNumPermOffers = 0;
+		g_ModCareerPermPending = false;
+		g_ModCareerBoonPick = -1;
+		g_ModCareerBoonPending = false;
+	}
 	g_ModCareerStatus[0] = '\0';
 	modGhostDisarmTrial();
 	g_ModOptions.randomendless = 0;
 	g_ModCareerDebugStarted = false;
 	g_ModCareerStartOption = false;
-	g_ModCareerPermOwed = 0;
 	// The Starting Mission option (earned with "Proved your worth", "Gauntlet Enjoyer"
 	// and "Gauntlet Master": missions 9, 15, 20) starts at that mission exactly as the debug option does: the buffs, modifiers and
 	// permanent boons of the eight missions skipped, no high score, and no
@@ -2603,8 +2822,10 @@ void modCareerStart(void)
 			if (g_ModCareerMission % 3 == 2) modCareerRollMod();
 		}
 		g_ModCareerMission = startat - 1;
-		g_ModCareerPermOwed = (startat - 1) / 3 - 1; // a pick per three cleared missions: this one and the rest owed
-		modCareerRollPermOffers();
+		MODCAREER_EACH {
+			g_ModCareerPermOwed = (startat - 1) / 3 - 1; // a pick per three cleared missions: this one and the rest owed
+			modCareerRollPermOffers();
+		}
 		sysLogPrintf(LOG_NOTE, "gauntlet: debug start at mission %d", startat);
 	}
 	g_ModOptions.randomversion = MODRANDOM_VERSION_DEFAULT;
@@ -2612,7 +2833,7 @@ void modCareerStart(void)
 		modCareerStop();
 		return;
 	}
-	g_ModCareerBoonPending = modCareerBoonsLeft(); // the first mission offers a boon too
+	MODCAREER_EACH g_ModCareerBoonPending = modCareerBoonsLeft(); // the first mission offers a boon too
 }
 
 void modCareerStop(void)
@@ -2640,9 +2861,9 @@ static bool modCareerAdvance(void)
 		modCareerRollMod(); // the third map, the sixth...
 	}
 	if (g_ModCareerMission % 3 == 0) {
-		modCareerRollPermOffers(); // three cleared, six cleared...: a permanent boon
+		MODCAREER_EACH modCareerRollPermOffers(); // three cleared, six cleared...: a permanent boon
 	}
-	g_ModCareerBoonPending = modCareerBoonsLeft();
+	MODCAREER_EACH g_ModCareerBoonPending = modCareerBoonsLeft();
 	if (modCareerEnter()) {
 		return true;
 	}
@@ -2668,17 +2889,31 @@ bool modCareerOnMissionComplete(void)
 		return false;
 	}
 
-	g_ModCareerCarryShield = g_Vars.currentplayer && !g_Vars.currentplayer->isdead ? playerGetShieldFracRaw() : 0.0f;
-	modCareerBankShots();
+	{
+		const s32 prevplayernum = g_Vars.currentplayernum;
+
+		MODCAREER_EACH {
+			if (each < PLAYERCOUNT()) {
+				setCurrentPlayerNum(modCoopIsOn() ? each : prevplayernum);
+				g_ModCareerCarryShield = !g_Vars.currentplayer->isdead ? playerGetShieldFracRaw() : 0.0f;
+				modCareerBankShots();
+			}
+		}
+
+		setCurrentPlayerNum(prevplayernum);
+	}
+
 	modCareerBankMap();
-	modCareerBankIntermission();
+	MODCAREER_EACH modCareerBankIntermission(each);
 	modAchvMissionCleared();
 	modCareerBankAchievements();
-	g_ModCareerMineLayerOffer = g_ModCareerMineLayerHit;
+	MODCAREER_EACH g_ModCareerMineLayerOffer = g_ModCareerMineLayerHit;
 	g_ModCareerStatMissions = g_ModCareerMission + 1;
 	// the high score is for Perfect Agent runs only
-	if (g_ModCareerStatMissions > g_ModCareerBest && modGetRunDifficulty() == DIFF_PA && !g_ModCareerDebugStarted) {
-		g_ModCareerBest = g_ModCareerStatMissions;
+	s32 *const bestscore = modCoopIsOn() ? &g_ModCareerBestCoop : &g_ModCareerBest; // (co-op's is a score of its own)
+
+	if (g_ModCareerStatMissions > *bestscore && modGetRunDifficulty() == DIFF_PA && !g_ModCareerDebugStarted) {
+		*bestscore = g_ModCareerStatMissions;
 #ifndef PLATFORM_N64
 		configSave(CONFIG_PATH);
 #endif
@@ -2709,7 +2944,9 @@ void modCareerOnStageEnded(void)
 	}
 
 	sysLogPrintf(LOG_NOTE, "gauntlet: stage ended on mission %d - gauntlet over", g_ModCareerMission + 1);
-	modCareerBankShots();
+	MODCAREER_EACH {
+		if (each < PLAYERCOUNT()) modCareerBankShots();
+	}
 	modCareerBankMap();
 	g_ModCareerStatMissions = g_ModCareerMission; // the one that ended it was not cleared
 	g_ModCareerSummaryPending = true;

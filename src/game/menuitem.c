@@ -2770,7 +2770,7 @@ Gfx *menuitemAchievementsRender(Gfx *gdl, struct menurendercontext *context)
 	}
 
 	for (i = 0; i < MODACHV_COUNT; i++) {
-		const s32 level = g_ModAchvLevel[i];
+		const s32 level = modAchvLevels()[i];
 		const s32 cx = gridx + (i % ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
 		const s32 cy = gridy + (i / ACHV_COLS) * (ACHV_CELL + ACHV_GAP);
 		const u32 frame = achvFrameColour(level);
@@ -2819,7 +2819,7 @@ Gfx *menuitemAchievementsRender(Gfx *gdl, struct menurendercontext *context)
 		char lines[3][96];
 		const char *desc = modAchvDescription(sel);
 		const s32 textx = context->x + 8;
-		const s32 level = g_ModAchvLevel[sel];
+		const s32 level = modAchvLevels()[sel];
 		const u32 namecolour = level ? achvFrameColour(level) : 0xffffffff;
 		s32 numlines, n;
 

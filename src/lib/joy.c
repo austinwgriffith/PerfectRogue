@@ -952,8 +952,14 @@ s8 joyGetStickY(s8 contpadnum)
 	return g_JoyDataPtr->samples[g_JoyDataPtr->curlast].pads[contpadnum].stick_y;
 }
 
+extern u32 g_ModCoopTestButtons[]; // --coop-lobby-test presses these (modcoop.c)
+
 u32 joyGetButtons(s8 contpadnum, u32 mask)
 {
+	if (contpadnum >= 0 && contpadnum < MAX_PLAYERS && g_ModCoopTestButtons[contpadnum]) {
+		return g_ModCoopTestButtons[contpadnum] & mask;
+	}
+
 	if (g_JoyDataPtr->unk200 < 0 && (g_JoyConnectedControllers >> contpadnum & 1) == 0) {
 		g_JoyBadReadsButtons[contpadnum]++;
 		return 0;
@@ -968,6 +974,10 @@ u32 joyGetButtons(s8 contpadnum, u32 mask)
 
 u32 joyGetButtonsPressedThisFrame(s8 contpadnum, u32 mask)
 {
+	if (contpadnum >= 0 && contpadnum < MAX_PLAYERS && g_ModCoopTestButtons[contpadnum]) {
+		return g_ModCoopTestButtons[contpadnum] & mask;
+	}
+
 	if (g_JoyDataPtr->unk200 < 0 && (g_JoyConnectedControllers >> contpadnum & 1) == 0) {
 		g_JoyBadReadsButtonsPressed[contpadnum]++;
 		return 0;

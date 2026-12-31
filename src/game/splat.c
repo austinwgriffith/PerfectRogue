@@ -128,6 +128,13 @@ void splatTickChr(struct prop *prop)
 	struct chrdata *attacker = chr->lastattacker;
 	s32 race;
 
+	// propsTickPlayer() comes here once for every player's window. The rest of a
+	// chr's tick knows (chrTick(): fulltick); the blood did not, and with two
+	// players everyone dripped twice as often, with four four times.
+	if (prop->type == PROPTYPE_PLAYER ? g_Vars.currentplayerindex != 0 : (prop->flags & PROPFLAG_NOTYETTICKED) == 0) {
+		return;
+	}
+
 	if (chr->noblood || (chr->chrflags & CHRCFLAG_HIDDEN) || (chr->bulletstaken == 0 && chr->woundmask == 0)) {
 		return;
 	}

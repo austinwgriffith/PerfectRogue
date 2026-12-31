@@ -70,6 +70,7 @@
 #include "game/pad.h"
 #include "game/options.h"
 #include "game/propobj.h"
+#include "game/modcoop.h"
 #include "game/setup.h"
 #include "game/wallhit.h"
 #include "game/shards.h"
@@ -151,7 +152,7 @@ struct sndstate *g_GasAudioHandle = NULL;
 u32 g_CountdownTimerOff = COUNTDOWNTIMERREASON_AI;
 bool g_CountdownTimerRunning = false;
 f32 g_CountdownTimerValue60 = 0;
-u32 g_PlayersDetonatingMines = 0x00000000;
+u64 g_PlayersDetonatingMines = 0; // a bit per player or simulant (up to 4 + 32 of them)
 s32 g_NextWeaponSlot = 0;
 s32 g_NextHatSlot = 0;
 struct linkliftdoorobj *g_LiftDoors = NULL;
@@ -4741,6 +4742,27 @@ void nbombCreateStorm_hack(struct coord *pos, struct prop *ownerprop, struct pro
 #define nbombCreateStorm_hack(x, y, z) nbombCreateStorm(x, y)
 #endif
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: every explosion slot in use - a grenade or a rocket goes off as soon as one is free, as
+ * the mines do (it was taken away without an explosion). True if it is to wait: not one that is
+ * in no room, which would never go off.
+ */
+static bool weaponMustWaitToExplode(struct prop *prop, bool exploded)
+{
+	return !exploded && (prop->parent || prop->rooms[0] != -1);
+}
+
+/** A rocket that has hit and is waiting for that stays where it hit. */
+static bool weaponIsWaitingToExplode(struct defaultobj *obj)
+{
+	const struct weaponobj *weapon = (struct weaponobj *) obj;
+
+	return obj->type == OBJTYPE_WEAPON && weapon->timer240 == 0
+		&& (weapon->weaponnum == WEAPON_ROCKET || weapon->weaponnum == WEAPON_HOMINGROCKET || weapon->weaponnum == WEAPON_SKROCKET);
+}
+#endif
+
 /**
  * Handles the following:
  *
@@ -4842,17 +4864,26 @@ void weaponTick(struct prop *prop)
 			weapon->timer240 -= g_Vars.lvupdate240;
 
 			if (weapon->timer240 < 0) {
-				propUnsetDangerous(prop);
+				bool exploded;
+
 				modCareerGrenadeExploding(weapon->weaponnum == WEAPON_GRENADE); // MOD: Gauntlet - 4 kills with one grenade
 
 				if (weapon->gunfunc == FUNC_2) {
-					propExplode(prop, EXPLOSIONTYPE_SDGRENADE);
+					exploded = propExplode(prop, EXPLOSIONTYPE_SDGRENADE);
 				} else {
-					propExplode(prop, (obj->flags2 & OBJFLAG2_WEAPON_HUGEEXP) ? EXPLOSIONTYPE_HUGE17 : EXPLOSIONTYPE_ROCKET);
+					exploded = propExplode(prop, (obj->flags2 & OBJFLAG2_WEAPON_HUGEEXP) ? EXPLOSIONTYPE_HUGE17 : EXPLOSIONTYPE_ROCKET);
 				}
 
 				modCareerGrenadeExploding(false);
 
+#ifndef PLATFORM_N64
+				if (weaponMustWaitToExplode(prop, exploded)) {
+					weapon->timer240 = 0;
+					return;
+				}
+#endif
+
+				propUnsetDangerous(prop);
 				obj->hidden |= OBJHFLAG_DELETING;
 
 #if VERSION >= VERSION_NTSC_1_0
@@ -4920,7 +4951,13 @@ void weaponTick(struct prop *prop)
 			|| weapon->weaponnum == WEAPON_SKROCKET) {
 		// Handle rockets
 		if (weapon->timer240 == 0) {
-			propExplode(prop, (obj->flags2 & OBJFLAG2_WEAPON_HUGEEXP) ? EXPLOSIONTYPE_HUGE17 : EXPLOSIONTYPE_ROCKET);
+			const bool exploded = propExplode(prop, (obj->flags2 & OBJFLAG2_WEAPON_HUGEEXP) ? EXPLOSIONTYPE_HUGE17 : EXPLOSIONTYPE_ROCKET);
+
+#ifndef PLATFORM_N64
+			if (weaponMustWaitToExplode(prop, exploded)) {
+				return;
+			}
+#endif
 
 			obj->hidden |= OBJHFLAG_DELETING;
 
@@ -4966,7 +5003,9 @@ void weaponTick(struct prop *prop)
 		// Handle remote mines
 		if (g_PlayersDetonatingMines != 0) {
 			s32 ownerplayernum = OBJOWNER(obj);
-			struct chrdata *parentchr = prop->parent ? prop->parent->chr : NULL;
+			// (what it is stuck to may be an object or a door, which is no chr)
+			struct chrdata *parentchr = prop->parent && (prop->parent->type == PROPTYPE_CHR || prop->parent->type == PROPTYPE_PLAYER)
+				? prop->parent->chr : NULL;
 			bool heldByPlayer = prop->parent && prop->parent->type == PROPTYPE_PLAYER;
 
 			// If a player manages to throw a mine on themselves, it will not detonate.
@@ -4985,7 +5024,7 @@ void weaponTick(struct prop *prop)
 			if (prop->parent == NULL || parentchr == NULL || mpPlayerGetIndex(parentchr) != ownerplayernum) {
 #endif
 				if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
-					if (ownerplayernum == 2) {
+					if (ownerplayernum == 2 && !modCoopIsOn()) {
 						u32 mask = 0;
 
 						if (g_Vars.coop && g_Vars.coop->prop) {
@@ -5001,10 +5040,10 @@ void weaponTick(struct prop *prop)
 						if (g_PlayersDetonatingMines != 0) {
 							weapon->timer240 = 0;
 						}
-					} else if (g_PlayersDetonatingMines & 1 << ownerplayernum) {
+					} else if (ownerplayernum < 64 && (g_PlayersDetonatingMines & (1ull << ownerplayernum))) {
 						weapon->timer240 = 0;
 					}
-				} else if (g_PlayersDetonatingMines & 1 << ownerplayernum) {
+				} else if (ownerplayernum < 64 && (g_PlayersDetonatingMines & (1ull << ownerplayernum))) {
 					weapon->timer240 = 0;
 				}
 			}
@@ -7838,7 +7877,15 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 											ownerprop2 = ownerchr->prop;
 										}
 									}
+#ifndef PLATFORM_N64
+									else if (obj->projectile) {
+										// MOD: in a mission the hit is the shooter's too (a kill by it was nobody's)
+										ownerprop2 = obj->projectile->ownerprop;
+									}
 
+									// (one waiting for an explosion slot, weaponTick, has had its hit)
+									if (weapon->timer240 != 0)
+#endif
 									func0f0341dc(g_EmbedProp->chr, 2.0f, &var8009ce78, &weapon->gset, ownerprop2,
 											g_EmbedHitPart, g_EmbedProp, g_EmbedNode, g_EmbedModel, g_EmbedSide, var8006993c);
 								} else if (g_EmbedProp->type == PROPTYPE_OBJ || g_EmbedProp->type == PROPTYPE_WEAPON) {
@@ -9358,7 +9405,9 @@ void cctvTick(struct prop *camprop)
 	bool canseeplayer = true;
 
 	// If playing in coop mode, cycle between players in alternating frames
-	if (g_Vars.coopplayernum >= 0) {
+	if (modCoopIsOn()) {
+		playerprop = modCoopByTurn()->prop;
+	} else if (g_Vars.coopplayernum >= 0) {
 		if (g_Vars.lvframenum & 1) {
 			playerprop = g_Vars.bond->prop;
 		} else {
@@ -9854,7 +9903,9 @@ void autogunTick(struct prop *prop)
 			}
 		} else {
 			// Not configured for teams, so target a player
-			if (g_Vars.coopplayernum >= 0) {
+			if (modCoopIsOn()) {
+				target = modCoopByTurn()->prop;
+			} else if (g_Vars.coopplayernum >= 0) {
 				if (g_Vars.lvframenum & 1) {
 					target = g_Vars.bond->prop;
 				} else {
@@ -12855,7 +12906,11 @@ s32 objTickPlayer(struct prop *prop)
 	}
 
 	if (fulltick) {
-		if (model->anim == NULL && (obj->hidden & OBJHFLAG_PROJECTILE)) {
+		if (model->anim == NULL && (obj->hidden & OBJHFLAG_PROJECTILE)
+#ifndef PLATFORM_N64
+				&& !weaponIsWaitingToExplode(obj)
+#endif
+				) {
 			sp592 = projectileTick(obj, &embedded);
 
 			if (embedded) {
@@ -19685,6 +19740,17 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 			if (ammotype) {
 				s32 pickupqty = weaponGetPickupAmmoQty(weapon);
 
+#ifndef PLATFORM_N64
+				// Guns Start Loaded: its clip is full, and this is what's left for the reserve
+				{
+					struct weaponfunc *prifunc = weaponGetFunctionById(weapon->weaponnum, FUNC_PRIMARY);
+
+					if (prifunc && prifunc->ammoindex >= 0) {
+						pickupqty = bgunLoadPickup(weapon->weaponnum, prifunc->ammoindex, pickupqty, count == 2);
+					}
+				}
+#endif
+
 				if (pickupqty > 0) {
 					s32 heldqty = bgunGetReservedAmmoCount(ammotype);
 
@@ -19714,8 +19780,14 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 			if (weapon->weaponnum == WEAPON_SUPERDRAGON) {
 				s32 pickupqty = weaponGetPickupAmmoQty(weapon);
 
+#ifndef PLATFORM_N64
+				const s32 grenades = bgunLoadPickup(WEAPON_SUPERDRAGON, 1, 5, count == 2);
+#else
+				const s32 grenades = 5;
+#endif
+
 				if (bgunGetReservedAmmoCount(AMMOTYPE_DEVASTATOR) < bgunGetCapacityByAmmotype(AMMOTYPE_DEVASTATOR)) {
-					s32 quantity = bgunGetReservedAmmoCount(AMMOTYPE_DEVASTATOR) + 5;
+					s32 quantity = bgunGetReservedAmmoCount(AMMOTYPE_DEVASTATOR) + grenades;
 
 					bgunSetAmmoQuantity(AMMOTYPE_DEVASTATOR, quantity);
 
@@ -20598,7 +20670,7 @@ struct defaultobj *debrisAllocate(void)
 
 void playerActivateRemoteMineDetonator(s32 playernum)
 {
-	g_PlayersDetonatingMines |= 1 << playernum;
+	g_PlayersDetonatingMines |= 1ull << playernum;
 
 #ifdef PD_MODS
 	sndStart(var80095200, modweaponsDetonateSound(SFX_DETONATE), 0, -1, -1, -1, -1, -1); // MOD: mods - another game's remote mines' own
@@ -21360,7 +21432,7 @@ struct prop *weaponCreateForChr(struct chrdata *chr, s32 modelnum, s32 weaponnum
 		obj->base.flags = flags | OBJFLAG_ASSIGNEDTOCHR;
 		obj->base.pad = chr->chrnum;
 #ifndef PLATFORM_N64
-		if (throwitem && chr->prop && chr->prop->type != PROPTYPE_PLAYER && !g_Vars.mplayerisrunning) {
+		if (throwitem && chr->prop && chr->prop->type != PROPTYPE_PLAYER && (!g_Vars.mplayerisrunning || modCoopIsOn())) {
 			obj->base.flags3 |= OBJFLAG3_NPCGRENADE; // (held, dropped or thrown: its blast never punishes the player)
 		}
 #endif

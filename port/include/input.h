@@ -178,6 +178,8 @@ s32 inputGetAssignedControllerId(s32 cidx);
 // if id is -1, unassigns controller from player, if any
 // returns true on success, false on failure
 s32 inputAssignController(s32 cidx, s32 id);
+s32 inputGetPlayer1Keyboard(void);
+void inputSetPlayer1Keyboard(s32 on);
 
 // MOD: raphnet adapter - the player's controller is a raphnet adapter's N64 pad (no second stick,
 // no stick settings: its stick is read as it is)

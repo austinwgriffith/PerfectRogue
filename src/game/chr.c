@@ -1,6 +1,8 @@
 #include <string.h>
 #include <ultra64.h>
 #include "game/modrandom.h"
+#include "game/modcoop.h"
+#include "game/modguide.h"
 #include "game/modrules.h"
 #include "game/modoptions.h"
 #include "game/modcustommodel.h"
@@ -4315,6 +4317,9 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 		if (!speb && modSpawnEditChrTint(chr, colour)) {
 			speb = true; // the Spawn Customizer's Guaranteed Guard marker
 		}
+		if (!speb && modGuideHighlight(chr, colour)) {
+			speb = true; // Highlight Allies, Highlight Objectives
+		}
 #endif
 
 		if (!speb) {
@@ -6275,7 +6280,7 @@ bool chrCalculateAutoAim(struct prop *prop, struct coord *arg1, f32 *arg2, f32 *
 			&& (chr->chrflags & CHRCFLAG_NOAUTOAIM) == 0
 			&& ((chr->hidden & CHRHFLAG_CLOAKED) == 0 || USINGDEVICE(DEVICE_IRSCANNER))
 			&& !(prop->type == PROPTYPE_PLAYER && g_Vars.players[playermgrGetPlayerNumByProp(prop)]->isdead)
-			&& !(g_Vars.coopplayernum >= 0 && (prop == g_Vars.bond->prop || prop == g_Vars.coop->prop))) {
+			&& !(g_Vars.coopplayernum >= 0 && (prop == g_Vars.bond->prop || prop == g_Vars.coop->prop || (modCoopIsOn() && prop->type == PROPTYPE_PLAYER)))) {
 		struct model *model = chr->model;
 		Mtxf *mtx1;
 		Mtxf *mtx2;

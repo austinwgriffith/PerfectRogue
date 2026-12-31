@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "game/modguide.h"
 #include "game/modrun.h"
 #include "perflog.h" // MOD: frame-time log
 #include "constants.h"
@@ -47,6 +48,7 @@
 #include "game/inv.h"
 #include "game/lang.h"
 #include "game/lv.h"
+#include "game/modcoop.h"
 #include "game/menu.h"
 #include "game/mplayer/mplayer.h"
 #include "game/mplayer/scenarios.h"
@@ -1491,6 +1493,9 @@ Gfx *lvRender(Gfx *gdl)
 				PERF_END(PERF_RENDERBG);
 				chr0f028498(var80075d68 == 15 || g_AnimHostEnabled);
 				gdl = propsRenderBeams(gdl);
+#ifndef PLATFORM_N64
+				gdl = modGuideRender(gdl); // Perfect Rogue: this player's Guide Arrows
+#endif
 				gdl = shardsRender(gdl);
 				gdl = sparksRender(gdl);
 #ifdef PD_PHYSICS
@@ -2054,7 +2059,7 @@ void lvUpdateSoloHandicaps(void)
 			g_AmmoQuantityScale = 2;
 			g_AttackWalkDurationScale = 1;
 		}
-	} else if (g_Vars.coopplayernum >= 0) {
+	} else if (g_Vars.coopplayernum >= 0 && !modCoopIsOn()) { // (Perfect Rogue co-op plays by solo's numbers)
 		if (g_Difficulty == DIFF_A) {
 			g_CctvWaitScale = 2;
 			g_CctvDamageRxScale = 2;

@@ -44,6 +44,7 @@
 #include "game/gfxmemory.h"
 #include "game/lang.h"
 #include "game/lv.h"
+#include "game/modcoop.h"
 #include "game/timing.h"
 #include "game/music.h"
 #include "game/stubs/game_175f50.h"
@@ -88,6 +89,7 @@
 #include "types.h"
 #include "system.h"
 #include "gelevels.h"
+#include "game/modspawnedit.h"
 #include "levelgenstage.h"
 
 static bool spawnFacingAuditClear(struct coord *pos, RoomNum *rooms, f32 angle)
@@ -149,6 +151,86 @@ static void auditSpawnFacing(void)
 	sysLogPrintf(LOG_NOTE, "SPAWN FACING RESULT 0x%02x pads %d floor %d turns %d improved %d confined %d failures %d",
 			g_Vars.stagenum, pads, floorpads, turns, improved, confined, failures);
 	exit(pads == 0 || failures != 0);
+}
+
+/** How far it is to the first thing in the way, up to 3000, looking from [pos] along [angle]. */
+static f32 spawnLaptopClearance(struct coord *pos, RoomNum *rooms, f32 angle, u32 types)
+{
+	struct coord end = { pos->x + sinf(angle) * 3000.0f, pos->y, pos->z + cosf(angle) * 3000.0f };
+	struct coord hit;
+	f32 dx;
+	f32 dz;
+
+	if (cdExamLos08(pos, rooms, &end, types, GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT) != CDRESULT_COLLISION) {
+		return 3000.0f;
+	}
+
+	cdGetPos(&hit, __LINE__, __FILE__);
+	dx = hit.x - pos->x;
+	dz = hit.z - pos->z;
+
+	return sqrtf(dx * dx + dz * dz);
+}
+
+/**
+ * --audit-laptops (with --boot-stage S --random-mission): what a player starting
+ * on each of the Spawn Customizer's Escape/Spawn laptops has before them. A line
+ * for each: the room to the walls every 15 degrees from the way they look, by the
+ * map alone and with its doors and furniture. Fails if one looks into a wall, or
+ * if the player isn't looking the way the laptop they were dealt does.
+ */
+static void auditLaptops(void)
+{
+	const s32 count = modSpawnConfigCount(MODSPAWN_ESCAPE);
+	const struct player *player = g_Vars.players[0];
+	const f32 look = atan2f(player->bond2.unk00.x, player->bond2.unk00.z);
+	s32 failures = 0;
+
+	for (s32 i = 0; i < count; i++) {
+		struct pad pad;
+		char text[400];
+		RoomNum rooms[2];
+		struct coord probe;
+		f32 angle;
+		f32 ground;
+		s32 len;
+
+		padUnpack(modSpawnConfigPad(MODSPAWN_ESCAPE, i), PADFIELD_POS | PADFIELD_LOOK | PADFIELD_ROOM, &pad);
+		rooms[0] = pad.room;
+		rooms[1] = -1;
+		probe.x = pad.pos.x;
+		probe.y = pad.pos.y + 100.0f;
+		probe.z = pad.pos.z;
+		ground = cdFindGroundInfoAtCyl(&probe, 20.0f, rooms, NULL, NULL, NULL, NULL, NULL, NULL);
+		probe.y = (ground > -100000.0f ? ground : pad.pos.y) + 150.0f;
+		angle = atan2f(pad.look.x, pad.look.z);
+
+		if (spawnLaptopClearance(&probe, rooms, angle, CDTYPE_BG) < 200.0f) {
+			failures++;
+			sysLogPrintf(LOG_ERROR, "LAPTOP FAIL 0x%02x %d looks into a wall", g_Vars.stagenum, i);
+		}
+
+		if (fabsf(pad.pos.x - player->prop->pos.x) < 2.0f && fabsf(pad.pos.z - player->prop->pos.z) < 2.0f && cosf(look - angle) < 0.99f) {
+			failures++;
+			sysLogPrintf(LOG_ERROR, "LAPTOP FAIL 0x%02x %d: the player looks %.4f, the laptop %.4f", g_Vars.stagenum, i, look, angle);
+		}
+
+		for (s32 pass = 0; pass < 2; pass++) {
+			len = 0;
+
+			for (s32 j = 0; j < 24; j++) {
+				len += snprintf(text + len, sizeof(text) - len, " %.0f", spawnLaptopClearance(&probe, rooms, angle + j * M_BADTAU / 24.0f,
+						pass ? CDTYPE_BG | CDTYPE_DOORS | CDTYPE_OBJS : CDTYPE_BG));
+			}
+
+			sysLogPrintf(LOG_NOTE, "LAPTOP 0x%02x %d %s pos %.1f %.1f %.1f ground %.0f angle %.4f :%s", g_Vars.stagenum, i, pass ? "all" : "map",
+					pad.pos.x, pad.pos.y, pad.pos.z, ground, angle, text);
+		}
+	}
+
+	sysLogPrintf(LOG_NOTE, "LAPTOP VIEW 0x%02x at %.0f %.0f looks %.4f", g_Vars.stagenum, player->prop->pos.x, player->prop->pos.z, look);
+	sysLogPrintf(LOG_NOTE, "LAPTOP RESULT 0x%02x %d laptops, %d failures", g_Vars.stagenum, count, failures);
+	exit(count == 0 || failures != 0);
 }
 #include "video.h" // MOD: render thread
 #ifdef PD_MODS
@@ -564,6 +646,7 @@ void mainLoop(void)
 			g_Vars.antiplayernum = 1;
 		}
 
+		modCoopStageStarting();
 		playermgrAllocatePlayers(numplayers);
 
 		if (argFindByPrefix(1, "-mpbots")) {
@@ -574,7 +657,7 @@ void mainLoop(void)
 			if (g_MpSetup.chrslots & MPCHRSLOTS_BOTS) {
 				g_MpSetup.storedbotbits = g_MpSetup.chrslots & MPCHRSLOTS_BOTS;
 			}
-			g_MpSetup.chrslots = 0x03;
+			g_MpSetup.chrslots = modCoopIsOn() ? modCoopSlots() : 0x03;
 			mpReset();
 		} else if (g_Vars.perfectbuddynum) {
 			mpReset();
@@ -609,6 +692,10 @@ void mainLoop(void)
 		}
 #endif
 		lvReset(g_StageNum);
+		if (sysArgCheck("--audit-laptops")) {
+			auditLaptops();
+		}
+
 		if (sysArgCheck("--audit-spawn-facing")) {
 			auditSpawnFacing();
 		}
@@ -762,7 +849,11 @@ void mainEndStage(void)
 		pak0f11c6d0();
 		joyDisableTemporarily();
 
-		if (g_Vars.coopplayernum >= 0) {
+		if (modCoopIsOn() && modCareerSummaryTake(&gauntletwon)) {
+			// A co-op Gauntlet ended: its closing screen
+			randomMenuSummaryPush();
+			musicStartMenu();
+		} else if (g_Vars.coopplayernum >= 0) {
 			s32 prevplayernum = g_Vars.currentplayernum;
 			s32 i;
 

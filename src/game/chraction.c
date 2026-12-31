@@ -9,7 +9,9 @@
 #include "game/modalarm.h"
 #include "guardvoice.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/modrandom.h"
+#include "game/modstress.h"
 #include "game/modspawnedit.h"
 #include "game/modheads.h"
 #include "constants.h"
@@ -2570,6 +2572,32 @@ static void chrDecloakForAttack(struct chrdata *chr, bool firing)
 }
 
 #ifndef PLATFORM_N64
+// Mercy rule: how many hits of one guard's attack can hurt the player; the rest are blocked
+#define MERCY_HITS_A        8 // Agent
+#define MERCY_HITS_SA       6 // Special Agent
+#define MERCY_HITS_PA       4 // Perfect Agent (and Perfect Dark, and the Combat Simulator)
+#define MERCY_HITS_FARSIGHT 1 // on every difficulty
+
+static s32 chrMercyHitLimit(s32 weaponnum)
+{
+	if (weaponnum == WEAPON_FARSIGHT) {
+		return MERCY_HITS_FARSIGHT;
+	}
+
+	if (g_Vars.normmplayerisrunning) {
+		return MERCY_HITS_PA;
+	}
+
+	switch (lvGetDifficulty()) {
+	case DIFF_A:
+		return MERCY_HITS_A;
+	case DIFF_SA:
+		return MERCY_HITS_SA;
+	}
+
+	return MERCY_HITS_PA;
+}
+
 static void chrMercyStartBurst(struct chrdata *chr, s16 animnum)
 {
 	chr->mercyBurstSerial++;
@@ -5319,7 +5347,7 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 	// hit, shield or not - the shield is skipped, and the hit is far more than
 	// any health. (Only the player's, and only on others.)
 	if (gset && gset->weaponnum == WEAPON_COMBATKNIFE && gset->weaponfunc != FUNC_POISON && aprop
-			&& aprop->type == PROPTYPE_PLAYER && vprop != aprop && modCareerHasPerm(MODCAREER_PERM_KNIFE)) {
+			&& aprop->type == PROPTYPE_PLAYER && vprop != aprop && modCareerPropHasPerm(aprop, MODCAREER_PERM_KNIFE)) {
 		damageshield = false; // straight past the shield (it would soak a whole hit however little it has)
 
 		if (damage < 100000.0f) {
@@ -5336,6 +5364,7 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 					&& chrCompareTeams(aprop->chr, chr, COMPARE_ENEMIES)) {
 				struct chrdata *attacker = aprop->chr;
 				s16 animnum = modelGetAnimNum(attacker->model);
+				s32 mercyhits = chrMercyHitLimit(gset->weaponnum);
 
 				if (attacker->mercyBurstTarget != vprop
 						|| attacker->mercyBurstHitSerial != attacker->mercyBurstSerial
@@ -5346,21 +5375,18 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 				}
 
 				attacker->mercyBurstAnimNum = animnum;
-				if (attacker->mercyBurstHitCount < 5) { // one past the limit below
+				if (attacker->mercyBurstHitCount <= mercyhits) { // counts to one past the limit
 					attacker->mercyBurstHitCount++;
 				}
 
-				if (gset->weaponnum == WEAPON_FARSIGHT) {
-					mercyNoDamage = attacker->mercyBurstHitCount > 1;
-				} else {
-					mercyNoDamage = attacker->mercyBurstHitCount > 4; // 4 hits a burst
-				}
+				mercyNoDamage = attacker->mercyBurstHitCount > mercyhits;
 
 				// diagnostic: every guard hit on the player, to check the mercy rule
-				sysLogPrintf(LOG_NOTE, "MERCY: t=%d guard %d attack %u hit %d weapon 0x%x guns %d anim %d shield %.2f -> %s",
+				sysLogPrintf(LOG_NOTE, "MERCY: t=%d guard %d attack %u hit %d of %d weapon 0x%x guns %d anim %d shield %.2f -> %s",
 						g_Vars.lvframe60, attacker->chrnum, attacker->mercyBurstSerial, attacker->mercyBurstHitCount,
-						gset->weaponnum, (chrGetHeldProp(attacker, HAND_LEFT) != NULL) + (chrGetHeldProp(attacker, HAND_RIGHT) != NULL),
+						mercyhits, gset->weaponnum, (chrGetHeldProp(attacker, HAND_LEFT) != NULL) + (chrGetHeldProp(attacker, HAND_RIGHT) != NULL),
 						animnum, chrGetShield(chr), mercyNoDamage ? "blocked" : "damage");
+				modMercyTestNoteHit(attacker, mercyNoDamage, chrGetShield(chr));
 
 				// a blocked hit costs nothing at all, shield included
 				if (mercyNoDamage) {
@@ -5956,6 +5982,8 @@ static void chrDamageInner(struct chrdata *chr, f32 damage, struct coord *vector
 #endif
 			// Handle one-hit knockouts
 			if (onehitko && !skedarMelee && chr->aibot == NULL && race == RACE_HUMAN) {
+				// MOD: co-op - whose knockout it is (this returns before the damage below notes it)
+				chr->lastattacker = (aprop ? aprop->chr : NULL);
 #ifdef PD_PHYSICS
 				// MOD: ragdoll physics - knockouts fall as ragdolls
 				ragdollOnChrKnockOut(chr, vector, hitpart, gset);
@@ -6324,8 +6352,10 @@ bool func0f03654c(struct chrdata *chr, struct coord *pos, RoomNum *rooms, struct
 			tmp.z = pos2->z - pos->z;
 
 			if (tmp.f[0] == 0 && tmp.f[2] == 0) {
-				// @bug: Needs to call chrSetPerimEnabled(chr, true)
-				// before returning
+#ifndef PLATFORM_N64
+				// (the original left the chr's perimeter off here: others could walk through them)
+				chrSetPerimEnabled(chr, true);
+#endif
 				return true;
 			}
 
@@ -11063,6 +11093,12 @@ void chrCalculateHit(struct chrdata *chr, bool *angleokptr, bool *hit, struct gs
 		}
 
 		// Scale accuracy up or down based on chr's accuracyrating
+#ifndef PLATFORM_N64
+		// Perfect Random: every NPC shoots equally well - hunters, stage guards
+		// and snipers alike, whatever their setup or AI script asked for
+		if (modRandomIsOn()) {
+		} else
+#endif
 		if (chr->accuracyrating > 0) {
 			accuracy *= 1 + chr->accuracyrating * 0.1f;
 		} else if (chr->accuracyrating < 0) {
@@ -11098,42 +11134,67 @@ void chrCalculateHit(struct chrdata *chr, bool *angleokptr, bool *hit, struct gs
 #endif
 
 		// Perfect Random Gauntlet: later missions' enemies shoot straighter
-		if (chr->team != TEAM_ALLY) {
-			accuracy *= modCareerAccuracyScale();
-		}
+		accuracy *= modCareerAccuracyScale();
 
-		// A gun that is not automatic has no ticks per shot, and doubles the
-		// value - GoldenEye's AutomaticFiringRate <= 0 the same
-		if (weaponGetNumTicksPerShot(gset->weaponnum, gset->weaponfunc) <= 0) {
+		// Stock: a gun that is not automatic, and a shotgun, each double the
+		// value. Perfect Random gives neither: every gun is as accurate as any
+		if (
+#ifndef PLATFORM_N64
+				!modRandomIsOn() &&
+#endif
+				weaponGetNumTicksPerShot(gset->weaponnum, gset->weaponfunc) <= 0) {
 			accuracy += accuracy;
 		}
 
 		// Shotgun doubles the value due to more bullets
-		if (WEAPONLIKE(gset->weaponnum, WEAPON_SHOTGUN)) { // MOD: mods
+		if (
+#ifndef PLATFORM_N64
+				!modRandomIsOn() &&
+#endif
+				WEAPONLIKE(gset->weaponnum, WEAPON_SHOTGUN)) { // MOD: mods
 			accuracy += accuracy;
 		}
 
 #ifndef PLATFORM_N64
-		// Perfect Random: a shotgun is deadly up close and slow (it fires once an
-		// attack). Its hit chance climbs the nearer the target is: x3 inside a
-		// metre and a half, fading to nothing extra at eight metres.
-		if (modRandomIsOn() && weaponHost(gset->weaponnum) == WEAPON_SHOTGUN) {
-			f32 closeness = (dist - 150.0f) / 650.0f;
-
-			closeness = closeness < 0.0f ? 0.0f : (closeness > 1.0f ? 1.0f : closeness);
-			accuracy *= 1.0f + 2.0f * (1.0f - closeness);
+		// Perfect Random: akimbo is 40% less accurate while two guns fire at once,
+		// so the pair hit 1.2x as often as one. An attack that fires only one of the two,
+		// or a guard left with one gun, shoots at the full value
+		if (modRandomIsOn() && chrGetHeldProp(chr, HAND_LEFT) && chrGetHeldProp(chr, HAND_RIGHT)
+				&& (chr->actiontype == ACT_ATTACKWALK
+					? chr->act_attackwalk.firegun[HAND_LEFT] && chr->act_attackwalk.firegun[HAND_RIGHT]
+					: (chr->actiontype == ACT_ATTACK || chr->actiontype == ACT_ATTACKROLL)
+						&& chr->act_attack.firegun[HAND_LEFT] && chr->act_attack.firegun[HAND_RIGHT])) {
+			accuracy *= 0.6f;
 		}
 #endif
 
 		chr->shotbondsum += accuracy;
 
-		if (chr->hidden & CHRHFLAG_PERFECTACCURACY) {
+		if ((chr->hidden & CHRHFLAG_PERFECTACCURACY)
+#ifndef PLATFORM_N64
+				&& !modRandomIsOn()
+#endif
+				) {
 			chr->shotbondsum += 1.1f;
 		}
 
 		if (chr->shotbondsum >= 1) {
 			*hit = true;
-			chr->shotbondsum = 0;
+
+#ifndef PLATFORM_N64
+			// Perfect Random: keep what was left over, so the share of shots that
+			// hit is the accuracy itself (30% was landing only one shot in four)
+			if (modRandomIsOn()) {
+				chr->shotbondsum -= 1;
+
+				if (chr->shotbondsum >= 1) {
+					chr->shotbondsum = 0; // over 100%: every shot hits, nothing is saved up
+				}
+			} else
+#endif
+			{
+				chr->shotbondsum = 0;
+			}
 
 #ifndef PLATFORM_N64
 			if (modRandomCivilianMisses(chr)) {
@@ -11947,6 +12008,19 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 								hitplayer = false;
 							}
 						}
+
+						// Perfect Random: nor through a wall the player can see, whether
+						// it is in the gun's way to them or the gun is poked through it
+						if (hitplayer && modRandomIsOn()) {
+							struct coord held = { chrprop->pos.x, gunpos.y, chrprop->pos.z };
+							struct coord wall;
+
+							if (bgDrawnWallBetween(&held, chrprop->rooms, &gunpos, &wall)
+									|| bgDrawnWallBetween(&gunpos, gunrooms, &targetprop->pos, &wall)) {
+								hitplayer = false;
+								effective = true;
+							}
+						}
 #endif
 
 						if (hitplayer) {
@@ -12045,6 +12119,20 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 									hitsomething = true;
 								}
 							}
+						}
+					}
+#endif
+
+#ifndef PLATFORM_N64
+					// Perfect Random: a shot, its tracer and its bullet mark stop at
+					// the first wall the player can see, whatever the collision says
+					if (!isaibot && !hitplayer && modRandomIsOn() && (firingthisframe || makebeam)) {
+						struct coord wall;
+
+						if (bgDrawnWallBetween(&gunpos, gunrooms, &hitpos, &wall)) {
+							hitpos = wall;
+							hitprop = NULL;
+							hitsomething = true;
 						}
 					}
 #endif
@@ -16463,7 +16551,24 @@ void chrsClearRefsToPlayer(s32 playernum)
 	s32 playerpropnum;
 	s32 i;
 
-	if (g_Vars.coopplayernum >= 0) {
+	if (modCoopIsOn()) {
+		// Perfect Rogue co-op: they go for whoever is nearest of those alive
+		playerpropnum = g_Vars.players[playernum]->prop - g_Vars.props;
+
+		for (i = 0; i < chrsGetNumSlots(); i++) {
+			struct chrdata *chr = &g_ChrSlots[i];
+
+			if (chr->chrnum >= 0 && chr->prop) {
+				if (chr->p1p2 == playernum) {
+					chr->p1p2 = playermgrGetPlayerNumByProp(modCoopSeekPlayer(chr)->prop);
+				}
+
+				if (chr->target == playerpropnum) {
+					chr->target = -1;
+				}
+			}
+		}
+	} else if (g_Vars.coopplayernum >= 0) {
 		if (playernum == g_Vars.bondplayernum) {
 			otherplayernum = g_Vars.coopplayernum;
 			playerpropnum = g_Vars.bond->prop - g_Vars.props;
@@ -16539,7 +16644,7 @@ s32 chrResolveId(struct chrdata *ref, s32 id)
 			break;
 		case CHR_P1P2_OPPOSITE:
 			if (g_Vars.coopplayernum >= 0) {
-				struct player *player = g_Vars.players[1 - ref->p1p2];
+				struct player *player = g_Vars.players[modCoopIsOn() ? modCoopNextAlive(ref->p1p2) : 1 - ref->p1p2];
 				if (player && player->prop && player->prop->chr) {
 					id = player->prop->chr->chrnum;
 				}

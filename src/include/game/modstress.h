@@ -31,6 +31,14 @@ const char *modDecalStageName(s32 index);
 s32 modDecalStageNumber(s32 index);
 s32 modDecalStageFromName(const char *name); // -1 if there is none
 void modDecalPlayStart(s32 stage, s32 decallimit); // decallimit: a decal count (0 none ... DECALS_MAX) // the debug menu's Stress Test: --decals-play on a level
+
+// Mercy rule test (modstress.c), run with --mercy-test or from the Debug menu
+#define MERCYTEST_PLAYERPAD 0x0275 // where the player starts (playerreset.c)
+bool modMercyTestIsOn(void); // on, and this level is its room
+void modMercyTestStart(void); // from the menu
+void modMercyTestBoot(void);  // --mercy-test: the game is about to boot into the room
+void modMercyTestTick(void);
+void modMercyTestNoteHit(struct chrdata *attacker, bool blocked, f32 shield);
 void modBenchTestRestore(void); // the same for --selftest-bench
 void modDecalTestRestore(void); // at exit: --decals-play's changes to the settings put back
 

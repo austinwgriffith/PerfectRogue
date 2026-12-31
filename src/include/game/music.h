@@ -25,6 +25,7 @@ void musicSetStage(s32 stagenum);
 void musicStop(void);
 void musicActivateNrg(void);
 void musicDeactivateNrg(void);
+extern s32 g_MenuTrack; // the menu track playing, -1 for none
 void musicStartMenu(void);
 void musicEndMenu(void);
 void musicStartSoloDeath(void);

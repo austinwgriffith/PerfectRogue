@@ -14,7 +14,7 @@ s32 modAlarmSetReserve(void);
 s32 modAlarmGetReserve(void);
 s32 modAlarmGetAliveCount(void); // MOD: the stress test (modstress.c)
 void modAlarmTick(void);
-void modAlarmStartCivilianPunishment(void);
+void modAlarmStartCivilianPunishment(s32 playernum); // the player who killed them
 void modAlarmQueuePunishment(s32 count);
 void modAlarmQueueHateWave(s32 count, s32 total60); // MOD: the "everyone hates you" wave (modrandom.c pacify kill)
 void modAlarmNoteObjectiveDone(const struct coord *pos); // MOD: hunters keep off the way back to it (modrandom.c)

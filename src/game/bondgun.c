@@ -2,6 +2,7 @@
 #include "constants.h"
 #include "../lib/naudio/n_sndp.h"
 #include "game/bondmove.h"
+#include "game/modcoop.h"
 #include "game/cheats.h"
 #include "game/chraction.h"
 #include "game/inv.h"
@@ -234,6 +235,42 @@ static struct quickgrenade g_QuickGrenades[MAX_PLAYERS];
 static struct quickgrenade *bgunQuick(void)
 {
 	return &g_QuickGrenades[g_Vars.currentplayernum];
+}
+
+/** Is this one of the quick throw's weapons? (Not the Laptop Gun: the Pocket Sentry isn't the gun.) */
+static bool bgunIsQuickThrowable(s32 weaponnum)
+{
+	for (s32 i = 0; i < QUICK_POCKET_SENTRY; i++) {
+		if (g_QuickWeapons[i] == weaponnum) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Perfect Rogue: the next and previous weapon buttons go past what the quick
+ * throw has. With nothing else to go to, they stay on the weapon in hand.
+ */
+static void bgunCyclePastThrowables(s32 *weaponnum1, s32 *weaponnum2, s32 from1, s32 from2, bool forward)
+{
+	if (!modRandomIsOn()) {
+		return;
+	}
+
+	for (s32 i = 0; bgunIsQuickThrowable(*weaponnum1) && i < 64; i++) {
+		if (forward) {
+			invChooseCycleForwardWeapon(weaponnum1, weaponnum2, false);
+		} else {
+			invChooseCycleBackWeapon(weaponnum1, weaponnum2, false);
+		}
+	}
+
+	if (bgunIsQuickThrowable(*weaponnum1)) {
+		*weaponnum1 = from1;
+		*weaponnum2 = from2;
+	}
 }
 
 void bgunQuickCancel(void)
@@ -694,8 +731,11 @@ s32 bgunGetUnequippedReloadIndex(s32 weaponnum)
  * their reserve (grenades, mines, knives, N-Bombs) are left as they were.
  */
 #define MODAMMO_MAXWEAPONS 256
-static s16 g_ModAmmoMem[MODAMMO_MAXWEAPONS][2][2]; // [weapon][hand][ammo index], 0 = nothing remembered
-static u8 g_ModAmmoSeen[MODAMMO_MAXWEAPONS][2];    // [weapon][hand]: has been wielded before
+static s16 g_ModAmmoMem[MAX_PLAYERS][MODAMMO_MAXWEAPONS][2][2]; // [player][weapon][hand][ammo index], 0 = nothing remembered
+static u8 g_ModAmmoSeen[MAX_PLAYERS][MODAMMO_MAXWEAPONS][2];    // [player][weapon][hand]: has been wielded before
+
+#define MODAMMO_MEM g_ModAmmoMem[g_Vars.currentplayernum] // (each player's own)
+#define MODAMMO_SEEN g_ModAmmoSeen[g_Vars.currentplayernum]
 
 static bool modAmmoOn(void)
 {
@@ -719,10 +759,105 @@ static bool modAmmoClipWeapon(s32 weaponnum, s32 ammoindex)
 	return (weapon->ammos[ammoindex]->flags & (AMMOFLAG_NORESERVE | AMMOFLAG_EQUIPPEDISRESERVE)) == 0;
 }
 
+/**
+ * Guns Start Loaded (a Gameplay Helper, Perfect Rogue): a gun the player picks up
+ * is worth a full clip at least, and the clip goes in the gun: the one just made
+ * a pair (the left hand's), or the first that isn't full. A gun that has been in
+ * the player's hand this mission isn't filled: another is an ordinary pickup. Returns the rounds left
+ * over for the reserve, of the `qty` a pickup gives. Without the helper, and for
+ * what has no clip (grenades, mines, knives, devices), that is all of them.
+ */
+s32 bgunLoadPickup(s32 weaponnum, s32 ammoindex, s32 qty, bool madepair)
+{
+	struct player *player = g_Vars.currentplayer;
+	struct weapon *weapon = weaponnum > WEAPON_NONE && weaponnum < MODAMMO_MAXWEAPONS ? weaponFindById(weaponnum) : NULL;
+	s32 clipsize;
+	s32 hand;
+
+	if (!modAmmoOn() || !PLAYER_EXTCFG().gunsloaded || !weapon || !weapon->ammos[ammoindex] || weaponnum == WEAPON_BOLT
+			|| (weapon->ammos[ammoindex]->flags & (AMMOFLAG_NORESERVE | AMMOFLAG_EQUIPPEDISRESERVE))) {
+		return qty;
+	}
+
+	// (the left hand counts as used along with a single gun, so a new pair's isn't asked about)
+	if (!madepair && MODAMMO_SEEN[weaponnum][HAND_RIGHT]) {
+		return qty;
+	}
+
+	clipsize = weapon->ammos[ammoindex]->clipsize;
+
+	if (qty < clipsize) {
+		qty = clipsize;
+	}
+
+	if (!modAmmoClipWeapon(weaponnum, ammoindex)) {
+		return qty; // (the Laptop Gun: always filled from the reserve when it comes out)
+	}
+
+	for (hand = madepair ? HAND_LEFT : HAND_RIGHT; hand < 2; hand++) {
+		const bool held = player->hands[hand].inuse && player->gunctrl.weaponnum == weaponnum
+			&& player->hands[hand].gset.weaponnum == weaponnum;
+		const s32 loaded = held ? player->hands[hand].loadedammo[ammoindex] : MODAMMO_MEM[weaponnum][hand][ammoindex];
+
+		if (hand == HAND_LEFT && !madepair && !invHasDoubleWeaponExcAllGuns(weaponnum, weaponnum)) {
+			break;
+		}
+
+		if (loaded < clipsize) {
+			if (held) {
+				player->hands[hand].loadedammo[ammoindex] = clipsize;
+			} else {
+				MODAMMO_MEM[weaponnum][hand][ammoindex] = clipsize;
+			}
+
+			return qty - (clipsize - loaded);
+		}
+	}
+
+	return qty;
+}
+
+/**
+ * Rounds in the clips of a gun that is put away (they are not in the reserve,
+ * so what counts the reserve alone took such a gun for an empty one).
+ */
+static s32 modAmmoPutAway(s32 weaponnum, s32 ammoindex)
+{
+	s32 total;
+
+	if (!modAmmoOn() || !modAmmoClipWeapon(weaponnum, ammoindex)) {
+		return 0;
+	}
+
+	total = MODAMMO_MEM[weaponnum][HAND_RIGHT][ammoindex];
+
+	if (invHasDoubleWeaponIncAllGuns(weaponnum, weaponnum)) {
+		total += MODAMMO_MEM[weaponnum][HAND_LEFT][ammoindex];
+	}
+
+	return total;
+}
+
+/** The same, for every gun put away that takes this ammo. */
+s32 bgunGetPutAwayAmmoCount(s32 ammotype)
+{
+	s32 total = 0;
+
+	for (s32 w = WEAPON_NONE + 1; w < MODAMMO_MAXWEAPONS && modAmmoOn(); w++) {
+		for (s32 i = 0; i < 2; i++) {
+			if (modAmmoClipWeapon(w, i) && weaponFindById(w)->ammos[i]->type == ammotype && invHasSingleWeaponIncAllGuns(w)) {
+				total += modAmmoPutAway(w, i);
+			}
+		}
+	}
+
+	return total;
+}
+
 void bgunModAmmoReset(void)
 {
-	memset(g_ModAmmoMem, 0, sizeof(g_ModAmmoMem));
-	memset(g_ModAmmoSeen, 0, sizeof(g_ModAmmoSeen));
+	memset(MODAMMO_MEM, 0, sizeof(MODAMMO_MEM));
+	memset(MODAMMO_SEEN, 0, sizeof(MODAMMO_SEEN));
 }
 #endif
 
@@ -1424,10 +1559,10 @@ void bgun0f098f8c(struct handweaponinfo *info, struct hand *hand)
 	// from the reserve; later it keeps what it was put away with
 	const s32 modhand = hand == &g_Vars.currentplayer->hands[HAND_LEFT] ? HAND_LEFT : HAND_RIGHT;
 	const bool modtracked = modAmmoOn() && info->weaponnum > 0 && info->weaponnum < MODAMMO_MAXWEAPONS;
-	const bool modfirst = modtracked && !g_ModAmmoSeen[info->weaponnum][modhand];
+	const bool modfirst = modtracked && !MODAMMO_SEEN[info->weaponnum][modhand];
 
 	if (modtracked) {
-		g_ModAmmoSeen[info->weaponnum][modhand] = 1;
+		MODAMMO_SEEN[info->weaponnum][modhand] = 1;
 	}
 #endif
 
@@ -1466,7 +1601,7 @@ bool bgun0f099008(s32 handnum)
 	return false;
 }
 
-bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon)
+bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon, s32 weaponnum)
 {
 	if (!basefunc) {
 		return true;
@@ -1508,6 +1643,12 @@ bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon)
 	if (basefunc->ammoindex >= 0
 			&& weapon->ammos[basefunc->ammoindex]
 			&& bgunGetAmmoCount(weapon->ammos[basefunc->ammoindex]->type) <= 0) {
+#ifndef PLATFORM_N64
+		// (one put away with rounds in it isn't empty)
+		if (modAmmoPutAway(weaponnum, basefunc->ammoindex) > 0) {
+			return false;
+		}
+#endif
 		return true;
 	}
 
@@ -1523,7 +1664,7 @@ bool bgun0f099188(struct hand *hand, s32 gunfunc)
 		return false;
 	}
 
-	return bgun0f0990b0(func, weapon);
+	return bgun0f0990b0(func, weapon, hand->gset.weaponnum);
 }
 
 #ifndef PLATFORM_N64
@@ -6380,11 +6521,11 @@ void bgunFreeWeapon(s32 handnum)
 				if (modAmmoOn() && modAmmoClipWeapon(player->gunctrl.weaponnum, i)) {
 					// put away with its rounds still in it
 					if (player->hands[handnum].loadedammo[i] > 0) {
-						g_ModAmmoMem[player->gunctrl.weaponnum][handnum][i] = player->hands[handnum].loadedammo[i];
+						MODAMMO_MEM[player->gunctrl.weaponnum][handnum][i] = player->hands[handnum].loadedammo[i];
 					}
 
 					sysLogPrintf(LOG_NOTE, "ammo: put away weapon %d hand %d clip %d: %d rounds remembered",
-							player->gunctrl.weaponnum, handnum, i, g_ModAmmoMem[player->gunctrl.weaponnum][handnum][i]);
+							player->gunctrl.weaponnum, handnum, i, MODAMMO_MEM[player->gunctrl.weaponnum][handnum][i]);
 
 					player->hands[handnum].loadedammo[i] = 0;
 					continue;
@@ -6603,7 +6744,11 @@ s32 bgunGetWeaponNum2(s32 handnum)
 bool bgun0f0a1a10(s32 weaponnum)
 {
 	if (weaponHasFlag(weaponnum, WEAPONFLAG_00000400)
-			&& (bgunGetAmmoTypeForWeapon(weaponnum, FUNC_PRIMARY) == 0 || bgunGetAmmoQtyForWeapon(weaponnum, FUNC_PRIMARY) > 0)) {
+			&& (bgunGetAmmoTypeForWeapon(weaponnum, FUNC_PRIMARY) == 0 || bgunGetAmmoQtyForWeapon(weaponnum, FUNC_PRIMARY) > 0
+#ifndef PLATFORM_N64
+				|| modAmmoPutAway(weaponnum, 0) > 0
+#endif
+				)) {
 		return true;
 	}
 
@@ -6671,6 +6816,10 @@ void bgunCycleForward(void)
 			invChooseCycleForwardWeapon(&weaponnum1, &weaponnum2, false);
 		}
 
+#ifndef PLATFORM_N64
+		bgunCyclePastThrowables(&weaponnum1, &weaponnum2, bgunGetSwitchToWeapon(HAND_RIGHT), bgunGetSwitchToWeapon(HAND_LEFT), true);
+#endif
+
 		if (weaponnum2 != weaponnum1) {
 			player->gunctrl.dualwielding = false;
 		} else {
@@ -6705,6 +6854,10 @@ void bgunCycleBack(void)
 		} else {
 			invChooseCycleBackWeapon(&weaponnum1, &weaponnum2, false);
 		}
+
+#ifndef PLATFORM_N64
+		bgunCyclePastThrowables(&weaponnum1, &weaponnum2, bgunGetSwitchToWeapon(HAND_RIGHT), bgunGetSwitchToWeapon(HAND_LEFT), false);
+#endif
 
 		if (weaponnum2 == WEAPON_NONE) {
 			player->gunctrl.dualwielding = false;
@@ -6745,6 +6898,11 @@ bool bgunHasAmmoForWeapon(s32 weaponnum)
 				if (bgunGetAmmoCount(ammo->type) > 0) {
 					hasammo = true;
 				}
+#ifndef PLATFORM_N64
+				if (modAmmoPutAway(weaponnum, func->ammoindex) > 0) {
+					hasammo = true;
+				}
+#endif
 			}
 		}
 	}
@@ -6909,7 +7067,7 @@ void bgunAutoSwitchWeapon(void)
 			weapon = weaponFindById(weaponnum);
 			func = weaponGetFunctionById(weaponnum, FUNC_PRIMARY);
 
-			if (!bgun0f0990b0(func, weapon) && (func->flags & FUNCFLAG_AUTOSWITCHUNSELECTABLE) == 0) {
+			if (!bgun0f0990b0(func, weapon, weaponnum) && (func->flags & FUNCFLAG_AUTOSWITCHUNSELECTABLE) == 0) {
 				usable = true;
 			}
 
@@ -6918,7 +7076,7 @@ void bgunAutoSwitchWeapon(void)
 			} else {
 				func = weaponGetFunctionById(weaponnum, FUNC_SECONDARY);
 
-				if (!bgun0f0990b0(func, weapon) && (func->flags & FUNCFLAG_AUTOSWITCHUNSELECTABLE) == 0) {
+				if (!bgun0f0990b0(func, weapon, weaponnum) && (func->flags & FUNCFLAG_AUTOSWITCHUNSELECTABLE) == 0) {
 					usable = true;
 				}
 			}
@@ -7392,7 +7550,8 @@ void bgunDisarm(struct prop *attackerprop)
 		// because AI lists can fail the mission if the player has zero
 		// quantity.
 		if (g_Vars.coopplayernum >= 0
-				&& (attackerprop == g_Vars.bond->prop || attackerprop == g_Vars.coop->prop)
+				&& (attackerprop == g_Vars.bond->prop || attackerprop == g_Vars.coop->prop
+					|| (modCoopIsOn() && attackerprop && attackerprop->type == PROPTYPE_PLAYER))
 				&& bgunIsMissionCritical(weaponnum)) {
 			return;
 		}
@@ -15326,11 +15485,11 @@ void bgun0f0abd30(s32 handnum)
 
 #ifndef PLATFORM_N64
 			if (modAmmoOn() && modAmmoClipWeapon(hand->gset.weaponnum, i)) {
-				s32 remembered = g_ModAmmoMem[hand->gset.weaponnum][handnum][i];
+				s32 remembered = MODAMMO_MEM[hand->gset.weaponnum][handnum][i];
 
 				if (remembered > 0) {
 					hand->loadedammo[i] = remembered > hand->clipsizes[i] ? hand->clipsizes[i] : remembered;
-					g_ModAmmoMem[hand->gset.weaponnum][handnum][i] = 0;
+					MODAMMO_MEM[hand->gset.weaponnum][handnum][i] = 0;
 				}
 
 				sysLogPrintf(LOG_NOTE, "ammo: equip weapon %d hand %d clip %d: remembered %d, loaded %d",

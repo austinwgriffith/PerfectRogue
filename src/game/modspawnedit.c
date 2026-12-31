@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <strings.h>
+#include "gelevels.h"
 #include <dirent.h>
 #include "game/atan2f.h"
 #include "game/bg.h"
@@ -2133,9 +2134,27 @@ static void modSpawnEditApply(const struct modspawn *list, s32 count)
 	modSpawnEditRecount();
 }
 
+static s32 modSpawnConfigMaxPads(void);
+
+/** "Saved", and whether a run has room for all of it (modSpawnConfigFit()). */
+static void modSpawnEditSaySaved(const char *text)
+{
+	const s32 room = modSpawnConfigMaxPads();
+	char msg[96];
+
+	if (g_ModNumSpawns > room) {
+		snprintf(msg, sizeof(msg), "%s. A run has room for %d of the %d spawns", text, (int)room, (int)g_ModNumSpawns);
+		text = msg;
+	}
+
+	modSpawnEditSay(text);
+}
+
 static bool modSpawnEditSaveConfig(const char *name)
 {
 	char path[96];
+	char temp[104];
+	bool ok;
 	FILE *f;
 	s32 i;
 
@@ -2149,7 +2168,9 @@ static bool modSpawnEditSaveConfig(const char *name)
 	fsCreateDir(path);
 	modSpawnEditConfigPath(path, sizeof(path), g_ModSpawnEditStage, name);
 
-	f = fsFileOpenWrite(path);
+	// written next to the old one, which it replaces once it is whole
+	snprintf(temp, sizeof(temp), "%s.new", path);
+	f = fsFileOpenWrite(temp);
 
 	if (f == NULL) {
 		modSpawnEditSay("Could not write the file");
@@ -2168,7 +2189,16 @@ static bool modSpawnEditSaveConfig(const char *name)
 		fprintf(f, "lockdoor %.1f %.1f %.1f\n", g_ModLocks[i].x, g_ModLocks[i].y, g_ModLocks[i].z);
 	}
 
-	fclose(f);
+	ok = !ferror(f);
+	ok = fclose(f) == 0 && ok; // (a full disk may only show here)
+
+	if (!ok || !fsReplaceFile(temp, path)) {
+		sysLogPrintf(LOG_ERROR, "spawnedit: could not write %s", path);
+		remove(fsFullPath(temp));
+		modSpawnEditSay("Could not write the file: not saved");
+		return false;
+	}
+
 	if (name != g_ModSpawnConfigName) {
 		snprintf(g_ModSpawnConfigName, sizeof(g_ModSpawnConfigName), "%s", name);
 	}
@@ -2360,7 +2390,8 @@ static bool modSpawnEditHasBuiltinDefault(s32 stagenum)
 			|| stagenum == STAGE_DEFENSE || stagenum == STAGE_INFILTRATION
 			|| stagenum == STAGE_DEFECTION || stagenum == STAGE_INVESTIGATION
 			|| stagenum == STAGE_ATTACKSHIP || stagenum == STAGE_RESCUE
-			|| stagenum == STAGE_MP_AREA52 || stagenum == STAGE_MP_PIPES;
+			|| stagenum == STAGE_MP_AREA52 || stagenum == STAGE_MP_PIPES
+			|| (gelevelsName(stagenum) && strcmp(gelevelsName(stagenum), "Egyptian") == 0);
 }
 
 static bool modSpawnEditLoadBuiltinDefault(s32 stagenum, bool updateDefaults)
@@ -2658,7 +2689,7 @@ static void modSpawnEditMenuTick(bool escape)
 				char msg[64];
 
 				snprintf(msg, sizeof(msg), "Saved as %s", g_ModSpawnMenuName);
-				modSpawnEditSay(msg);
+				modSpawnEditSaySaved(msg);
 				g_ModSpawnMenu = MODSPAWN_MENU_CLOSED;
 			}
 		} else if (escape) {
@@ -2722,7 +2753,7 @@ static void modSpawnEditMenuTick(bool escape)
 			g_ModSpawnMenuName[0] = '\0';
 			g_ModSpawnMenu = MODSPAWN_MENU_NAME;
 		} else if (modSpawnEditSaveConfig(g_ModSpawnConfigName)) {
-			modSpawnEditSay("Saved");
+			modSpawnEditSaySaved("Saved");
 			g_ModSpawnMenu = MODSPAWN_MENU_CLOSED;
 		}
 		break;
@@ -3309,18 +3340,15 @@ const char *modSpawnConfigName(void)
 	return g_ModCfgLoaded ? g_ModCfgName : NULL;
 }
 
-/** Put [count] spawns on the stage as pads after its own; the first pad's number, or -1. */
-static s32 modSpawnConfigAppendPads(const struct modspawn *spawns, s32 count)
+#define MODSPAWN_PADSIZE 32 // of a spawn's pad: header, position, look, padded
+
+/** Where the stage's own pads end in its pads file. */
+static size_t modSpawnConfigPadsEnd(void)
 {
 	const s32 oldnum = g_PadsFile->numpads;
-	const u32 headflags = PADFLAG_UPALIGNTOY; // up is Y, the look is stored
-	const size_t each = 32;                   // header, position, look, padded
 	// After adding route pads the offsets may live in a separate allocation.
 	// Only the header and the pad records below need copying from the file.
 	size_t end = sizeof(*g_PadsFile);
-	size_t at;
-	u8 *buf;
-	u16 *offsets;
 	s32 i;
 
 	for (i = 0; i < oldnum; i++) {
@@ -3337,6 +3365,94 @@ static s32 modSpawnConfigAppendPads(const struct modspawn *spawns, s32 count)
 			end = g_PadOffsets[i] + len;
 		}
 	}
+
+	return end;
+}
+
+/**
+ * How many spawns the stage has room for as pads. A pad is found by a 16 bit
+ * offset, so the stage's own and these share 64 KB: fewer than the editor's
+ * MODSPAWN_MAX, and how many depends on the map.
+ */
+static s32 modSpawnConfigMaxPads(void)
+{
+	s32 room;
+
+	if (g_PadsFile == NULL) {
+		return 0;
+	}
+
+	room = (0xffff - (s32)ALIGN16(modSpawnConfigPadsEnd())) / MODSPAWN_PADSIZE;
+
+	return room < 0 ? 0 : MIN(room, 0xfff0 - g_PadsFile->numpads);
+}
+
+/**
+ * A config with more spawns than the stage has room for used to be left out
+ * altogether. Now it is thinned: guards first, evenly over the list, then the
+ * others, each kind keeping one at least. Returns how many are left in [buf].
+ */
+static s32 modSpawnConfigFit(struct modspawn *buf, s32 count)
+{
+	static const u8 order[] = { MODSPAWN_GUARD, MODSPAWN_HUNTER, MODSPAWN_GUARANTEED, MODSPAWN_OBJECTIVE, MODSPAWN_ESCAPE };
+	const s32 room = modSpawnConfigMaxPads();
+	const s32 had = count;
+	s32 o;
+
+	for (o = 0; o < ARRAYCOUNT(order) && count > room; o++) {
+		s32 num = 0;
+		s32 seen = 0;
+		s32 kept = 0;
+		s32 keep;
+		s32 i;
+
+		for (i = 0; i < count; i++) {
+			num += buf[i].kind == order[o];
+		}
+
+		if (num <= 1) {
+			continue;
+		}
+
+		keep = num - (count - room);
+		keep = keep < 1 ? 1 : keep;
+
+		for (i = 0; i < count; i++) {
+			if (buf[i].kind == order[o]) {
+				const bool stays = (seen + 1) * keep / num > seen * keep / num;
+
+				seen++;
+
+				if (!stays) {
+					continue;
+				}
+			}
+
+			buf[kept++] = buf[i];
+		}
+
+		count = kept;
+	}
+
+	if (count < had) {
+		sysLogPrintf(LOG_WARNING, "spawnconfig: %d spawns and the map has room for %d: %d left out",
+				had, room, had - count);
+	}
+
+	return count;
+}
+
+/** Put [count] spawns on the stage as pads after its own; the first pad's number, or -1. */
+static s32 modSpawnConfigAppendPads(const struct modspawn *spawns, s32 count)
+{
+	const s32 oldnum = g_PadsFile->numpads;
+	const u32 headflags = PADFLAG_UPALIGNTOY; // up is Y, the look is stored
+	const size_t each = MODSPAWN_PADSIZE;
+	const size_t end = modSpawnConfigPadsEnd();
+	size_t at;
+	u8 *buf;
+	u16 *offsets;
+	s32 i;
 
 	at = ALIGN16(end);
 
@@ -3484,6 +3600,7 @@ bool modSpawnConfigPrepare(s32 stagenum)
 		return false;
 	}
 
+	count = modSpawnConfigFit(g_ModSpawnLoadBuf, count);
 	first = modSpawnConfigAppendPads(g_ModSpawnLoadBuf, count);
 
 	if (first < 0) {

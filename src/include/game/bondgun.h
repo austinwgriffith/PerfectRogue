@@ -30,7 +30,7 @@ s32 bgun0f098ca0(s32 arg0, struct handweaponinfo *info, struct hand *hand);
 void bgun0f098df8(s32 weaponfunc, struct handweaponinfo *info, struct hand *hand, u8 onebullet, u8 checkunequipped);
 void bgun0f098f8c(struct handweaponinfo *info, struct hand *hand);
 bool bgun0f099008(s32 handnum);
-bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon);
+bool bgun0f0990b0(struct weaponfunc *basefunc, struct weapon *weapon, s32 weaponnum);
 bool bgun0f099188(struct hand *hand, s32 gunfunc);
 s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand, s32 lvupdate);
 void bgunSetArmPitch(struct hand *hand, f32 angle);
@@ -99,6 +99,9 @@ void bgunTickSwitch2(void);
 void bgunEquipWeapon(s32 weaponnum);
 s32 bgunGetWeaponNum(s32 handnum);
 bool bgun0f0a1a10(s32 weaponnum);
+#ifndef PLATFORM_N64
+s32 bgunGetPutAwayAmmoCount(s32 ammotype);
+#endif
 s32 bgunGetSwitchToWeapon(s32 handnum);
 void bgunSwitchToPrevious(void);
 void bgunCycleForward(void);
@@ -171,6 +174,7 @@ void bgun0f0a94d0(u32 operation, struct coord *pos, struct coord *rot);
 void bgunSetGunAmmoVisible(u32 reason, bool enable);
 void bgunSetAmmoQuantity(s32 ammotype, s32 quantity);
 void bgunModAmmoReset(void);
+s32 bgunLoadPickup(s32 weaponnum, s32 ammoindex, s32 qty, bool madepair); // Guns Start Loaded
 s32 bgunGetReservedAmmoCount(s32 type);
 s32 bgunGetAmmoCount(s32 ammotype);
 s32 bgunGetCapacityByAmmotype(s32 ammotype);

@@ -1,6 +1,7 @@
 #include <ultra64.h>
 #include <string.h>
 #include "game/modrandom.h"
+#include "game/modcoop.h"
 #include "game/modcareer.h"
 #include "game/modrules.h"
 #include <stdlib.h>
@@ -4840,6 +4841,22 @@ static MenuItemHandlerResult menuhandlerPauseQuickThrowable(s32 operation, struc
 }
 #endif
 
+#ifndef PLATFORM_N64
+/** Perfect Rogue: this player's Gameplay Helpers (randommenu.c), for someone who has just got lost. */
+static MenuItemHandlerResult menuhandlerPauseGameplayHelpers(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return !modRandomIsOn();
+	case MENUOP_SET:
+		gameplayHelpersOpen(g_Vars.currentplayerstats->mpindex);
+		break;
+	}
+
+	return 0;
+}
+#endif
+
 struct menuitem g_2PMissionPauseVMenuItems[] = {
 	{
 		MENUITEMTYPE_OBJECTIVES,
@@ -4849,6 +4866,9 @@ struct menuitem g_2PMissionPauseVMenuItems[] = {
 		0,
 		NULL,
 	},
+#ifndef PLATFORM_N64
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Gameplay Helpers\n", 0, menuhandlerPauseGameplayHelpers },
+#endif
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -4871,6 +4891,7 @@ struct menuitem g_MissionPauseMenuItems[] = {
 	},
 #ifndef PLATFORM_N64
 	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Quick Throwable", 0, menuhandlerPauseQuickThrowable },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Gameplay Helpers\n", 0, menuhandlerPauseGameplayHelpers },
 #endif
 	{
 		MENUITEMTYPE_SELECTABLE,

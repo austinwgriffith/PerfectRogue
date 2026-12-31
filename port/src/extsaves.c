@@ -219,9 +219,16 @@ s32 extsavesWrite(s32 fileid, u32 filetype, const u8 *body, s32 *outfileid)
 			}
 		}
 
+		// the saves that name another file keep 7 bits of its id: past 127, the lowest free one
+		if (++maxid > 127) {
+			s32 dummy;
+
+			for (maxid = 1; extsavesFind(maxid, &dummy) >= 0; maxid++);
+		}
+
 		index = g_NumExtFiles[s]++;
 		memset(&g_ExtFiles[s][index], 0, sizeof(g_ExtFiles[s][index]));
-		g_ExtFiles[s][index].fileid = maxid + 1;
+		g_ExtFiles[s][index].fileid = maxid;
 	}
 
 	memcpy(g_ExtFiles[s][index].body, body, g_ExtStores[s].bodylen);

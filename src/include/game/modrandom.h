@@ -84,6 +84,7 @@ void modRandomDebugSpawn(struct chrdata *chr, s32 category);
 Gfx *modRandomDebugRender(Gfx *gdl);
 void modRandomFallbackGun(s32 chrnum, s32 *weaponnum, s32 *modelnum);
 bool modRandomIsObjectiveChr(s32 chrnum);
+s32 modRandomObjectiveKind(s32 chrnum); // 0 not an objective still to do, 1 to kill, 2 to pacify
 bool modRandomIsPacifyObjectiveChr(s32 chrnum);
 bool modRandomIsPacifyTargetChr(s32 chrnum); // a pacify objective's chr, whether or not it is done
 void modRandomObjectiveReactToPlayer(struct chrdata *chr, struct prop *player);
@@ -125,6 +126,7 @@ s32 modRandomGetRooms(void);
 s32 modRandomGetCleared(void);
 s32 modRandomGetVersion(void);
 s32 modRandomGetAllyReserve(void);
+void modRandomTestEvent(s32 kind);
 void modRandomBenchStart(s32 perside); // MOD: bench (modstress.c)
 void modRandomBenchStop(void);
 void modRandomBenchCounts(s32 *allies, s32 *enemies, s32 *corpses, struct coord *centre);

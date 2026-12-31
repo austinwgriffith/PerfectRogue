@@ -586,6 +586,13 @@ void savebufferReadGuid(struct savebuffer *buffer, struct fileguid *guid)
 {
 	guid->fileid = savebufferReadBits(buffer, 7);
 	guid->deviceserial = savebufferReadBits(buffer, 13);
+
+#ifndef PLATFORM_N64
+	// MOD: extended saves - their serial has more than the 13 bits kept here
+	if (guid->deviceserial == (EXTENDED_SERIAL & 0x1fff)) {
+		guid->deviceserial = EXTENDED_SERIAL;
+	}
+#endif
 }
 
 void formatTime(char *dst, s32 time60, s32 precision)

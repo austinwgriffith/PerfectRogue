@@ -20,6 +20,10 @@ void amChangeScreen(s32 step);
 void amAssignWeaponSlots(void);
 void amOpen(void);
 void amOpenGrenades(void);
+bool amHasWeaponPages(void);
+void amNextWeaponPage(void);
+extern s32 g_AmTestHold;  // --wheel-test: the menu's button is held...
+extern s32 g_AmTestClick; // ...and the fire button pressed
 void amClose(void);
 bool amIsCramped(void);
 void amCalculateSlotPosition(s16 column, s16 row, s16 *x, s16 *y);

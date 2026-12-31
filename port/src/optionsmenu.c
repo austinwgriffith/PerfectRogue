@@ -24,6 +24,7 @@
 #include "clipcheck.h" // MOD: clipping checks
 #endif
 #ifdef PD_MODS
+#include "game/modcoop.h"
 #include "modaio.h" // MOD: All in One
 #include "modloader.h" // MOD: mods
 #include "modweapons.h"
@@ -2291,6 +2292,14 @@ static MenuItemHandlerResult menuhandlerLeftHanded(s32 operation, struct menuite
 	return 0;
 }
 
+/** Perfect Rogue: this player's Gameplay Helpers (randommenu.c) */
+static MenuItemHandlerResult menuhandlerExtGameplayHelpers(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) gameplayHelpersOpen(g_ExtMenuPlayer);
+
+	return 0;
+}
+
 static MenuItemHandlerResult menuhandlerUseKeyReloads(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	switch (operation) {
@@ -2681,6 +2690,14 @@ struct menuitem g_ExtendedGameMenuItems[] = {
 		(uintptr_t)"Hide throwables from quick select",
 		0,
 		menuhandlerHideThrowables,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Gameplay Helpers (Perfect Rogue)...\n",
+		0,
+		menuhandlerExtGameplayHelpers,
 	},
 	{
 		MENUITEMTYPE_CHECKBOX,

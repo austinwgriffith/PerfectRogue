@@ -25,6 +25,7 @@
 #include "game/modheads.h"
 #include "game/modrandom.h"
 #include "game/modrun.h"
+#include "game/modcoop.h"
 #include "game/modspawnedit.h"
 #include "game/modlevelgen.h"
 #include "game/modlevelgenfile.h"
@@ -271,6 +272,30 @@ int main(int argc, const char **argv)
 		g_StressSeconds = sysArgGetInt("--stress-seconds", 60);
 		g_StressStage = sysArgGetInt("--stress-stage", 0x32);
 	}
+	// --coop-test N: a Gauntlet for N players with nobody at the controls, checked (modcoop.c)
+	g_ModCoopTestPlayers = sysArgGetInt("--coop-test", 0);
+	// --coop-events-test N: every special event, the pause menu and Abort, with N players (modcoop.c)
+	g_ModCoopEventsTest = sysArgGetInt("--coop-events-test", 0);
+	g_ModCoopEventsFrom = sysArgGetInt("--coop-events-from", 0);
+	// --coop-bench N [--bench-seconds S] [--bench-stage 0x32]: the frame rate with N players and N * 32 hunters (modstress.c)
+	g_CoopBench = sysArgGetInt("--coop-bench", 0);
+	g_CoopBenchWave = sysArgGetInt("--bench-wave", 0);
+	g_CoopBenchKills = sysArgGetInt("--bench-kills", 1);
+	// --guide-test N [--guide-stage S]: Guide Arrows (modcoop.c)
+	g_ModGuideTest = sysArgGetInt("--guide-test", 0);
+	g_ModGuideTestStage = sysArgGetInt("--guide-stage", 0);
+	// --wheel-test N: the weapon menu's pages (modcoop.c)
+	g_ModWheelTest = sysArgGetInt("--wheel-test", 0);
+	// --helpers-test N: Gameplay Helpers and the next-weapon button (modcoop.c)
+	g_ModHelpersTest = sysArgGetInt("--helpers-test", 0);
+	// --coop-lobby-test MASK: the lobby, its buttons pressed by the test; a bit per player joining (3, 5, 15)
+	g_ModCoopLobbyTest = sysArgGetInt("--coop-lobby-test", 0);
+	// --mercy-test: the mercy rule, played: the Duel's room, a guard with a Farsight, a full shield (modstress.c)
+	if (sysArgCheck("--mercy-test")) {
+		extern void modMercyTestBoot(void);
+		g_StageNum = STAGE_DUEL;
+		modMercyTestBoot();
+	}
 	// --selftest-bench [TOTAL] [--bench-seconds S] [--bench-stage 0x32] [--bench-decals 0|1]: the decal/corpse benchmark (modstress.c)
 	{
 		extern s32 g_BenchTotal;
@@ -435,7 +460,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.GuardSpawnSpeed", &g_ModOptions.guardspawnspeed, MODALARM_SPEED_MIN, MODALARM_SPEED_MAX);
 	configRegisterInt("Mod.GuardWeapons", &g_ModOptions.guardweapons, MODALARM_WEAPONS_STAGE, MODALARM_WEAPONS_RANDOM);
 	configRegisterInt("Mod.AlarmSound", &g_ModOptions.alarmsound, 0, 1);
-	configRegisterInt("Mod.RandomizerSeed", &g_ModOptions.randomseed, 0, S32_MAX);
+	configRegisterUInt("Mod.RandomizerSeed", &g_ModOptions.randomseed, 0, U32_MAX);
 	configRegisterInt("Mod.RandomSpawnSeconds", &g_ModOptions.randomspawnseconds, 1, 60);
 	configRegisterInt("Mod.RandomSpawnCount", &g_ModOptions.randomspawncount, 1, MODRANDOM_MAX_WAVE);
 	configRegisterInt("Mod.RandomRespawnPercent", &g_ModOptions.randomrespawnpercent, 0, 100);
@@ -472,6 +497,26 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	configRegisterInt("Mod.LevelGenSize", &g_LevelGenSizeSetting, 0, 2);
 	configRegisterInt("Mod.LevelGenLayout", &g_LevelGenLayoutSetting, -1, S32_MAX);
 	configRegisterInt("Mod.GauntletLength", &g_ModCareerLength, MODCAREER_UNLIMITED, MODCAREER_MAXMISSIONS);
+	configRegisterInt("Mod.CoopBody1", &g_ModCoopBody[0], 0, 255);
+	configRegisterInt("Mod.CoopBody2", &g_ModCoopBody[1], 0, 255);
+	configRegisterInt("Mod.CoopBody3", &g_ModCoopBody[2], 0, 255);
+	configRegisterInt("Mod.CoopBody4", &g_ModCoopBody[3], 0, 255);
+	for (s32 i = 0; i < MAX_PLAYERS; i++) {
+		configRegisterInt(strFmt("Mod.PlayerModelPicked%d", i + 1), &g_ModCoopPicked[i], 0, 1); // 0: as the co-op partners
+	}
+	configRegisterInt("Mod.CoopHead1", &g_ModCoopHead[0], 0, 255);
+	configRegisterInt("Mod.CoopHead2", &g_ModCoopHead[1], 0, 255);
+	configRegisterInt("Mod.CoopHead3", &g_ModCoopHead[2], 0, 255);
+	configRegisterInt("Mod.CoopHead4", &g_ModCoopHead[3], 0, 255);
+	configRegisterInt("Mod.GauntletBestCoop", &g_ModCareerBestCoop, 0, S32_MAX);
+	configRegisterInt("Mod.AchvCoopPacifist", &g_ModAchvLevelCoop[MODACHV_PACIFIST], 0, 3);
+	configRegisterInt("Mod.AchvCoopPerfectAim", &g_ModAchvLevelCoop[MODACHV_PERFECTAIM], 0, 3);
+	configRegisterInt("Mod.AchvCoopBandit", &g_ModAchvLevelCoop[MODACHV_BANDIT], 0, 3);
+	configRegisterInt("Mod.AchvCoopAccidents", &g_ModAchvLevelCoop[MODACHV_ACCIDENTS], 0, 3);
+	configRegisterInt("Mod.AchvCoopWorth", &g_ModAchvLevelCoop[MODACHV_WORTH], 0, 3);
+	configRegisterInt("Mod.AchvCoopPerfectGauntlet", &g_ModAchvLevelCoop[MODACHV_PERFECTGAUNTLET], 0, 3);
+	configRegisterInt("Mod.AchvCoopEnjoyer", &g_ModAchvLevelCoop[MODACHV_ENJOYER], 0, 3);
+	configRegisterInt("Mod.AchvCoopMaster", &g_ModAchvLevelCoop[MODACHV_MASTER], 0, 3);
 	configRegisterInt("Mod.GauntletBestPA", &g_ModCareerBest, 0, S32_MAX);
 	configRegisterInt("Mod.AchvPacifist", &g_ModAchvLevel[MODACHV_PACIFIST], 0, 3);
 	configRegisterInt("Mod.AchvPerfectAim", &g_ModAchvLevel[MODACHV_PERFECTAIM], 0, 3);
@@ -532,6 +577,10 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 		configRegisterInt(strFmt("Game.Player%d.UseKeyReloads", i), &g_PlayerExtCfg[j].usereloads, 0, false);
 		configRegisterInt(strFmt("Game.Player%d.HideThrowablesFromQuickSelect", i), &g_PlayerExtCfg[j].hidethrowables, 0, 1);
 		configRegisterInt(strFmt("Game.Player%d.LeftHanded", i), &g_PlayerExtCfg[j].lefthanded, 0, 1); // MOD: left-handed
+		configRegisterInt(strFmt("Game.Player%d.GuideArrows", i), &g_PlayerExtCfg[j].guidearrows, 0, 1);
+		configRegisterInt(strFmt("Game.Player%d.GunsStartLoaded", i), &g_PlayerExtCfg[j].gunsloaded, 0, 1);
+		configRegisterInt(strFmt("Game.Player%d.HighlightAllies", i), &g_PlayerExtCfg[j].highlightallies, 0, 1);
+		configRegisterInt(strFmt("Game.Player%d.HighlightObjectives", i), &g_PlayerExtCfg[j].highlightobjectives, 0, 1);
 		{
 			extern s32 g_HudmsgFast[4];
 			configRegisterInt(strFmt("Game.Player%d.FastMessages", i), &g_HudmsgFast[j], 0, 1); // MOD: fast messages

@@ -1,5 +1,6 @@
 #include <ultra64.h>
 #include "game/modrandom.h"
+#include "game/modstress.h"
 #include "constants.h"
 #include "game/cheats.h"
 #include "game/chrai.h"
@@ -38,6 +39,11 @@ void resetSomeStageThings(void)
 #ifndef PLATFORM_N64
 static bool stageSkipRandomBgScript(s32 id)
 {
+	// The mercy rule test uses the Duel's room without its walk-in and its rounds
+	if (modMercyTestIsOn()) {
+		return true;
+	}
+
 	// Defense list 0x1024 registers both lifts for guard navigation.
 	if (id < 0x1400 && modRandomStripsStageScripts()
 			&& !(g_Vars.stagenum == STAGE_DEFENSE && id == 0x1024)) {

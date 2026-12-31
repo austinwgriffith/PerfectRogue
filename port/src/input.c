@@ -555,6 +555,46 @@ static inline void inputInitAllControllers(void)
 	}
 }
 
+/** Whether player 1 leaves the controllers to the others (Input.FirstGamepadNum). */
+s32 inputGetPlayer1Keyboard(void)
+{
+	return firstController > 0;
+}
+
+/** Changed from a menu: the controllers are dealt out again. */
+void inputSetPlayer1Keyboard(s32 on)
+{
+	firstController = on ? 1 : 0;
+
+	inputCloseAllControllers();
+
+	for (s32 cidx = 0; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+		padsCfg[cidx].deviceIndex = -1;
+
+		if (raphnetChan[cidx] >= 0) {
+			connectedMask |= 1 << cidx; // (a raphnet adapter's port stays whose it was)
+		}
+	}
+
+	inputInitAllControllers();
+}
+
+/** Plugging one in or out moves the others' device indexes, which is what pd.ini keeps. */
+static void inputRefreshDeviceIndexes(void)
+{
+	numJoysticks = SDL_NumJoysticks();
+
+	for (s32 cidx = 0; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+		if (pads[cidx]) {
+			const s32 jidx = inputDeviceIndexFromId(inputControllerGetId(pads[cidx]));
+
+			if (jidx >= 0) {
+				padsCfg[cidx].deviceIndex = jidx;
+			}
+		}
+	}
+}
+
 static int inputEventFilter(void *data, SDL_Event *event)
 {
 	switch (event->type) {
@@ -590,10 +630,10 @@ static int inputEventFilter(void *data, SDL_Event *event)
 				raphnetRetryUntil = sysGetMicroseconds() + 10000000;
 				raphnetRetryNext = 0;
 			}
-			numJoysticks = SDL_NumJoysticks(); // joystick count has changed
+			inputRefreshDeviceIndexes(); // joystick count has changed
 			break;
 		case SDL_JOYDEVICEREMOVED:
-			numJoysticks = SDL_NumJoysticks(); // joystick count has changed
+			inputRefreshDeviceIndexes(); // joystick count has changed
 			break;
 
 		case SDL_MOUSEWHEEL:
@@ -1329,6 +1369,10 @@ static void inputDetectTakeRaphnet(s32 cidx, s32 c)
 		if (raphnetChan[i] == c && i != cidx) {
 			raphnetChan[i] = -1;
 			raphnetRumbleUntil[i] = 0;
+
+			if (i && !pads[i]) {
+				connectedMask &= ~(1 << i); // (that player has no controller any more)
+			}
 		}
 	}
 
@@ -1459,13 +1503,16 @@ s32 inputDetectTick(void)
 			continue;
 		}
 
+		if (!inputAssignController(cidx, SDL_JoystickGetDeviceInstanceID(di))) {
+			continue; // it could not be opened: the player keeps what they had
+		}
+
 		if (raphnetChan[cidx] >= 0) {
 			portRaphnetRumble(raphnetChan[cidx], 0);
 			raphnetChan[cidx] = -1;
 			raphnetRumbleUntil[cidx] = 0;
 		}
 
-		inputAssignController(cidx, SDL_JoystickGetDeviceInstanceID(di));
 		connectedMask |= (1 << cidx);
 		sysLogPrintf(LOG_NOTE, "input: detection: %s is player %d's", SDL_GameControllerNameForIndex(di), cidx + 1);
 		inputDetectCancel();
@@ -1671,7 +1718,10 @@ s32 inputGetConnectedControllers(s32 *out)
 
 	for (s32 jidx = 0; jidx < numJoysticks; ++jidx) {
 		if (SDL_IsGameController(jidx)) {
-			if (out && count < INPUT_MAX_CONNECTED_CONTROLLERS) {
+			if (count >= INPUT_MAX_CONNECTED_CONTROLLERS) {
+				break; // (the count is of what is in the list)
+			}
+			if (out) {
 				out[count] = SDL_JoystickGetDeviceInstanceID(jidx);
 			}
 			++count;
@@ -1763,7 +1813,7 @@ s32 inputAssignController(s32 cidx, s32 id)
 	}
 
 	pads[cidx] = newpad;
-	inputInitController(cidx, id);
+	inputInitController(cidx, jidx);
 
 	return 1;
 }

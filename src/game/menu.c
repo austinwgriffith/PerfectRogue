@@ -16,6 +16,7 @@
 #include "game/modeldef.h"
 #include "game/modheads.h"
 #include "game/modcustommodel.h"
+#include "game/modcoop.h"
 #include "game/savebuffer.h"
 #include "game/menugfx.h"
 #include "game/menuitem.h"
@@ -2930,7 +2931,8 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 	if ((dialog->definition->flags & MENUDIALOGFLAG_DISABLETITLEBAR) == 0) {
 		if (((g_MenuData.root == MENUROOT_MPSETUP) || (g_MenuData.root == MENUROOT_4MBMAINMENU))
 				&& (g_MpSetup.options & MPOPTION_TEAMSENABLED)
-				&& g_Vars.mpsetupmenu != MPSETUPMENU_GENERAL) {
+				&& g_Vars.mpsetupmenu != MPSETUPMENU_GENERAL
+				&& g_Vars.mpsetupmenu != MPSETUPMENU_ROGUE) {
 			menuGetTeamTitlebarColours(&colour1, &colour2, &colour3);
 		}
 
@@ -4068,6 +4070,8 @@ void func0f0f8300(void)
 	}
 }
 
+static bool g_MenuBgIsRogue = false; // the Combat Simulator's setup screen is up for the Perfect Rogue lobby: its cones stay out
+
 void menuPushRootDialog(struct menudialogdef *dialogdef, s32 root)
 {
 	g_Menus[g_MpPlayerNum].numdialogs = 0;
@@ -4132,6 +4136,7 @@ void menuPushRootDialog(struct menudialogdef *dialogdef, s32 root)
 
 	switch (root) {
 	case MENUROOT_MPSETUP:
+		g_MenuBgIsRogue = g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE;
 		menuSetBackground(MENUBG_CONEALPHA);
 		break;
 	case MENUROOT_4MBFILEMGR:
@@ -5903,7 +5908,7 @@ Gfx *menuRenderBackgroundLayer2(Gfx *gdl, u8 bg, f32 frac)
 	if (bg == MENUBG_CONEALPHA || bg == MENUBG_CONEOPAQUE) {
 		mainOverrideVariable("cone", &var800714f0);
 
-		if (var800714f0
+		if (var800714f0 && !g_MenuBgIsRogue
 				&& (g_MenuData.nextbg == MENUBG_CONEALPHA || g_MenuData.nextbg == 0 || g_MenuData.nextbg == 255)) {
 			gdl = menugfxRenderBgCone(gdl);
 		}
@@ -6039,6 +6044,11 @@ Gfx *menuRender(Gfx *gdl)
 		gdl = menuRenderBackgroundLayer2(gdl, g_MenuData.bg, 1.0f);
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: Perfect Rogue's own background, on any of its pages and in its lobby
+	gdl = menugfxRenderBgRogue(gdl, modRogueMenuIsOpen());
+#endif
+
 	// Render the health bar (playerRenderHealthBar may choose not to render)
 	if ((g_MenuData.bg || g_MenuData.nextbg != 255)
 			&& (!g_Vars.currentplayer->eyespy || !g_Vars.currentplayer->eyespy->active)) {
@@ -6088,7 +6098,8 @@ Gfx *menuRender(Gfx *gdl)
 		text0f153b40();
 
 		// Render corner texts in combat simulator
-		if (g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU) {
+		if (g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU || modCoopJoinOffered()) {
+			const bool offered = modCoopJoinOffered(); // the Perfect Rogue page: anyone can press START
 			s32 i;
 			s32 j;
 			s32 viewleft = viGetViewLeft() / g_ScaleX + 20;
@@ -6112,7 +6123,7 @@ Gfx *menuRender(Gfx *gdl)
 				// here is for measuring purposes only and isn't rendered.
 				// Amusingly, there's a %d placeholder in the text which isn't
 				// replaced prior to measuring, so the width is slightly wrong.
-				if (g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL && g_Vars.waitingtojoin[i]) {
+				if ((g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL || offered) && g_Vars.waitingtojoin[i]) {
 					// Player has pressed start but they can't open the player-specific
 					// dialog yet because they're still on the Combat Simulator dialog
 					// or similar. Show "Ready" in their corner.
@@ -6151,7 +6162,7 @@ Gfx *menuRender(Gfx *gdl)
 
 					// Check which controllers are connected
 					// and update the alpha of the label
-					if (((g_MpSetup.chrslots | ~joyGetConnectedControllers()) & MPCHRSLOT(i)) == 0) {
+					if ((((offered ? 1 : g_MpSetup.chrslots) | ~joyGetConnectedControllers()) & MPCHRSLOT(i)) == 0) {
 #if VERSION >= VERSION_PAL_BETA
 						tmp1 = g_Vars.diffframe60freal * 3;
 #else
@@ -6201,7 +6212,7 @@ Gfx *menuRender(Gfx *gdl)
 
 						gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, g_MenuData.playerjoinalpha[i] | 0x5070ff00, viGetWidth(), viGetHeight(), 0, 0);
 
-						if (g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL && g_Vars.waitingtojoin[i]) {
+						if ((g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL || offered) && g_Vars.waitingtojoin[i]) {
 							// "Ready!"
 #if VERSION >= VERSION_JPN_FINAL
 							colour = L_MISC_461;
@@ -6332,6 +6343,10 @@ u32 menuChooseMusic(void)
 
 	if (g_MenuData.root == MENUROOT_FILEMGR) {
 		return MUSIC_MAINMENU;
+	}
+
+	if (modRogueMenuIsOpen()) {
+		return MUSIC_ALIEN_CONFLICT;
 	}
 
 	if (g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU) {

@@ -6,6 +6,7 @@
 #include "lib/model.h"
 #include "data.h"
 #include "types.h"
+#include <string.h>
 
 #include "system.h"
 
@@ -27,6 +28,57 @@ s32 g_ModelMostAnims = 0;
 #define NUMTYPE1() (IS4MB() ? 0 : 35)
 #define NUMTYPE2() (IS4MB() ? 24 : 25)
 #define NUMTYPE3() (IS4MB() ? 0 : 20)
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: models past the slots - the slots all taken, a model is allocated from
+ * the stage's memory. These are kept on a list so that a freed one is used
+ * again (it was lost for the rest of the stage, and the next cost another).
+ */
+struct modeloverflow {
+	struct modeloverflow *next;
+	struct model model;
+};
+
+static struct modeloverflow *g_ModelOverflow = NULL;
+
+void modelmgrResetOverflow(void)
+{
+	g_ModelOverflow = NULL; // (the stage's memory went with it)
+}
+
+bool modelmgrCanSlotFitRwdata(struct model *modelslot, struct modeldef *modeldef);
+
+/** A free one, whose rwdata is big enough if [fits]. */
+static struct model *modelmgrFindOverflow(struct modeldef *modeldef, bool fits)
+{
+	struct modeloverflow *entry;
+
+	for (entry = g_ModelOverflow; entry; entry = entry->next) {
+		if (entry->model.definition == NULL && (!fits || modelmgrCanSlotFitRwdata(&entry->model, modeldef))) {
+			return &entry->model;
+		}
+	}
+
+	return NULL;
+}
+
+static struct model *modelmgrAllocateOverflow(void)
+{
+	struct modeloverflow *entry = mempAlloc(ALIGN16(sizeof(struct modeloverflow)), MEMPOOL_STAGE);
+
+	if (entry == NULL) {
+		return NULL;
+	}
+
+	memset(entry, 0, sizeof(*entry));
+	entry->model.rwdatalen = -1;
+	entry->next = g_ModelOverflow;
+	g_ModelOverflow = entry;
+
+	return &entry->model;
+}
+#endif
 
 bool modelmgrCanSlotFitRwdata(struct model *modelslot, struct modeldef *modeldef)
 {
@@ -126,6 +178,17 @@ struct model *modelmgrInstantiateModel(struct modeldef *modeldef, bool withanim)
 				break;
 			}
 		}
+
+#ifndef PLATFORM_N64
+		if (model == NULL) {
+			model = modelmgrFindOverflow(modeldef, true);
+
+			if (model) {
+				rwdatas = model->rwdatas;
+				datalen = model->rwdatalen;
+			}
+		}
+#endif
 	}
 
 	if (model == NULL) {
@@ -140,8 +203,20 @@ struct model *modelmgrInstantiateModel(struct modeldef *modeldef, bool withanim)
 		}
 
 		if (model == NULL) {
+#ifndef PLATFORM_N64
+			model = modelmgrFindOverflow(modeldef, false);
+
+			if (model == NULL) {
+				model = modelmgrAllocateOverflow();
+			}
+
+			if (model == NULL) {
+				return NULL; // no memory: before anything is reserved for it
+			}
+#else
 			osSyncPrintf("Allocating %d bytes for objinst structure\n", ALIGN16(sizeof(struct model)));
 			model = mempAlloc(ALIGN16(sizeof(struct model)), MEMPOOL_STAGE);
+#endif
 		}
 
 		if (g_ModelIsLvResetting) {
@@ -204,6 +279,9 @@ struct model *modelmgrInstantiateModel(struct modeldef *modeldef, bool withanim)
 						if (g_ModelRwdataBindings[2][i].model == NULL && g_ModelRwdataBindings[2][i].rwdata == NULL) {
 							g_ModelRwdataBindings[2][i].rwdata = mempAlloc((256+128) * 4, MEMPOOL_STAGE);
 							rwdatas = g_ModelRwdataBindings[2][i].rwdata;
+#ifndef PLATFORM_N64
+							if (rwdatas) // (no memory for it: the entry stays free)
+#endif
 							g_ModelRwdataBindings[2][i].model = model;
 							break;
 						}
@@ -230,6 +308,17 @@ struct model *modelmgrInstantiateModel(struct modeldef *modeldef, bool withanim)
 			}
 		}
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: no memory for its runtime data - no model: whoever uses it (a head
+	// put on it, its first frame) would write to where there is none
+	if (model && rwdatas == NULL && modeldef->rwdatalen > 0) {
+		sysLogPrintf(LOG_WARNING, "modelmgr: no memory for a model's runtime data (%d words)", modeldef->rwdatalen);
+		model->anim = NULL;
+		modelmgrFreeModel(model);
+		model = NULL;
+	}
+#endif
 
 	if (model) {
 		if (withanim) {

@@ -269,6 +269,10 @@ void amTick(void)
 					}
 				}
 
+#ifndef PLATFORM_N64
+				stayopen = stayopen || (g_AmTestHold && i == 0);
+#endif
+
 				if (g_Vars.currentplayer->isdead) {
 					stayopen = false;
 				}
@@ -288,6 +292,29 @@ void amTick(void)
 				if (buttonspressed & Z_TRIG) {
 					toggle = true;
 				}
+
+#ifndef PLATFORM_N64
+				if (g_AmTestClick && j == 0 && i == 0) {
+					g_AmTestClick = 0;
+					toggle = true;
+				}
+
+				// MOD: weapon pages - the next eight, whether or not a weapon is
+				// picked out (the one that is when the menu closes is taken then);
+				// after the last, the buddies' orders if there are any
+				if (toggle && amHasWeaponPages()) {
+					toggle = false;
+
+					if (g_AmMenus[g_AmIndex].weaponpage + 1 < g_AmMenus[g_AmIndex].numweaponpages
+							|| !g_MissionConfig.iscoop || amGetFirstBuddyIndex() < 0) {
+						amNextWeaponPage();
+					} else {
+						g_AmMenus[g_AmIndex].weaponpage = 0;
+						amAssignWeaponSlots();
+						amChangeScreen(2);
+					}
+				}
+#endif
 
 				if (toggle) {
 					if (g_AmMenus[g_AmIndex].screenindex >= 2) {

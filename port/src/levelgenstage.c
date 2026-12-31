@@ -66,13 +66,11 @@ static s32 g_LgSize = 0;
 static s32 g_LgHalfX = 0;
 static s32 g_LgHalfZ = 0;
 
-static bool levelgenWriteFile(s32 which, const LgBuf *buf)
+static bool levelgenWriteBytes(const char *path, const void *data, u32 size)
 {
-	char path[FS_MAXPATH + 1];
 	FILE *fp;
 	bool ok;
 
-	snprintf(path, sizeof(path), LEVELGEN_FILES "/%s", g_LgFileNames[which]);
 	fp = fsFileOpenWrite(path);
 
 	if (!fp) {
@@ -80,11 +78,83 @@ static bool levelgenWriteFile(s32 which, const LgBuf *buf)
 		return false;
 	}
 
-	ok = fwrite(buf->data, 1, buf->size, fp) == buf->size;
-	fsFileFree(fp);
+	ok = fwrite(data, 1, size, fp) == size && !ferror(fp);
+	ok = fclose(fp) == 0 && ok; // (a full disk may only show here)
 
 	if (!ok) {
 		sysLogPrintf(LOG_ERROR, "levelgen: short write to %s", path);
+	}
+
+	return ok;
+}
+
+static void levelgenFilePath(char *path, size_t size, s32 which, const char *suffix)
+{
+	snprintf(path, size, LEVELGEN_FILES "/%s%s", g_LgFileNames[which], suffix);
+}
+
+static void levelgenRemoveNewFiles(void)
+{
+	char path[FS_MAXPATH + 1];
+
+	for (s32 i = 0; i < LG_NUMFILES; i++) {
+		levelgenFilePath(path, sizeof(path), i, ".new");
+		remove(fsFullPath(path));
+	}
+}
+
+/**
+ * The level's files, all of them or none: they are written next to the ones
+ * in use first, and only take their places once every one is whole. If one
+ * then cannot be put in its place, those that were are put back.
+ */
+static bool levelgenWriteFiles(const LgBuf **bufs)
+{
+	void *old[LG_NUMFILES] = { NULL };
+	u32 oldsize[LG_NUMFILES] = { 0 };
+	char path[FS_MAXPATH + 1], newpath[FS_MAXPATH + 1];
+	bool ok = true;
+	s32 i;
+
+	for (i = 0; i < LG_NUMFILES && ok; i++) {
+		levelgenFilePath(newpath, sizeof(newpath), i, ".new");
+		ok = levelgenWriteBytes(newpath, bufs[i]->data, bufs[i]->size);
+	}
+
+	for (i = 0; i < LG_NUMFILES && ok; i++) {
+		levelgenFilePath(path, sizeof(path), i, "");
+
+		if (fsFileSize(path) > 0) {
+			old[i] = fsFileLoad(path, &oldsize[i]);
+		}
+	}
+
+	for (i = 0; i < LG_NUMFILES && ok; i++) {
+		levelgenFilePath(path, sizeof(path), i, "");
+		levelgenFilePath(newpath, sizeof(newpath), i, ".new");
+
+		// (a virus scanner may hold the new file a moment: then the old way, over the one there)
+		ok = fsReplaceFile(newpath, path) || levelgenWriteBytes(path, bufs[i]->data, bufs[i]->size);
+
+		if (!ok) {
+			for (; i >= 0; i--) {
+				levelgenFilePath(path, sizeof(path), i, "");
+
+				if (old[i]) {
+					levelgenWriteBytes(path, old[i], oldsize[i]);
+				}
+			}
+
+			break;
+		}
+	}
+
+	levelgenRemoveNewFiles();
+
+	for (i = 0; i < LG_NUMFILES; i++) {
+		if (old[i]) {
+			sysMemFree(old[i]);
+		}
 	}
 
 	return ok;
@@ -244,7 +314,9 @@ bool levelgenNpcPathHasFloor(const struct coord *from, const struct coord *to)
 bool levelgenPrepare(u32 seed, s32 size)
 {
 	LgFiles files;
+	LgLayout *prev = NULL;
 	const LgBuf *bufs[LG_NUMFILES];
+	const bool wasahead = g_LgFilesAhead;
 	s32 i;
 	s32 hx = 0, hz = 0;
 
@@ -253,7 +325,21 @@ bool levelgenPrepare(u32 seed, s32 size)
 		return false;
 	}
 
+	// the layout of the level on screen (its floors are asked about), should this fail
+	if (g_LgLayout) {
+		prev = malloc(sizeof(*prev));
+
+		if (prev) {
+			*prev = *g_LgLayout;
+		}
+	}
+
 	if (!levelgenBuild(seed, size, &files, &hx, &hz)) {
+		if (prev) {
+			*g_LgLayout = *prev;
+			free(prev);
+		}
+
 		return false;
 	}
 
@@ -265,13 +351,20 @@ bool levelgenPrepare(u32 seed, s32 size)
 	// from here until the next stage loads its bg, the files on disk are not the level on screen's
 	g_LgFilesAhead = true;
 
-	for (i = 0; i < LG_NUMFILES; i++) {
-		if (!levelgenWriteFile(i, bufs[i])) {
-			modLevelGenFilesFree(&files);
-			return false;
+	if (!levelgenWriteFiles(bufs)) {
+		// the files are the level on screen's still (or again): its rooms may load
+		g_LgFilesAhead = wasahead;
+		modLevelGenFilesFree(&files);
+
+		if (prev) {
+			*g_LgLayout = *prev;
+			free(prev);
 		}
+
+		return false;
 	}
 
+	free(prev);
 	modLevelGenFilesFree(&files);
 	levelgenWriteMap();
 
@@ -319,7 +412,7 @@ const char *levelgenSizeName(s32 size)
 
 u32 levelgenNewSeed(void)
 {
-	u32 seed = g_ModOptions.randomseed ? (u32)g_ModOptions.randomseed : (u32)rngRandom();
+	u32 seed = g_ModOptions.randomseed ? g_ModOptions.randomseed : (u32)rngRandom();
 
 	seed &= 0x7fffffff;
 	return seed ? seed : 1;
@@ -358,7 +451,7 @@ bool levelgenStartDesigned(s32 layout)
 
 bool levelgenStart(u32 seed, s32 size)
 {
-	s32 keep;
+	u32 keep;
 
 	seed &= 0x7fffffff;
 
@@ -373,7 +466,7 @@ bool levelgenStart(u32 seed, s32 size)
 	// The mission is dealt from the level's own seed, so that one number brings
 	// back the whole level (Seed > Keep This Run)
 	keep = g_ModOptions.randomseed;
-	g_ModOptions.randomseed = (s32)seed;
+	g_ModOptions.randomseed = seed;
 	modRunStartArenaMission(LEVELGEN_STAGENUM);
 	g_ModOptions.randomseed = keep;
 	return true;
@@ -443,11 +536,9 @@ void levelgenStageInit(void)
 		bufs[LG_PADS] = &files.pads;
 		bufs[LG_SETUP] = &files.setup;
 
-		for (i = 0; i < LG_NUMFILES; i++) {
-			if (!levelgenWriteFile(i, bufs[i])) {
-				modLevelGenFilesFree(&files);
-				return;
-			}
+		if (!levelgenWriteFiles(bufs)) {
+			modLevelGenFilesFree(&files);
+			return;
 		}
 
 		modLevelGenFilesFree(&files);

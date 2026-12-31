@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "game/modcoop.h"
 #include "game/modrules.h"
 #include "constants.h"
 #include "constants.h"
@@ -291,6 +292,10 @@ Gfx *hudmsgRenderZoomRange(Gfx *gdl, u32 alpha)
 			texty += 10;
 		} else {
 			texty += 2;
+		}
+
+		if (modCoopIsOn()) {
+			texty -= 10; // (the line below has what else is carried)
 		}
 	} else if (optionsGetEffectiveScreenSize() != SCREENSIZE_FULL) {
 		texty += 8;

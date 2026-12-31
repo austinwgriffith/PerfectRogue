@@ -21,6 +21,7 @@
 #include "game/modspawnedit.h"
 #include "game/modrandom.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/bg.h"
 #include "game/modrun.h"
 #include "game/modrules.h"
@@ -108,6 +109,8 @@
 #define MODALARM_TRIES     12   // waypoints tried per spawn attempt (more when many are up, see g_ModAlarmTriesNow)
 #define MODALARM_TRIES_MAX 48   // ... at most this many
 #define MODALARM_WAVE_PERTICK 6 // MOD: spawn attempts a wave makes in one frame; a big wave is spread over several
+#define MODALARM_WAVE_PERTICK_COOP 2
+#define MODALARM_WAVE_FAILS_COOP 100 // for each player
 #define MODALARM_WAVE_FAILS   6 // MOD: failed attempts that end a wave (stock ended it on the first)
 #define MODALARM_MEMFLOOR  (512 * 1024) // stage pool to leave for the level itself
 
@@ -190,7 +193,8 @@ static s32 g_ModAlarmNumWaypoints = 0;
 static void modAlarmBehindReset(void); // nothing arrives behind the player, below
 #endif
 static s32 g_ModAlarmReserve = 0;
-static s32 g_ModAlarmPunishmentPending;
+static s32 g_ModAlarmPunishmentPending; // all of them...
+static s32 g_ModAlarmPunishmentFor[MAX_PLAYERS]; // ...and those sent for one player (co-op); the rest are for anyone
 static s32 g_ModAlarmPunishmentNext60;
 static bool g_ModAlarmSpawningPunishment;
 static s32 g_ModAlarmHatePending; // MOD: hostile co-op partners still to arrive (pacify target killed)
@@ -485,9 +489,9 @@ static void modAlarmFindTemplates(void)
 	s32 seen = 0;
 	s32 i;
 
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-		playerteam = g_Vars.bond->prop->chr->team;
-		playerbody = g_Vars.bond->prop->chr->bodynum;
+	if (modCoopLead() && modCoopLead()->prop && modCoopLead()->prop->chr) {
+		playerteam = modCoopLead()->prop->chr->team;
+		playerbody = modCoopLead()->prop->chr->bodynum;
 	}
 
 	g_ModAlarmNumTemplates = 0;
@@ -2023,6 +2027,7 @@ void modAlarmReset(void)
 {
 	s32 i;
 	g_ModAlarmPunishmentPending = 0;
+	memset(g_ModAlarmPunishmentFor, 0, sizeof(g_ModAlarmPunishmentFor));
 	g_ModAlarmPunishmentNext60 = 0;
 	g_ModAlarmSpawningPunishment = false;
 	g_ModAlarmHatePending = 0;
@@ -2072,7 +2077,7 @@ void modAlarmReset(void)
 s32 modAlarmSetReserve(void)
 {
 	g_ModAlarmReserve = (modRandomHasReinforcements() || modIsGuardsAlertedOn()) ? modGetAlertedGuards() : 0;
-	if (modRandomHasReinforcements()) g_ModAlarmReserve = MIN(MODALARM_MAXGUARDS, g_ModAlarmReserve + 12);
+	if (modRandomHasReinforcements()) g_ModAlarmReserve = MIN(MODALARM_MAXGUARDS, g_ModAlarmReserve + 12 * modCoopPlayerCount());
 
 	return g_ModAlarmReserve;
 }
@@ -2307,6 +2312,17 @@ static s32 modAlarmNearestPlayer(struct coord *pos, f32 *dist)
 	return nearest;
 }
 
+/** How far a point is from one player. */
+static f32 modAlarmPlayerDist(const struct coord *pos, s32 playernum)
+{
+	const struct coord *p = &g_Vars.players[playernum]->prop->pos;
+	const f32 x = p->x - pos->x;
+	const f32 y = p->y - pos->y;
+	const f32 z = p->z - pos->z;
+
+	return sqrtf(x * x + y * y + z * z);
+}
+
 /**
  * Put one guard into the world at pos, or fail quietly.
  *
@@ -2429,8 +2445,8 @@ static u8 modAlarmMissionTeam(void)
 
 	memset(counts, 0, sizeof(counts));
 
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-		playerteam = g_Vars.bond->prop->chr->team;
+	if (modCoopLead() && modCoopLead()->prop && modCoopLead()->prop->chr) {
+		playerteam = modCoopLead()->prop->chr->team;
 	}
 
 	for (i = 0; i < chrsGetNumSlots(); i++) {
@@ -2650,9 +2666,9 @@ struct modalarmtrail {
 	s32 at60;
 };
 
-static struct modalarmtrail g_ModAlarmTrail[MODALARM_TRAIL_MAX];
-static s32 g_ModAlarmTrailHead; // next to write
-static s32 g_ModAlarmTrailCount;
+static struct modalarmtrail g_ModAlarmTrail[MAX_PLAYERS][MODALARM_TRAIL_MAX]; // each player's own
+static s32 g_ModAlarmTrailHead[MAX_PLAYERS]; // next to write
+static s32 g_ModAlarmTrailCount[MAX_PLAYERS];
 static s32 g_ModAlarmTrailNext60;
 static struct modalarmtrail g_ModAlarmAnchors[MODALARM_ANCHORS]; // oldest first
 static s32 g_ModAlarmNumAnchors;
@@ -2668,26 +2684,34 @@ static f32 modAlarmDist2(const struct coord *a, const struct coord *b)
 
 static void modAlarmBehindReset(void)
 {
-	g_ModAlarmTrailHead = 0;
-	g_ModAlarmTrailCount = 0;
+	memset(g_ModAlarmTrailHead, 0, sizeof(g_ModAlarmTrailHead));
+	memset(g_ModAlarmTrailCount, 0, sizeof(g_ModAlarmTrailCount));
 	g_ModAlarmTrailNext60 = 0;
 	g_ModAlarmNumAnchors = 0;
 }
 
 static void modAlarmTrailTick(void)
 {
-	struct player *player = g_Vars.bond;
+	s32 i;
 
-	if (!player || !player->prop || player->isdead || g_Vars.lvframe60 < g_ModAlarmTrailNext60) {
+	if (g_Vars.lvframe60 < g_ModAlarmTrailNext60) {
 		return;
 	}
 
 	g_ModAlarmTrailNext60 = g_Vars.lvframe60 + TICKS(MODALARM_TRAIL_STEP60);
-	g_ModAlarmTrail[g_ModAlarmTrailHead].pos = player->prop->pos;
-	g_ModAlarmTrail[g_ModAlarmTrailHead].at60 = g_Vars.lvframe60;
-	g_ModAlarmTrailHead = (g_ModAlarmTrailHead + 1) % MODALARM_TRAIL_MAX;
 
-	if (g_ModAlarmTrailCount < MODALARM_TRAIL_MAX) g_ModAlarmTrailCount++;
+	for (i = 0; i < PLAYERCOUNT(); i++) {
+		const struct player *player = g_Vars.players[i];
+		struct modalarmtrail *sample = &g_ModAlarmTrail[i][g_ModAlarmTrailHead[i]];
+
+		if (!player || !player->prop || player->isdead) continue;
+
+		sample->pos = player->prop->pos;
+		sample->at60 = g_Vars.lvframe60;
+		g_ModAlarmTrailHead[i] = (g_ModAlarmTrailHead[i] + 1) % MODALARM_TRAIL_MAX;
+
+		if (g_ModAlarmTrailCount[i] < MODALARM_TRAIL_MAX) g_ModAlarmTrailCount[i]++;
+	}
 }
 
 /** An objective was just killed or pacified here (modrandom.c). */
@@ -2707,9 +2731,9 @@ void modAlarmNoteObjectiveDone(const struct coord *pos)
 	g_ModAlarmNumAnchors++;
 }
 
-static bool modAlarmPosIsBehindPlayer(const struct coord *pos)
+static bool modAlarmPosIsBehindPlayer(const struct coord *pos, s32 playernum)
 {
-	const struct player *player = g_Vars.bond;
+	const struct player *player = g_Vars.players[playernum];
 	const s32 now = g_Vars.lvframe60;
 	s32 i;
 
@@ -2717,8 +2741,8 @@ static bool modAlarmPosIsBehindPlayer(const struct coord *pos)
 
 	const struct coord *p = &player->prop->pos;
 
-	for (i = 0; i < g_ModAlarmTrailCount; i++) {
-		const struct modalarmtrail *sample = &g_ModAlarmTrail[i];
+	for (i = 0; i < g_ModAlarmTrailCount[playernum]; i++) {
+		const struct modalarmtrail *sample = &g_ModAlarmTrail[playernum][i];
 		const s32 age = now - sample->at60;
 
 		if (age < TICKS(MODALARM_TRAIL_FRESH60) || age > TICKS(MODALARM_TRAIL_AGE60)) continue;
@@ -2909,7 +2933,7 @@ static f32 modAlarmOtherGuardDist(const struct coord *pos)
  *
  * avoid: the spots this guard has already been refused at.
  */
-static struct waypoint *modAlarmPickPunishmentWaypoint(struct waypoint **avoid, s32 numavoid)
+static struct waypoint *modAlarmPickPunishmentWaypoint(struct waypoint **avoid, s32 numavoid, s32 seek)
 {
 	struct waypoint *chosen[4] = { NULL, NULL, NULL, NULL };
 	s32 count[4] = { 0, 0, 0, 0 };
@@ -2938,14 +2962,14 @@ static struct waypoint *modAlarmPickPunishmentWaypoint(struct waypoint **avoid, 
 
 		if (modAlarmNearestPlayer(&pad.pos, &dist) < 0) return NULL;
 
-		if (dist < MODALARM_MINDIST || dist > MODALARM_MAXDIST || chrIsPosNearPlayer(&pad.pos)) continue;
+		if (dist < MODALARM_MINDIST || modAlarmPlayerDist(&pad.pos, seek) > MODALARM_MAXDIST || chrIsPosNearPlayer(&pad.pos)) continue;
 
 		rooms[0] = pad.room;
 		rooms[1] = -1;
 
 		if (pad.room <= 0 || pad.room >= g_Vars.roomcount || !chrIsPosOffScreen(&pad.pos, rooms)) continue;
 
-		if (modAlarmPosIsBehindPlayer(&pad.pos)) {
+		if (modAlarmPosIsBehindPlayer(&pad.pos, seek)) {
 			if (!nonealive) continue;
 			kind = 3;
 		} else {
@@ -2965,7 +2989,8 @@ static struct waypoint *modAlarmPickPunishmentWaypoint(struct waypoint **avoid, 
 }
 #endif
 
-static bool modAlarmSpawnOne(const void *tmpl)
+/** seek: the player a guard of a co-op game is sent for, -1 for one by chance. */
+static bool modAlarmSpawnOneFor(const void *tmpl, s32 seek)
 {
 	const bool hunter = modRandomHasReinforcements();
 	// 0 the rooms around a sealed room, to walk in from (Guards Walk In);
@@ -2987,6 +3012,12 @@ static bool modAlarmSpawnOne(const void *tmpl)
 #else
 	const bool pickspot = false;
 #endif
+
+	const bool punisher = seek >= 0;
+
+	if (seek < 0) {
+		seek = modCoopRandomPlayerNum();
+	}
 
 	if (hunter && g_ModAlarmSpawningHate) {
 		// MOD: the hate wave is made of co-op partners, turned against the player
@@ -3037,7 +3068,7 @@ static bool modAlarmSpawnOne(const void *tmpl)
 			struct waypoint *hunters = modSpawnConfigHunters(&numhunters);
 
 			if (pickspot) {
-				waypoint = modAlarmPickPunishmentWaypoint(avoid, numavoid);
+				waypoint = modAlarmPickPunishmentWaypoint(avoid, numavoid, seek);
 
 				if (waypoint == NULL) break; // nowhere now: it tries again in half a second
 
@@ -3072,6 +3103,12 @@ static bool modAlarmSpawnOne(const void *tmpl)
 			continue;
 		}
 
+		// co-op: near enough to the player it is sent for, whoever else is about
+		if (modCoopIsOn()) {
+			playernum = seek;
+			dist = modAlarmPlayerDist(&pad.pos, seek);
+		}
+
 		// Inside the seal there is no such thing as too far: the zone is the
 		// whole of where the fight can happen.
 		if (phase == 2 && dist > MODALARM_MAXDIST) {
@@ -3083,7 +3120,7 @@ static bool modAlarmSpawnOne(const void *tmpl)
 		// Not where the player has just been, nor on the way back to the
 		// objective they finished: a hunter there arrives at their back. The
 		// spot is not one of the attempts, up to a limit.
-		if (hunter && !pickspot && !modRunIsOn() && behind < MODALARM_BEHIND_TRIES && modAlarmPosIsBehindPlayer(&pad.pos)) {
+		if (hunter && !pickspot && !modRunIsOn() && behind < MODALARM_BEHIND_TRIES && modAlarmPosIsBehindPlayer(&pad.pos, playernum)) {
 			behind++;
 			attempt--;
 			continue;
@@ -3141,6 +3178,7 @@ static bool modAlarmSpawnOne(const void *tmpl)
 		{
 			gun = modAlarmArm(chr, playernum, assassinpistol);
 		}
+		modCoopSetSeek(chr, seek, punisher);
 		bool seekpost = false;
 #ifndef PLATFORM_N64
 		if (!g_ModAlarmSpawningPunishment && assassinpistol < 0) {
@@ -3218,9 +3256,15 @@ static bool modAlarmSpawnOne(const void *tmpl)
 	return false;
 }
 
-void modAlarmStartCivilianPunishment(void)
+static bool modAlarmSpawnOne(const void *tmpl)
+{
+	return modAlarmSpawnOneFor(tmpl, -1);
+}
+
+void modAlarmStartCivilianPunishment(s32 playernum)
 {
 	if (!modRandomHasReinforcements()) return;
+	if (modCoopIsOn() && playernum >= 0 && playernum < MAX_PLAYERS) g_ModAlarmPunishmentFor[playernum] += 8;
 	if (g_ModAlarmPunishmentPending == 0) g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(120);
 	g_ModAlarmPunishmentPending += 8; // each death adds a full wave, including overlapping penalties
 #ifndef PLATFORM_N64
@@ -3558,10 +3602,17 @@ static bool modAlarmIsStuck(struct modalarmguard *guard)
  */
 static void modAlarmDealWave(s32 alive, s32 maxalive, s32 interval60)
 {
+	// Co-op: a spot has to be out of everyone's sight and 15 m from them all, so
+	// far more attempts come to nothing, and a wave for four ended with a
+	// handful of its hunters there. It has more to spend, a couple a frame, which
+	// also gives the players the time to look elsewhere. Alone it is as it was.
+	const s32 players = modCoopPlayerCount();
+	const s32 pertick = players > 1 ? MODALARM_WAVE_PERTICK_COOP : MODALARM_WAVE_PERTICK;
+	const s32 maxfails = players > 1 ? MODALARM_WAVE_FAILS_COOP * players : MODALARM_WAVE_FAILS;
 	s32 spawned = 0;
 	s32 attempts = 0;
 
-	while (g_ModAlarmWaveLeft > 0 && attempts < MODALARM_WAVE_PERTICK && alive + spawned < maxalive) {
+	while (g_ModAlarmWaveLeft > 0 && attempts < pertick && alive + spawned < maxalive) {
 		const struct modalarmtemplate *tmpl = modAlarmUsesTemplates() ? modAlarmChooseTemplate() : NULL;
 
 		if (chrsGetNumFree() < 3) {
@@ -3573,7 +3624,7 @@ static void modAlarmDealWave(s32 alive, s32 maxalive, s32 interval60)
 		attempts++;
 
 		if ((modAlarmUsesTemplates() && tmpl == NULL) || !modAlarmSpawnOne(tmpl)) {
-			if (++g_ModAlarmWaveFails >= MODALARM_WAVE_FAILS) {
+			if (++g_ModAlarmWaveFails >= maxfails) {
 				g_ModAlarmWaveLeft = 0;
 			}
 
@@ -3590,6 +3641,10 @@ static void modAlarmDealWave(s32 alive, s32 maxalive, s32 interval60)
 	}
 
 	if (g_ModAlarmWaveLeft <= 0) {
+		if (g_CoopBench > 0) {
+			sysLogPrintf(LOG_NOTE, "SELFTEST INFO wave: %d of %d arrived, %d up", g_ModAlarmWaveSpawned, modGetRandomSpawnCount(), alive + spawned);
+		}
+
 		g_ModAlarmCountdown60 = g_ModAlarmWaveSpawned > 0 ? interval60 : modAlarmGetRetry60();
 	}
 }
@@ -3612,7 +3667,7 @@ void modAlarmTick(void)
 	// guard arriving mid-briefing has nobody to fight and spoils the shot.
 	// The Institute counts as paused while a menu is up over it, which is
 	// most of the time it is on screen and all of the time it is a backdrop.
-	if ((!modRandomHasReinforcements() && !modIsGuardsAlertedOn()) || lvIsPaused() || g_Vars.in_cutscene) {
+	if ((!modRandomHasReinforcements() && !modIsGuardsAlertedOn()) || modCoopIsPaused() || g_Vars.in_cutscene) {
 		return;
 	}
 
@@ -3802,7 +3857,7 @@ void modAlarmTick(void)
 	// The regular waves keep their own time meanwhile: this used to return
 	// here, which stopped them until the last penalty guard was in.
 	if (g_ModAlarmPunishmentPending > 0 && modRandomHasReinforcements()
-			&& alive < MIN(g_ModAlarmReserve, maxalive + 12)
+			&& alive < MIN(g_ModAlarmReserve, maxalive + 12 * modCoopPlayerCount())
 			&& g_Vars.lvframe60 >= g_ModAlarmPunishmentNext60) {
 		g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(30);
 
@@ -3812,8 +3867,21 @@ void modAlarmTick(void)
 			const struct modalarmtemplate *tmpl = modAlarmUsesTemplates() ? modAlarmChooseTemplate() : NULL;
 
 			if (!modAlarmUsesTemplates() || tmpl) {
+				// whose turn: the player owed the most, or anyone (an event's)
+				s32 owed = -1;
+
+				for (i = 0; i < PLAYERCOUNT(); i++) {
+					if (g_ModAlarmPunishmentFor[i] > 0 && (owed < 0
+							|| (g_Vars.players[owed]->isdead && !g_Vars.players[i]->isdead)
+							|| (g_Vars.players[owed]->isdead == g_Vars.players[i]->isdead
+								&& g_ModAlarmPunishmentFor[i] > g_ModAlarmPunishmentFor[owed]))) {
+						owed = i;
+					}
+				}
+
 				g_ModAlarmSpawningPunishment = true;
-				if (modAlarmSpawnOne(tmpl)) {
+				if (modAlarmSpawnOneFor(tmpl, owed)) {
+					if (owed >= 0) g_ModAlarmPunishmentFor[owed]--;
 					alive++;
 					g_ModAlarmPunishmentPending--;
 					g_ModAlarmPunishmentNext60 = g_Vars.lvframe60 + TICKS(60);

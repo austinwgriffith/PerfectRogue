@@ -1,6 +1,7 @@
 #include <ultra64.h>
 #include "constants.h"
 #include "prcompat.h"
+#include "game/mplayer/mplayer.h"
 #include "game/game_006900.h"
 #include "game/lang.h"
 #include "game/challenge.h"
@@ -9,6 +10,8 @@
 #include "game/mainmenu.h"
 #include "game/menu.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
+#include "game/playermgr.h"
 #include "game/gamefile.h"
 #include "game/filemgr.h"
 #include "game/modghost.h"
@@ -393,6 +396,17 @@ static MenuItemHandlerResult menuhandlerGeneratedMissionStart(s32 operation, str
  * enemies and more reinforcements than the last (modcareer.c). Like Generated
  * Missions it picks its own maps, so it pushes no dialog.
  */
+/** The Gauntlet as the settings have it, for as many as modCoopSetupPlayers() says. */
+void randomMenuGauntletBegin(void)
+{
+	modRunStop();
+	modGhostDisarmTrial();
+	gexPlusSetPdGuns(1);
+	gexPlusSetPdEnemies(1);
+	geChrAnimsSetPdDeaths(1);
+	modCareerStart();
+}
+
 static MenuItemHandlerResult menuhandlerGauntletStart(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_CHECKDISABLED) {
@@ -400,12 +414,8 @@ static MenuItemHandlerResult menuhandlerGauntletStart(s32 operation, struct menu
 	}
 
 	if (operation == MENUOP_SET) {
-		modRunStop();
-		modGhostDisarmTrial();
-		gexPlusSetPdGuns(1);
-		gexPlusSetPdEnemies(1);
-		geChrAnimsSetPdDeaths(1);
-		modCareerStart();
+		modCoopStartAlone();
+		randomMenuGauntletBegin();
 	}
 
 	return 0;
@@ -765,7 +775,7 @@ static struct menudialogdef g_GauntletStartingDifficultyDialog = {
 static char *menutextGauntletBest(struct menuitem *item)
 {
 	static char text[64];
-	snprintf(text, sizeof(text), "High Score: %d Perfect Agent Maps Cleared\n", g_ModCareerBest);
+	snprintf(text, sizeof(text), "High Score: %d Perfect Agent Maps Cleared\n", g_ModCoopPlayers > 1 ? g_ModCareerBestCoop : g_ModCareerBest);
 	return text;
 }
 
@@ -803,6 +813,94 @@ static MenuItemHandlerResult menuhandlerGauntletStartMission(s32 operation, stru
 	return 0;
 }
 
+/**
+ * The Gauntlet's windows can be open for several players at once (co-op), each
+ * with their own boons and stats. So what a row says is looked up as it is drawn,
+ * for the player whose menu it is.
+ */
+static struct {
+	char ach[3][80];
+	char inter[MODCAREER_INTERMISSION_LINES][MODCAREER_SUMMARY_LINELEN];
+	char summary[MODCAREER_SUMMARY_LINES][MODCAREER_SUMMARY_LINELEN];
+	char hits[MODCAREER_HITS_LINES][MODCAREER_SUMMARY_LINELEN];
+	char weapons[MODCAREER_WEAPONS_LINES][MODCAREER_SUMMARY_LINELEN];
+} g_RogueText[MAX_PLAYERS];
+
+static s32 rogueMenuPlayer(void)
+{
+	const s32 playernum = modCoopIsOn() ? g_Menus[g_MpPlayerNum].playernum : 0;
+
+	return playernum >= 0 && playernum < MAX_PLAYERS ? playernum : 0;
+}
+
+/**
+ * Gameplay Helpers: things a player can turn on for themselves alone. The page is
+ * opened from the pause menu and the player's Game Options, which each know whose
+ * settings they are; in Perfect Rogue's menus the boxes are on Player Options.
+ */
+static s32 g_HelpersPlayer[MAX_PLAYERS]; // whose, for each player's menu
+
+static s32 *gameplayHelper(s32 helper)
+{
+	struct extplayerconfig *cfg = &g_PlayerExtCfg[g_HelpersPlayer[g_MpPlayerNum & 3]];
+
+	return helper == 0 ? &cfg->guidearrows : helper == 1 ? &cfg->gunsloaded
+		: helper == 2 ? &cfg->highlightallies : &cfg->highlightobjectives;
+}
+
+static MenuItemHandlerResult menuhandlerGameplayHelper(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return *gameplayHelper(item->param);
+	if (operation == MENUOP_SET) *gameplayHelper(item->param) = data->checkbox.value ? 1 : 0;
+
+	return 0;
+}
+
+static struct menuitem g_GameplayHelpersItems[] = {
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Objective Path", 0, menuhandlerGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 1, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Guns Start Loaded (Cheat)", 0, menuhandlerGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 2, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Highlight Allies", 0, menuhandlerGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 3, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Highlight Objectives", 0, menuhandlerGameplayHelper },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_GameplayHelpersDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Gameplay Helpers", g_GameplayHelpersItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
+void gameplayHelpersOpen(s32 player)
+{
+	g_HelpersPlayer[g_MpPlayerNum & 3] = player & 3;
+	menuPushDialog(&g_GameplayHelpersDialog);
+}
+
+/** ...on the page of the player whose menu it is (Player Options). */
+static MenuItemHandlerResult menuhandlerOwnGameplayHelper(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	g_HelpersPlayer[g_MpPlayerNum & 3] = g_MpPlayerNum & 3;
+
+	return menuhandlerGameplayHelper(operation, item, data);
+}
+
+/** Co-op: the first controller is player 2's, with player 1 on the keyboard and mouse. */
+static MenuItemHandlerResult menuhandlerPlayer1Keyboard(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return g_MpPlayerNum != 0 || g_MpNumJoined < 2; // (nothing to share out until someone has joined)
+	case MENUOP_GET:
+		return inputGetPlayer1Keyboard();
+	case MENUOP_SET:
+		inputSetPlayer1Keyboard(data->checkbox.value != 0);
+		break;
+	}
+
+	return 0;
+}
+
 static struct menuitem g_GauntletItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Start Gauntlet", 0, menuhandlerGauntletStart },
@@ -832,19 +930,77 @@ static struct menudialogdef g_GauntletMenuDialog = {
  */
 static MenuItemHandlerResult menuhandlerGauntletBoon(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	MenuItemHandlerResult result = 0;
+
 	if (operation == MENUOP_CHECKHIDDEN) {
-		return item->param >= modCareerBoonCount(); // only the boons that were earned
+		result = item->param >= modCareerBoonCount(); // only the boons that were earned
 	}
 
 	if (operation == MENUOP_SET) {
 		modCareerBoonTake(item->param);
 	}
 
-	return 0;
+	modCareerActAs(prev);
+
+	return result;
+}
+
+/** Three or four players have a quarter of the screen each. */
+static bool rogueSmallWindows(void)
+{
+	return modCoopIsOn() && PLAYERCOUNT() >= 3;
+}
+
+/** ...and their windows' buttons are in the small font, whose rows are only as high as a text that ends its line. */
+static void rogueFitItems(struct menuitem *items)
+{
+	static const char *const texts[][2] = {
+		{ "Continue", "Continue\n" }, { "Hit Locations", "Hit Locations\n" }, { "Weapons Used", "Weapons Used\n" },
+		{ "Main Menu", "Main Menu\n" }, { "Back", "Back\n" },
+	};
+	const bool small = rogueSmallWindows();
+
+	for (; items->type != MENUITEMTYPE_END; items++) {
+		if (items->type != MENUITEMTYPE_SELECTABLE) {
+			continue;
+		}
+
+		if (small) {
+			items->flags &= ~MENUITEMFLAG_BIGFONT;
+		} else {
+			items->flags |= MENUITEMFLAG_BIGFONT;
+		}
+
+		if (items->flags & MENUITEMFLAG_LITERAL_TEXT) {
+			for (s32 i = 0; i < ARRAYCOUNT(texts); i++) {
+				if (strcmp((const char *)items->param2, texts[i][!small]) == 0) {
+					items->param2 = (uintptr_t)texts[i][small];
+				}
+			}
+		}
+	}
+}
+
+/** A boon's name as its button shows it. */
+static char *rogueButtonText(const char *text)
+{
+	static char buf[64];
+
+	if (!rogueSmallWindows() || text[0] == '\0') {
+		return (char *)text;
+	}
+
+	snprintf(buf, sizeof(buf), "%s\n", text);
+
+	return buf;
 }
 
 /** The achievement list of the mission just finished: hidden before the first mission has been played. */
-static char g_GauntletAchText[3][80];
+static char *menutextGauntletAch(struct menuitem *item)
+{
+	return g_RogueText[rogueMenuPlayer()].ach[item->param];
+}
 
 static MenuItemHandlerResult menuhandlerGauntletAch(s32 operation, struct menuitem *item, union handlerdata *data)
 {
@@ -853,7 +1009,7 @@ static MenuItemHandlerResult menuhandlerGauntletAch(s32 operation, struct menuit
 	}
 
 	if (operation == MENUOP_GETCOLOUR) {
-		const bool earned = g_GauntletAchText[item->param][0] == 'E';
+		const bool earned = g_RogueText[rogueMenuPlayer()].ach[item->param][0] == 'E';
 
 		data->label.colour1 = data->label.colour2 = earned ? 0x60ff60ff : 0xff6060ff;
 	}
@@ -861,15 +1017,25 @@ static MenuItemHandlerResult menuhandlerGauntletAch(s32 operation, struct menuit
 	return 0;
 }
 
-#define ACHLINE(n) { MENUITEMTYPE_LABEL, n, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LABEL_CUSTOMCOLOUR, 0, 0, menuhandlerGauntletAch }
+#define ACHLINE(n) { MENUITEMTYPE_LABEL, n, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LABEL_CUSTOMCOLOUR, (uintptr_t)menutextGauntletAch, 0, menuhandlerGauntletAch }
+static char *menutextGauntletBoon(struct menuitem *item)
+{
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	const char *text = modCareerBoonLabel(item->param);
+
+	modCareerActAs(prev);
+
+	return rogueButtonText(text);
+}
+
 #define BOONSLOT(n) { MENUITEMTYPE_SELECTABLE, n, \
-		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT, \
-		(uintptr_t)"", 0, menuhandlerGauntletBoon }
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT, \
+		(uintptr_t)menutextGauntletBoon, 0, menuhandlerGauntletBoon }
 
 static struct menuitem g_GauntletBoonItems[] = {
 	ACHLINE(0), ACHLINE(1), ACHLINE(2),
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT,
-		(uintptr_t)"Pick a starting item for the next mission.\n", 0, NULL },
+		(uintptr_t)"Pick an item for this mission.\n", 0, NULL },
 	BOONSLOT(0), BOONSLOT(1), BOONSLOT(2), BOONSLOT(3), BOONSLOT(4), BOONSLOT(5), BOONSLOT(6), BOONSLOT(7), BOONSLOT(8), BOONSLOT(9),
 	{ MENUITEMTYPE_END },
 };
@@ -896,20 +1062,16 @@ bool randomMenuBoonShow(void)
 		return g_Menus[menu].curdialog->definition == &g_GauntletBoonDialog;
 	}
 
-	// this mission's offers: their names are the items' own
-	for (s32 slot = 0; slot < MODCAREER_NUM_OFFERS; slot++) {
-		g_GauntletBoonItems[4 + slot].param2 = (uintptr_t)modCareerBoonLabel(slot);
-	}
-
 	for (s32 i = 0; i < 3; i++) {
-		modCareerAchievementText(i, g_GauntletAchText[i], sizeof(g_GauntletAchText[i]));
-		g_GauntletBoonItems[i].param2 = (uintptr_t)g_GauntletAchText[i];
+		modCareerAchievementText(i, g_RogueText[modCareerMe()].ach[i], sizeof(g_RogueText[0].ach[i]));
 	}
 
 	if (!pl || !pl->prop || pl->isdead || g_Vars.in_cutscene || g_Menus[menu].openinhibit != 0
 			|| pl->pausemode != PAUSEMODE_UNPAUSED) {
 		return false;
 	}
+
+	rogueFitItems(g_GauntletBoonItems);
 
 	if (!g_Vars.mplayerisrunning) {
 		g_MpPlayerNum = 0;
@@ -921,6 +1083,7 @@ bool randomMenuBoonShow(void)
 		g_MpPlayerNum = menu;
 		g_Menus[menu].playernum = pnum;
 		menuPushRootDialog(&g_GauntletBoonDialog, MENUROOT_MPPAUSE);
+		modCoopHoldForMenu();
 	}
 
 	up = true;
@@ -937,20 +1100,35 @@ bool randomMenuBoonShow(void)
  */
 static MenuItemHandlerResult menuhandlerGauntletPerm(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	MenuItemHandlerResult result = 0;
+
 	if (operation == MENUOP_CHECKHIDDEN) {
-		return item->param >= modCareerPermCount();
+		result = item->param >= modCareerPermCount();
 	}
 
 	if (operation == MENUOP_SET) {
 		modCareerPermTake(item->param);
 	}
 
-	return 0;
+	modCareerActAs(prev);
+
+	return result;
+}
+
+static char *menutextGauntletPerm(struct menuitem *item)
+{
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	const char *text = modCareerPermLabel(item->param);
+
+	modCareerActAs(prev);
+
+	return rogueButtonText(text);
 }
 
 #define PERMSLOT(n) { MENUITEMTYPE_SELECTABLE, n, \
-		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT, \
-		(uintptr_t)"", 0, menuhandlerGauntletPerm }
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT, \
+		(uintptr_t)menutextGauntletPerm, 0, menuhandlerGauntletPerm }
 
 static struct menuitem g_GauntletPermItems[] = {
 	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT,
@@ -981,14 +1159,12 @@ bool randomMenuPermShow(void)
 		return g_Menus[menu].curdialog->definition == &g_GauntletPermDialog;
 	}
 
-	for (s32 slot = 0; slot < MODCAREER_PERM_COUNT; slot++) {
-		g_GauntletPermItems[1 + slot].param2 = (uintptr_t)modCareerPermLabel(slot);
-	}
-
 	if (!pl || !pl->prop || pl->isdead || g_Vars.in_cutscene || g_Menus[menu].openinhibit != 0
 			|| pl->pausemode != PAUSEMODE_UNPAUSED) {
 		return false;
 	}
+
+	rogueFitItems(g_GauntletPermItems);
 
 	if (!g_Vars.mplayerisrunning) {
 		g_MpPlayerNum = 0;
@@ -1000,6 +1176,7 @@ bool randomMenuPermShow(void)
 		g_MpPlayerNum = menu;
 		g_Menus[menu].playernum = pnum;
 		menuPushRootDialog(&g_GauntletPermDialog, MENUROOT_MPPAUSE);
+		modCoopHoldForMenu();
 	}
 
 	g_MpPlayerNum = prevplayernum;
@@ -1012,15 +1189,12 @@ bool randomMenuPermShow(void)
  * to. Its one button leaves for the main menu, as the end screens do.
  */
 static char g_GauntletSummaryTitle[32];
-static char g_GauntletSummaryText[MODCAREER_SUMMARY_LINES][MODCAREER_SUMMARY_LINELEN];
-static char g_GauntletHitsText[MODCAREER_HITS_LINES][MODCAREER_SUMMARY_LINELEN];
-static char g_GauntletWeaponsText[MODCAREER_WEAPONS_LINES][MODCAREER_SUMMARY_LINELEN];
 
 // A summary row with no text is left out, so a stat that is zero can hide itself.
 static MenuItemHandlerResult menuhandlerSummaryLine(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_CHECKHIDDEN) {
-		const char *text = (const char *)item->param2;
+		const char *text = menuResolveParam2Text(item);
 		return text == NULL || text[0] == '\0';
 	}
 
@@ -1028,13 +1202,20 @@ static MenuItemHandlerResult menuhandlerSummaryLine(s32 operation, struct menuit
 }
 
 #define SUMMARYLINE { MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_LITERAL_TEXT, 0, 0, menuhandlerSummaryLine }
+#define SUMMARYROW(fn) { MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT, (uintptr_t)fn, 0, menuhandlerSummaryLine }
+
+static char *menutextGauntletHits(struct menuitem *item);
+static char *menutextGauntletWeapons(struct menuitem *item);
+static char *menutextGauntletSummary(struct menuitem *item);
+static char *menutextGauntletInter(struct menuitem *item);
+
 #define SUMMARYBACK { MENUITEMTYPE_SELECTABLE, 0, \
 		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT, \
 		(uintptr_t)"Back", 0, NULL }
 
 // Page 2: where the player's hits landed
 static struct menuitem g_GauntletHitsItems[] = {
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYROW(menutextGauntletHits), SUMMARYROW(menutextGauntletHits), SUMMARYROW(menutextGauntletHits), SUMMARYROW(menutextGauntletHits), SUMMARYROW(menutextGauntletHits), SUMMARYROW(menutextGauntletHits),
 	SUMMARYBACK,
 	{ MENUITEMTYPE_END },
 };
@@ -1046,7 +1227,7 @@ static struct menudialogdef g_GauntletHitsDialog = {
 
 // Page 3: the weapons used on NPCs most
 static struct menuitem g_GauntletWeaponsItems[] = {
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYROW(menutextGauntletWeapons), SUMMARYROW(menutextGauntletWeapons), SUMMARYROW(menutextGauntletWeapons), SUMMARYROW(menutextGauntletWeapons), SUMMARYROW(menutextGauntletWeapons), SUMMARYROW(menutextGauntletWeapons),
 	SUMMARYBACK,
 	{ MENUITEMTYPE_END },
 };
@@ -1058,9 +1239,9 @@ static struct menudialogdef g_GauntletWeaponsDialog = {
 
 // Page 1: the run. The detail pages open from it; Main Menu is the way out.
 static struct menuitem g_GauntletSummaryItems[] = {
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
+	SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary),
+	SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary),
+	SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary), SUMMARYROW(menutextGauntletSummary),
 	{ MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Hit Locations", 0, (void *)&g_GauntletHitsDialog },
@@ -1109,30 +1290,52 @@ static struct menudialogdef g_AchvPopupDialog = {
 	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_STARTSELECTS, NULL,
 };
 
+static void randomMenuSummaryPushFor(s32 p)
+{
+	const s32 prev = modCareerActAs(p);
+
+	modCareerSummaryText(g_RogueText[p].summary, g_GauntletSummaryTitle, sizeof(g_GauntletSummaryTitle));
+	modCareerSummaryHitsText(g_RogueText[p].hits);
+	modCareerSummaryWeaponsText(g_RogueText[p].weapons);
+	g_GauntletSummaryDialog.title = (uintptr_t)g_GauntletSummaryTitle;
+
+	g_MpPlayerNum = modCoopIsOn() ? g_Vars.playerstats[p].mpindex : 0;
+	g_Menus[g_MpPlayerNum].playernum = p;
+	rogueFitItems(g_GauntletSummaryItems);
+	rogueFitItems(g_GauntletHitsItems);
+	rogueFitItems(g_GauntletWeaponsItems);
+	menuPushRootDialog(&g_GauntletSummaryDialog, modCoopIsOn() ? MENUROOT_MPENDSCREEN : MENUROOT_ENDSCREEN);
+	modCareerActAs(prev);
+}
+
+/** Co-op: a player who closed theirs while the others read on opens it again (menutick.c). */
+void randomMenuSummaryReopen(s32 playernum)
+{
+	const s32 prevplayernum = g_Vars.currentplayernum;
+	const u32 prevmenu = g_MpPlayerNum;
+
+	setCurrentPlayerNum(playernum);
+	randomMenuSummaryPushFor(playernum);
+	setCurrentPlayerNum(prevplayernum);
+	g_MpPlayerNum = prevmenu;
+}
+
 void randomMenuSummaryPush(void)
 {
 	const u32 prevplayernum = g_MpPlayerNum;
 
-	modCareerSummaryText(g_GauntletSummaryText, g_GauntletSummaryTitle, sizeof(g_GauntletSummaryTitle));
-	modCareerSummaryHitsText(g_GauntletHitsText);
-	modCareerSummaryWeaponsText(g_GauntletWeaponsText);
-	g_GauntletSummaryDialog.title = (uintptr_t)g_GauntletSummaryTitle;
+	if (modCoopIsOn()) {
+		// everyone's own, each in their part of the screen; player 1's last, for the popups below
+		lvSetPaused(true);
 
-	for (s32 i = 0; i < MODCAREER_SUMMARY_LINES; i++) {
-		g_GauntletSummaryItems[i].param2 = (uintptr_t)g_GauntletSummaryText[i];
+		for (s32 p = PLAYERCOUNT() - 1; p >= 0; p--) {
+			randomMenuSummaryReopen(p);
+		}
+
+		g_MpPlayerNum = g_Vars.playerstats[0].mpindex;
+	} else {
+		randomMenuSummaryPushFor(0);
 	}
-
-	for (s32 i = 0; i < MODCAREER_HITS_LINES; i++) {
-		g_GauntletHitsItems[i].param2 = (uintptr_t)g_GauntletHitsText[i];
-	}
-
-	for (s32 i = 0; i < MODCAREER_WEAPONS_LINES; i++) {
-		g_GauntletWeaponsItems[i].param2 = (uintptr_t)g_GauntletWeaponsText[i];
-	}
-
-	g_MpPlayerNum = 0;
-	g_Menus[g_MpPlayerNum].playernum = 0;
-	menuPushRootDialog(&g_GauntletSummaryDialog, MENUROOT_ENDSCREEN);
 
 	// every achievement the run unlocked: its own popup, first one on top of the closing screen
 	modAchvRunBegin();
@@ -1168,8 +1371,10 @@ bool randomMenuGauntletPageShow(void)
 
 	g_MpPlayerNum = 0;
 	g_Menus[0].playernum = 0;
-	menuPushRootDialog(&g_PerfectRandomMenuDialog, MENUROOT_MAINMENU);
-	menuPushDialog(&g_GauntletMenuDialog);
+	if (!modCoopLobbyReturn()) {
+		menuPushRootDialog(&g_PerfectRandomMenuDialog, MENUROOT_MAINMENU);
+		menuPushDialog(&g_GauntletMenuDialog);
+	}
 	lvSetPaused(true);
 	pl->pausemode = PAUSEMODE_PAUSED;
 	g_MpPlayerNum = prevplayernum;
@@ -1183,27 +1388,51 @@ bool randomMenuGauntletPageShow(void)
  * Continue moves on to it.
  */
 static char g_GauntletInterTitle[32];
-static char g_GauntletInterText[MODCAREER_INTERMISSION_LINES][MODCAREER_SUMMARY_LINELEN];
 
 static MenuItemHandlerResult menuhandlerGauntletInter(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	MenuItemHandlerResult result = 0;
+
 	if (operation == MENUOP_SET) {
 		modCareerIntermissionAck();
 	}
 
-	return 0;
+	modCareerActAs(prev);
+
+	return result;
 }
 
 static struct menuitem g_GauntletInterItems[] = {
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE,
-	SUMMARYLINE, SUMMARYLINE,
-	SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, SUMMARYLINE, // achievements earned (hidden when empty)
+	SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter),
+	SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter),
+	SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter),
+	SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), SUMMARYROW(menutextGauntletInter), // achievements earned (hidden when empty)
 	{ MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Continue", 0, menuhandlerGauntletInter },
 	{ MENUITEMTYPE_END },
 };
+
+static char *menutextGauntletHits(struct menuitem *item)
+{
+	return g_RogueText[rogueMenuPlayer()].hits[item - g_GauntletHitsItems];
+}
+
+static char *menutextGauntletWeapons(struct menuitem *item)
+{
+	return g_RogueText[rogueMenuPlayer()].weapons[item - g_GauntletWeaponsItems];
+}
+
+static char *menutextGauntletSummary(struct menuitem *item)
+{
+	return g_RogueText[rogueMenuPlayer()].summary[item - g_GauntletSummaryItems];
+}
+
+static char *menutextGauntletInter(struct menuitem *item)
+{
+	return g_RogueText[rogueMenuPlayer()].inter[item - g_GauntletInterItems];
+}
 
 static struct menudialogdef g_GauntletInterDialog = {
 	MENUDIALOGTYPE_SUCCESS, 0, g_GauntletInterItems,
@@ -1226,17 +1455,19 @@ bool randomMenuIntermissionShow(void)
 		return g_Menus[menu].curdialog->definition == &g_GauntletInterDialog;
 	}
 
-	if (!pl || !pl->prop || pl->isdead || g_Vars.in_cutscene || g_Menus[menu].openinhibit != 0
+	if (modCoopIsOn() && pl && pl->isdead) {
+		g_Menus[menu].openinhibit = 0; // (a dead player's menu is kept shut; this one is for them too)
+	}
+
+	if (!pl || !pl->prop || (pl->isdead && !modCoopIsOn()) || g_Vars.in_cutscene || g_Menus[menu].openinhibit != 0
 			|| pl->pausemode != PAUSEMODE_UNPAUSED) {
 		return false;
 	}
 
-	modCareerIntermissionText(g_GauntletInterText, g_GauntletInterTitle, sizeof(g_GauntletInterTitle));
+	modCareerIntermissionText(g_RogueText[modCareerMe()].inter, g_GauntletInterTitle, sizeof(g_GauntletInterTitle));
 	g_GauntletInterDialog.title = (uintptr_t)g_GauntletInterTitle;
 
-	for (s32 i = 0; i < MODCAREER_INTERMISSION_LINES; i++) {
-		g_GauntletInterItems[i].param2 = (uintptr_t)g_GauntletInterText[i];
-	}
+	rogueFitItems(g_GauntletInterItems);
 
 	if (!g_Vars.mplayerisrunning) {
 		g_MpPlayerNum = 0;
@@ -1248,6 +1479,7 @@ bool randomMenuIntermissionShow(void)
 		g_MpPlayerNum = menu;
 		g_Menus[menu].playernum = pnum;
 		menuPushRootDialog(&g_GauntletInterDialog, MENUROOT_MPPAUSE);
+		modCoopHoldForMenu();
 	}
 
 	g_MpPlayerNum = prevplayernum;
@@ -1266,11 +1498,16 @@ static bool g_GauntletBriefHeader2Mod; // the second header line is a new modifi
 
 static MenuItemHandlerResult menuhandlerGauntletBrief(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+	const s32 prev = modCareerActAs(rogueMenuPlayer());
+	MenuItemHandlerResult result = 0;
+
 	if (operation == MENUOP_SET) {
 		modCareerBriefAck();
 	}
 
-	return 0;
+	modCareerActAs(prev);
+
+	return result;
 }
 
 /** The two headline lines are coloured: what got harder, and what was added. */
@@ -1389,6 +1626,8 @@ bool randomMenuBriefShow(void)
 		g_GauntletBriefItems[i].param2 = (uintptr_t)g_GauntletBriefText[i];
 	}
 
+	rogueFitItems(g_GauntletBriefItems);
+
 	if (!g_Vars.mplayerisrunning) {
 		g_MpPlayerNum = 0;
 		g_Menus[0].playernum = 0;
@@ -1399,6 +1638,7 @@ bool randomMenuBriefShow(void)
 		g_MpPlayerNum = menu;
 		g_Menus[menu].playernum = pnum;
 		menuPushRootDialog(&g_GauntletBriefDialog, MENUROOT_MPPAUSE);
+		modCoopHoldForMenu();
 	}
 
 	g_MpPlayerNum = prevplayernum;
@@ -1634,7 +1874,7 @@ static MenuItemHandlerResult menuhandlerRandomSeed(s32 operation, struct menuite
 		}
 
 		if (g_ModOptions.randomseed) {
-			snprintf(text, sizeof(text), "%u v%d", (u32)g_ModOptions.randomseed, g_ModOptions.randomversion);
+			snprintf(text, sizeof(text), "%u v%d", g_ModOptions.randomseed, g_ModOptions.randomversion);
 		} else if (modRunIsOn() && modRunGetSeed()) {
 			snprintf(text, sizeof(text), langTr("Keep %u"), modRunGetSeed());
 		} else if (modRandomGetSeed()) {
@@ -1654,7 +1894,7 @@ static MenuItemHandlerResult menuhandlerRandomSeed(s32 operation, struct menuite
 			// copy out of a log.
 			const u32 seed = modRunIsOn() && modRunGetSeed() ? modRunGetSeed() : modRandomGetSeed();
 
-			g_ModOptions.randomseed = (s32)(seed & S32_MAX);
+			g_ModOptions.randomseed = seed;
 			g_ModOptions.randomversion = modRandomGetVersion();
 		}
 		break;
@@ -2068,8 +2308,11 @@ static MenuItemHandlerResult guardGenderRatio(s32 op, struct menuitem *item, uni
     return 0;
 }
 
+static struct menudialogdef g_CoopCharacterDialog; // Player Model: that of the player whose menu it is
+
 static struct menuitem g_RandomGuardModelItems[] = {
 	{MENUITEMTYPE_DROPDOWN, -1, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_DROPDOWN_ALLWIDTHS, (uintptr_t)"Preset", 0, menuhandlerRandomGuardModels},
+	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Player Model\n", 0, (void *)&g_CoopCharacterDialog},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Stage guards\n", 0, (void *)&g_StageGuardModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Hunters\n", 0, (void *)&g_HunterModels},
 	{MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SELECTABLE_OPENSDIALOG, (uintptr_t)"Respawn\n", 0, (void *)&g_RespawnModels},
@@ -2292,11 +2535,23 @@ static struct menudialogdef g_PerfectRandomStressTestDialog = {
 	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
 };
 
+static MenuItemHandlerResult menuhandlerMercyTestStart(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		modGhostDisarmTrial();
+		modMercyTestStart();
+	}
+
+	return 0;
+}
+
 static struct menuitem g_PerfectRandomDebugItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Test Single Mission\n", 0, (void *)&g_PerfectRandomSingleMissionDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Stress Test\n", 0, (void *)&g_PerfectRandomStressTestDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Mercy Rule Test\n", 0, menuhandlerMercyTestStart },
 	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Debug Text", 0, menuhandlerRandomDebug },
@@ -2502,6 +2757,8 @@ static struct menuitem g_PerfectRandomOptionsMenuItems[] = {
 		(uintptr_t)"Custom Head\n", 0, (void *)&g_CustomHeadDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Character Models\n", 0, (void *)&g_RandomGuardModelDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Gameplay Helpers\n", 0, (void *)&g_CoopPlayerOptionsDialog },
 #ifdef PD_PHYSICS
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Voice Pack\n", 0, (void *)&g_GuardVoicePackDialog },
@@ -2877,9 +3134,13 @@ static struct menudialogdef g_AchievementsDialog = {
 	NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
 };
 
+static struct menudialogdef g_CoopCharacterDialog; // each player's own; here player 1's
+
 static struct menuitem g_PerfectRandomMenuItems[] = {
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
 		(uintptr_t)"Gauntlet", 0, (void *)&g_GauntletMenuDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
+		(uintptr_t)"Player Model", 0, (void *)&g_CoopCharacterDialog },
 	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_BIGFONT,
 		(uintptr_t)"Achievements", 0, (void *)&g_AchievementsDialog },
 	{
@@ -2894,15 +3155,13 @@ static struct menuitem g_PerfectRandomMenuItems[] = {
 	},
 	{
 		MENUITEMTYPE_SELECTABLE, 0,
-		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
-		(uintptr_t)"Credits", 0, (void *)&g_PerfectRandomCreditsDialog,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT, // (small: the page has to fit the screen)
+		(uintptr_t)"Credits\n", 0, (void *)&g_PerfectRandomCreditsDialog,
 	},
-	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{
 		MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Seed", 0, menuhandlerRandomSeed,
 	},
-	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{
 		MENUITEMTYPE_SELECTABLE, 0,
 		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_BIGFONT,
@@ -2963,4 +3222,287 @@ struct menudialogdef g_PerfectRandomMenuDialog = {
 	menudialogPerfectRogue,
 	MENUDIALOGFLAG_LITERAL_TEXT,
 	NULL,
+};
+
+/* ---------------------------------------------------------------------
+ * The co-op lobby's menus (src/game/modcoop.c has the rest of it). Everyone in
+ * it has one of their own open at once, in a half or a quarter of the screen.
+ * The settings of the Gauntlet are everyone's: whoever changes one changes it
+ * for all.
+ * --------------------------------------------------------------------- */
+
+extern struct menudialogdef g_MpReadyMenuDialog;
+extern struct menudialogdef g_MpControlMenuDialog;
+
+bool randomMenuIsJoinPage(struct menudialogdef *dialogdef)
+{
+	return dialogdef == &g_PerfectRandomMenuDialog || dialogdef == &g_GauntletMenuDialog;
+}
+
+/** The model turning beside the menu: for a co-op partner's look, which need not be one of the Combat Simulator's. */
+static void coopCharacterShow(void)
+{
+	const s32 me = g_MpPlayerNum & 3;
+
+	mpCharacterBodyMenuHandler(MENUOP_11, NULL, NULL, g_ModCoopBody[me], g_ModCoopHead[me], true);
+
+	if (!g_ModCoopPicked[me]) {
+		s32 body;
+		s32 head;
+
+		modCoopPlayerLook(me, &body, &head);
+		g_Menus[g_MpPlayerNum].menumodel.newparams = 0x80000000u | body << 10 | (head < 0 ? 0 : head);
+	}
+}
+
+static MenuItemHandlerResult menuhandlerCoopHead(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 me = g_MpPlayerNum & 3;
+
+	if (operation == MENUOP_SET) {
+		g_ModCoopHead[me] = data->carousel.value;
+		g_ModCoopPicked[me] = 1;
+	} else if (operation == MENUOP_21) {
+		return 0; // (nothing to unlock)
+	} else if (operation == MENUOP_11 && !g_ModCoopPicked[me]) {
+		coopCharacterShow();
+		return 0;
+	}
+
+	return mpCharacterHeadMenuHandler(operation, item, data, g_ModCoopHead[me], 1);
+}
+
+static MenuItemHandlerResult menuhandlerCoopBody(s32 operation, struct menuitem *item, union handlerdata *data);
+static MenuItemHandlerResult menuhandlerCoopPartnerModel(s32 operation, struct menuitem *item, union handlerdata *data);
+
+static char *menutextCoopBody(struct menuitem *item)
+{
+	return g_ModCoopPicked[g_MpPlayerNum & 3] ? mpGetBodyName(g_ModCoopBody[g_MpPlayerNum & 3]) : "Co-op Partner\n";
+}
+
+static struct menuitem g_CoopCharacterItems[] = {
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SELECTABLE_CENTRE | MENUITEMFLAG_SMALLFONT | MENUITEMFLAG_DARKERBG,
+		(uintptr_t)&menutextCoopBody, 0, NULL },
+	{ MENUITEMTYPE_CAROUSEL, 0, 0, 0, 0x00000022, menuhandlerCoopHead },
+	{ MENUITEMTYPE_CAROUSEL, 0, 0, 0, 0x0000001b, menuhandlerCoopBody },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Partner Model", 0, menuhandlerCoopPartnerModel },
+	{ MENUITEMTYPE_END },
+};
+
+/** On, as it starts: they look like the co-op partners. Choosing a head or a body turns it off. */
+static MenuItemHandlerResult menuhandlerCoopPartnerModel(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_GET) return !g_ModCoopPicked[g_MpPlayerNum & 3];
+	if (operation == MENUOP_SET) g_ModCoopPicked[g_MpPlayerNum & 3] = data->checkbox.value ? 0 : 1;
+
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCoopBody(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 me = g_MpPlayerNum & 3;
+
+	switch (operation) {
+	case MENUOP_SET:
+		if (!data->carousel.unk04) {
+			g_ModCoopHead[me] = mpGetMpheadnumByMpbodynum(data->carousel.value);
+		}
+
+		g_ModCoopBody[me] = data->carousel.value;
+		g_ModCoopPicked[me] = 1;
+		func0f0f139c(g_CoopCharacterItems, -0.4f);
+		break;
+	case MENUOP_CHECKPREFOCUSED:
+		mpCharacterBodyMenuHandler(operation, item, data, g_ModCoopBody[me], g_ModCoopHead[me], true);
+		return true;
+	case MENUOP_11:
+		coopCharacterShow();
+		return 0;
+	case MENUOP_21:
+		return 0;
+	}
+
+	return mpCharacterBodyMenuHandler(operation, item, data, g_ModCoopBody[me], g_ModCoopHead[me], true);
+}
+
+static MenuDialogHandlerResult menudialogCoopCharacter(s32 operation, struct menudialogdef *dialogdef, union handlerdata *data)
+{
+	if (operation == MENUOP_TICK && g_Menus[g_MpPlayerNum].curdialog
+			&& g_Menus[g_MpPlayerNum].curdialog->definition == dialogdef
+			&& g_Menus[g_MpPlayerNum].curdialog->focuseditem != &dialogdef->items[1]
+			&& g_Menus[g_MpPlayerNum].curdialog->focuseditem != &dialogdef->items[2]) {
+		union handlerdata data2;
+
+		menuhandlerCoopBody(MENUOP_11, &dialogdef->items[2], &data2);
+	}
+
+	return 0;
+}
+
+static struct menudialogdef g_CoopCharacterDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Player Model", g_CoopCharacterItems,
+	menudialogCoopCharacter, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_0002, NULL,
+};
+
+static struct menuitem g_CoopSetupItems[] = {
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Difficulty", 0, menuhandlerCombatMissionDifficulty },
+	{ MENUITEMTYPE_DROPDOWN, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Start", 0, menuhandlerGauntletStartMission },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Maps\n", 0, (void *)&g_GauntletMissionDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Gauntlet Difficulty\n", 0, (void *)&g_GauntletStartingDifficultyDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG, L_OPTIONS_213, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_CoopSetupDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Gauntlet Setup", g_CoopSetupItems,
+	NULL, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_SCROLLBAR, NULL,
+};
+
+static char *menutextCoopLeave(struct menuitem *item)
+{
+	return g_MpPlayerNum == 0 ? "Close the lobby\nfor everyone?\n" : "Leave co-op?\n";
+}
+
+static MenuItemHandlerResult menuhandlerCoopLeave(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		menuPopDialog();
+		menuPopDialog();
+	}
+
+	return 0;
+}
+
+static struct menuitem g_CoopLeaveItems[] = {
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING, (uintptr_t)&menutextCoopLeave, 0, NULL },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Leave\n", 0, menuhandlerCoopLeave },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Stay\n", 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_CoopLeaveDialog = {
+	MENUDIALOGTYPE_DANGER, (uintptr_t)"Leave", g_CoopLeaveItems, NULL, MENUDIALOGFLAG_LITERAL_TEXT, NULL,
+};
+
+/** A page too big for a part of the screen: all of it, for the player who opened it, while the others wait. */
+static MenuItemHandlerResult menuhandlerCoopWholeScreen(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		const s32 depth = g_Menus[g_MpPlayerNum].depth;
+
+		menuSetSoloPlayer(g_MpPlayerNum);
+		menuPushDialog(item->param == 0 ? &g_AchievementsDialog : item->param == 1 ? &g_PerfectRandomOptionsMenuDialog : &g_CoopSetupDialog);
+
+		if (g_Menus[g_MpPlayerNum].depth <= depth) {
+			menuSetSoloPlayer(-1);
+		}
+	}
+
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCoopControls(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	// player 1's are the ones they play solo with, in the main menu's options
+	if (operation == MENUOP_CHECKHIDDEN) return g_MpPlayerNum == 0;
+	if (operation == MENUOP_SET) menuPushDialog(&g_MpControlMenuDialog);
+
+	return 0;
+}
+
+static MenuItemHandlerResult menuhandlerCoopBest(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	return operation == MENUOP_CHECKHIDDEN && g_MpNumJoined > 2; // (no room for it in a quarter)
+}
+
+static char *menutextCoopBest(struct menuitem *item)
+{
+	static char text[48];
+
+	snprintf(text, sizeof(text), "Co-op high score: %d\n", g_ModCareerBestCoop);
+
+	return text;
+}
+
+extern s32 g_MenuSoloPlayer;
+
+/** Only on a player's own menu in the lobby: from Perfect Rogue Options, it is under Character Models. */
+static MenuItemHandlerResult menuhandlerCoopPlayerModel(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) return !modCoopLobbyIsOpen() || g_MenuSoloPlayer >= 0;
+	if (operation == MENUOP_SET) menuPushDialog(&g_CoopCharacterDialog);
+
+	return 0;
+}
+
+/** (The whole name is too wide for a quarter of the screen.) */
+static char *menutextGunsStartLoaded(struct menuitem *item)
+{
+	return modCoopLobbyIsOpen() && g_MenuSoloPlayer < 0 ? "Loaded Guns (Cheat)" : "Guns Start Loaded (Cheat)";
+}
+
+/**
+ * What is a player's own, their Gameplay Helpers included. Who joins starts here
+ * (modCoopLobbyJoined()); START is still the way to Ready. Perfect Rogue Options
+ * opens it too.
+ */
+static char *menutextPlayerOptionsTitle(struct menuitem *item)
+{
+	static char text[MAX_PLAYERS][24];
+	const s32 me = g_MpPlayerNum & 3;
+
+	snprintf(text[me], sizeof(text[me]), "Player %d Options\n", me + 1);
+
+	return text[me];
+}
+
+// (no separators: it only just fits in a quarter of the screen)
+static struct menuitem g_CoopPlayerOptionsItems[] = {
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Player Model\n", 0, menuhandlerCoopPlayerModel },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Controls\n", 0, menuhandlerCoopControls },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Objective Path", 0, menuhandlerOwnGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 1, 0, (uintptr_t)&menutextGunsStartLoaded, 0, menuhandlerOwnGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 2, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Highlight Allies", 0, menuhandlerOwnGameplayHelper },
+	{ MENUITEMTYPE_CHECKBOX, 3, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Highlight Objectives", 0, menuhandlerOwnGameplayHelper },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_CLOSESDIALOG | MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Done\n", 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_CoopPlayerOptionsDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)&menutextPlayerOptionsTitle, g_CoopPlayerOptionsItems,
+	NULL, 0, NULL,
+};
+
+static struct menuitem g_CoopLobbyItems[] = {
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Ready\n", 0, (void *)&g_MpReadyMenuDialog },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Player Options\n", 0, (void *)&g_CoopPlayerOptionsDialog },
+	{ MENUITEMTYPE_SELECTABLE, 2, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Gauntlet Setup\n", 0, menuhandlerCoopWholeScreen },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Achievements\n", 0, menuhandlerCoopWholeScreen },
+	{ MENUITEMTYPE_SELECTABLE, 1, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Rogue Options\n", 0, menuhandlerCoopWholeScreen },
+	{ MENUITEMTYPE_CHECKBOX, 0, MENUITEMFLAG_LITERAL_TEXT, (uintptr_t)"Player 1 on keyboard", 0, menuhandlerPlayer1Keyboard },
+	{ MENUITEMTYPE_SELECTABLE, 0, MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Leave\n", 0, (void *)&g_CoopLeaveDialog },
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT, (uintptr_t)&menutextCoopBest, 0, menuhandlerCoopBest },
+	{ MENUITEMTYPE_END },
+};
+
+/** B asks before it leaves. */
+static MenuDialogHandlerResult menudialogCoopLobby(s32 operation, struct menudialogdef *dialogdef, union handlerdata *data)
+{
+	if (operation == MENUOP_TICK && g_Menus[g_MpPlayerNum].curdialog
+			&& g_Menus[g_MpPlayerNum].curdialog->definition == dialogdef && data->dialog2.inputs->back) {
+		data->dialog2.inputs->back = false;
+		menuPushDialog(&g_CoopLeaveDialog);
+	}
+
+	return 0;
+}
+
+struct menudialogdef g_CoopLobbyDialog = {
+	MENUDIALOGTYPE_DEFAULT, (uintptr_t)"Perfect Rogue", g_CoopLobbyItems,
+	menudialogCoopLobby, MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_SCROLLBAR, NULL,
 };

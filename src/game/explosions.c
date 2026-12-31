@@ -1,5 +1,6 @@
 #include <ultra64.h>
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/modoptions.h"
 #include "constants.h"
 #ifdef PD_PHYSICS
@@ -340,6 +341,12 @@ bool explosionCreate(struct prop *sourceprop, struct coord *exppos, RoomNum *exp
 
 	if (exp) {
 		struct prop *expprop = propAllocate();
+
+#ifndef PLATFORM_N64
+		if (expprop == NULL) {
+			return false; // MOD: no prop left for it: there is no explosion, and whoever asked is told so
+		}
+#endif
 
 		if (type != EXPLOSIONTYPE_16 && type != EXPLOSIONTYPE_BULLETHOLE) {
 			g_ExplosionShakeTotalTimer = SHAKE_TIME;
@@ -1088,6 +1095,10 @@ void explosionInflictDamage(struct prop *expprop)
 						if (ownerchr) {
 							ownerprop = ownerchr->prop;
 						}
+					} else if (modCoopIsOn()) {
+						if (exp->owner >= 0 && exp->owner < PLAYERCOUNT()) {
+							ownerprop = g_Vars.players[exp->owner]->prop;
+						}
 					} else if (exp->owner == g_Vars.bondplayernum) {
 						ownerprop = g_Vars.bond->prop;
 					} else if (g_Vars.coopplayernum >= 0 && exp->owner == g_Vars.coopplayernum) {
@@ -1331,6 +1342,8 @@ u32 explosionTick(struct prop *prop)
 
 			if (g_Vars.normmplayerisrunning) {
 				chr = mpGetChrFromPlayerIndex(exp->owner);
+			} else if (modCoopIsOn() && exp->owner >= 0 && exp->owner < PLAYERCOUNT()) {
+				chr = g_Vars.players[exp->owner]->prop->chr;
 			} else if (g_Vars.antiplayernum >= 0 && exp->owner == g_Vars.antiplayernum) {
 				chr = g_Vars.anti->prop->chr;
 			} else if (g_Vars.coopplayernum >= 0 && exp->owner == g_Vars.coopplayernum) {

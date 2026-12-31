@@ -35,6 +35,7 @@ _Static_assert(CUSTOMMODEL_FIRST + CUSTOMMODEL_MAX <= MODHEADS_FIRST, "Body and 
 #include <stdarg.h>
 #include <stdio.h>
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/modrun.h"
 #include "game/modspawnedit.h"
 #include "game/mplayer/mplayer.h"
@@ -644,7 +645,8 @@ struct modrandomcivilian {
 };
 static struct modrandomcivilian g_ModRandomCivilians[MODRANDOM_CIVILIAN_SLOTS]; // the last MODRANDOM_PURGE_SLOTS are the purge's
 static s32 g_ModRandomCivilianSpawn60;
-static s32 g_ModRandomArmCivsNext;
+static s32 g_ModRandomArmCivsNext; // armed civilians still to arrive (Riot Button)
+static s32 g_ModRandomArmCivsGot;
 static s32 g_ModRandomArmCivsRetry60;
 static s32 g_ModRandomArmCivsUntil60;
 #ifndef PLATFORM_N64
@@ -757,7 +759,7 @@ bool modRandomIsOn(void)
 	return (g_ModRandomArmed || modRunIsOn())
 		&& !modSpawnEditIsOn() // the Spawn Customizer loads a map with nothing dealt
 		&& !g_Vars.normmplayerisrunning
-		&& !g_Vars.mplayerisrunning
+		&& (!g_Vars.mplayerisrunning || modCoopIsOn())
 		&& modRandomStageIsMission(g_Vars.stagenum);
 }
 
@@ -927,7 +929,7 @@ bool modRandomGetTargetLocatorPos(struct coord *pos, bool *pacify)
 
 s32 modRandomGetObjectiveTarget(void)
 {
-	s32 index = modRandomIsEndless() ? g_ModRandomDealt : 0;
+	s32 index = modRandomIsEndless() ? g_ModRandomDealt - 1 : 0; // (counted once dealt: the live one is the last)
 	s32 i;
 	if (modRandomSequential()) {
 		return !g_ModRandomRunOver && g_ModRandomTargets
@@ -1467,6 +1469,23 @@ bool modRandomIsPacifyTargetChr(s32 chrnum)
 		if (g_ModRandomTargets[i].chrnum == chrnum) return g_ModRandomTargets[i].pacify;
 	}
 	return false;
+}
+
+s32 modRandomObjectiveKind(s32 chrnum)
+{
+	if (chrnum < 0 || !g_ModRandomTargets || g_ModRandomRunOver) {
+		return 0;
+	}
+
+	for (s32 i = 0; i < g_ModRandomNumTargets; i++) {
+		const struct modrandomtarget *target = &g_ModRandomTargets[i];
+
+		if (target->chrnum == chrnum && target->spawned) {
+			return target->complete || target->killedbyplayer ? 0 : target->pacify ? 2 : 1;
+		}
+	}
+
+	return 0;
 }
 
 bool modRandomIsObjectiveChr(s32 chrnum)
@@ -2845,7 +2864,7 @@ static Gfx *modRandomDebugTag(Gfx *gdl, s32 x, s32 y, char *text, u32 colour)
  */
 static Gfx *modRandomDebugSeeHunters(Gfx *gdl)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	Mtxf *mtx = camGetWorldToScreenMtxf();
 	const f32 vl = (f32)viGetViewLeft();
 	const f32 vt = (f32)viGetViewTop();
@@ -2855,6 +2874,8 @@ static Gfx *modRandomDebugSeeHunters(Gfx *gdl)
 	const f32 cy = vt + hh;
 	const f32 mx = 70.0f, my = 18.0f;
 	s32 i;
+
+	player = g_Vars.currentplayer;
 
 	if (!g_ModRandomDebugSeeHunters || !player || !player->prop || player->isdead || !mtx || hw <= mx || hh <= my) {
 		return gdl;
@@ -2944,7 +2965,7 @@ static Gfx *modDecalPlayRender(Gfx *gdl)
 	s32 i, living = 0, distant = 0;
 	s32 active, stiff, asleep;
 
-	if (!g_DecalPlay || lvIsPaused()) {
+	if (!g_DecalPlay || modCoopIsPaused()) {
 		return gdl;
 	}
 
@@ -3020,7 +3041,7 @@ Gfx *modRandomDebugRender(Gfx *gdl)
 		return modDecalPlayRender(gdl); // --decals-play: its own counters
 	}
 
-	if ((!g_ModRandomDebug && !showstates && !g_ModRandomDebugSeeHunters) || !modRandomIsOn() || lvIsPaused()) {
+	if ((!g_ModRandomDebug && !showstates && !g_ModRandomDebugSeeHunters) || !modRandomIsOn() || modCoopIsPaused()) {
 		return gdl;
 	}
 
@@ -3031,7 +3052,7 @@ Gfx *modRandomDebugRender(Gfx *gdl)
 
 	// HUD text is drawn in the HUD's aspect mode (left-aligned); without it the
 	// glyphs are stretched across the whole screen width and come out as blobs
-	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeL);
+	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(false));
 
 	// and bracketed by the text begin/end calls every HUD text routine makes:
 	// they set up the render state that makes glyphs crisp
@@ -4194,6 +4215,7 @@ void modRandomRoll(s32 stagenum)
 	}
 	g_ModRandomCivilianSpawn60 = 0;
 	g_ModRandomArmCivsUntil60 = 0;
+	g_ModRandomArmCivsNext = g_ModRandomArmCivsGot = 0;
 	g_ModRandomCivilianWaypoints = -1;
 #ifndef PLATFORM_N64
 	g_ModRandomPlanned = false;
@@ -4247,9 +4269,12 @@ void modRandomRoll(s32 stagenum)
 
 	// A run's hop is dealt from the run's seed rather than the menu's, so that
 	// a run written down deals the same rooms with the same guns in them.
-	g_ModRandomSeed = modRunIsOn()
+	// A generated level's mission is dealt from the level's own seed, which
+	// levelgenStart() gave the arena mission: the options' seed is back to
+	// what it was by the time the stage loads.
+	g_ModRandomSeed = modRunIsOn() || (modRunIsArenaMission() && levelgenIsStage(stagenum) && modRunGetSeed())
 		? modRunGetSeed()
-		: (g_ModOptions.randomseed ? (u32)g_ModOptions.randomseed : rngRandom());
+		: (g_ModOptions.randomseed ? g_ModOptions.randomseed : rngRandom());
 
 	// A kept seed keeps the generator it was dealt by; a fresh mission every
 	// time has nothing to keep and takes the newest. Otherwise a config
@@ -4489,10 +4514,20 @@ static void modRandomTickEndless(void);
 
 #define MODRANDOM_ALLY_HEALTH_MULTIPLIER 5.0f // Allies take 20% of normal damage relative to their health.
 
+static s32 g_ModRandomCaller; // the player whose friends are being spawned (Friend Phone, Maian Backup, Skedar Swarm)
+
+/** Who called friends come to: the caller, or another player if they have died since. */
+static struct player *modRandomCaller(void)
+{
+	struct player *player = modCoopIsOn() && g_ModRandomCaller < PLAYERCOUNT() ? g_Vars.players[g_ModRandomCaller] : NULL;
+
+	return player && player->prop && !player->isdead ? player : modCoopLead();
+}
+
 /** Spawn the rolled buddies around the player after the randomized start. */
 static s32 modRandomSpawnAlliesAt(s32 count, bool atplayer, struct coord *where, RoomNum room)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = g_ModRandomMarkPhone ? modRandomCaller() : modCoopLead();
 	struct coord pos;
 	RoomNum rooms[8];
 	f32 angle;
@@ -4805,14 +4840,14 @@ static void modRandomRestoreTargetVisibility(struct chrdata *chr)
 
 static void modRandomTickTargetRescue(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	struct modrandomtarget *target;
 	struct chrdata *chr;
 	s32 now = g_Vars.lvframe60;
 
 	if (!player || !player->prop || g_Vars.currentplayer != player || player->isdead
 			|| player->mpmenuon || player->dostartnewlife || g_ModRandomSpawnPending
-			|| g_InCutscene || lvIsPaused()) return;
+			|| g_InCutscene || modCoopIsPaused()) return;
 
 	target = modRandomGetRescueTarget();
 	if (!target) return;
@@ -4843,10 +4878,10 @@ static void modRandomTickTargetRescue(void)
 		target->needsRescue = false;
 		target->blockedSince60 = 0;
 		modRandomUseTargetLocator();
-		hudmsgCreateWithFlags("Objective target relocated.\n", HUDMSGTYPE_EVENT,
+		modCoopMessageAll("Objective target relocated.\n", HUDMSGTYPE_EVENT,
 				HUDMSGFLAG_OBJECTIVE | HUDMSGFLAG_ALLOWDUPES);
 	} else if (target->relocateRequested) {
-		hudmsgCreateWithFlags("No safe spot nearby. Move and try again.\n", HUDMSGTYPE_EVENT,
+		modCoopMessageAll("No safe spot nearby. Move and try again.\n", HUDMSGTYPE_EVENT,
 				HUDMSGFLAG_OBJECTIVE | HUDMSGFLAG_ALLOWDUPES);
 	}
 
@@ -4908,15 +4943,15 @@ static bool modRandomIsInvader(struct chrdata *chr)
 	return false;
 }
 
-void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
+static void modRandomNoteChrDeath(struct chrdata *chr, s32 playernum)
 {
 	s32 i;
 	if (!modRandomSequential() || g_ModRandomRunOver || !chr) return;
-	if (playernum == g_Vars.bondplayernum && (chr->hidden2 & CHRH2FLAG_ASSASSINCLOAK)
+	if (modCoopIsPlayerNum(playernum) && (chr->hidden2 & CHRH2FLAG_ASSASSINCLOAK)
 			&& (chr->hidden & CHRHFLAG_CLOAKED)) {
 		modCareerCloakReward();
 	}
-	if (playernum == g_Vars.bondplayernum) {
+	if (modCoopIsPlayerNum(playernum)) {
 		if (chr->hidden2 & CHRH2FLAG_BLONDREVENGE) {
 			modCareerBlondReward(); // the Devastator, next map
 		} else if (modRandomIsInvader(chr)) {
@@ -4927,36 +4962,32 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 		}
 	}
 	if (g_ModRandomAlienWarActive && g_ModRandomAlienFaction == 0
-			&& chr->team == MODEVENT_TEAM_MAIAN && playernum == g_Vars.bondplayernum) {
+			&& chr->team == MODEVENT_TEAM_MAIAN && modCoopIsPlayerNum(playernum)) {
 		s32 j;
 		g_ModRandomAlienFaction = 2; // killing Maians sides the player with the Skedar
 		g_ModRandomAlienNextBoss60 = g_Vars.lvframe60 + TICKS(15 * 60);
-		hudmsgCreateWithFlags("You join the Skedar!\n", HUDMSGTYPE_EVENT,
+		modCoopMessageAll("You join the Skedar!\n", HUDMSGTYPE_EVENT,
 				HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
-		if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-			g_Vars.bond->prop->chr->team = (g_ModRandomAlienPlayerTeam & ~(MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR)) | TEAM_ALLY | MODEVENT_TEAM_TERROR;
-		}
+		modCoopAddTeam(0, (g_ModRandomAlienPlayerTeam & ~(MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR)) | TEAM_ALLY | MODEVENT_TEAM_TERROR);
 		for (j = 0; j < chrsGetNumSlots(); j++) if (g_ChrSlots[j].chrnum >= 0 && g_ChrSlots[j].team == MODEVENT_TEAM_MAIAN && !chrIsDead(&g_ChrSlots[j])) {
-			g_ChrSlots[j].target = g_Vars.bond->prop - g_Vars.props; // (an index into g_Vars.props, not a chrnum) g_ChrSlots[j].alertness = 100;
+			g_ChrSlots[j].target = modCoopLead()->prop - g_Vars.props; // (an index into g_Vars.props, not a chrnum) g_ChrSlots[j].alertness = 100;
 			g_ChrSlots[j].ailist = ailistFindById(GAILIST_SEARCH_FOR_PLAYER); g_ChrSlots[j].aioffset = 0;
 		}
 	} else if (g_ModRandomAlienWarActive && g_ModRandomAlienFaction == 0
-			&& chr->team == MODEVENT_TEAM_TERROR && playernum == g_Vars.bondplayernum) {
+			&& chr->team == MODEVENT_TEAM_TERROR && modCoopIsPlayerNum(playernum)) {
 		s32 j;
 		g_ModRandomAlienFaction = 1; // killing Skedar sides the player with the Maians
 		g_ModRandomAlienNextBoss60 = g_Vars.lvframe60 + TICKS(15 * 60);
-		hudmsgCreateWithFlags("You join the Maians!\n", HUDMSGTYPE_EVENT,
+		modCoopMessageAll("You join the Maians!\n", HUDMSGTYPE_EVENT,
 				HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
-		if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-			g_Vars.bond->prop->chr->team = (g_ModRandomAlienPlayerTeam & ~(MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR)) | TEAM_ALLY | MODEVENT_TEAM_MAIAN;
-		}
+		modCoopAddTeam(0, (g_ModRandomAlienPlayerTeam & ~(MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR)) | TEAM_ALLY | MODEVENT_TEAM_MAIAN);
 		for (j = 0; j < chrsGetNumSlots(); j++) if (g_ChrSlots[j].chrnum >= 0 && g_ChrSlots[j].team == MODEVENT_TEAM_TERROR && !chrIsDead(&g_ChrSlots[j])) {
-			g_ChrSlots[j].target = g_Vars.bond->prop - g_Vars.props; // (an index into g_Vars.props, not a chrnum) g_ChrSlots[j].alertness = 100;
+			g_ChrSlots[j].target = modCoopLead()->prop - g_Vars.props; // (an index into g_Vars.props, not a chrnum) g_ChrSlots[j].alertness = 100;
 			g_ChrSlots[j].ailist = ailistFindById(GAILIST_SEARCH_FOR_PLAYER); g_ChrSlots[j].aioffset = 0;
 		}
 	}
 	if (g_ModRandomAlienWarActive && (chr->chrnum == g_ModRandomAlienKing || chr->chrnum == g_ModRandomAlienElvis)) {
-		if (playernum == g_Vars.bondplayernum) {
+		if (modCoopIsPlayerNum(playernum)) {
 			playerAddBonusShield(0.5f);
 			hudmsgCreateWithFlags("Alien boss killed: +50% shield\n", HUDMSGTYPE_DEFAULT,
 					HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
@@ -5016,7 +5047,7 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 		if (g_ModRandomPurgeOn) {
 			// the purge: no punishment guards while it lasts; a kill of the
 			// player's own is worth half a shield
-			if (playernum == g_Vars.bondplayernum) {
+			if (modCoopIsPlayerNum(playernum)) {
 				const f32 gain = 0.5f; // (the doubled civilian shield does not apply to the purge)
 				char text[40];
 
@@ -5024,19 +5055,36 @@ void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
 				snprintf(text, sizeof(text), "Purge: +%d%% shield\n", (s32)(gain * 100.0f + 0.5f));
 				hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 			}
-		} else if (playernum == g_Vars.bondplayernum) {
+		} else if (modCoopIsPlayerNum(playernum)) {
 			// Give the player's civilian kill an in-world voice reaction as well
 			// as the punishment wave.
-			if (g_Vars.bond && g_Vars.bond->prop) {
-				psCreate(NULL, g_Vars.bond->prop, MP3_M1_BE_CAREFUL, -1, -1,
+			if (g_Vars.players[playernum] && g_Vars.players[playernum]->prop) {
+				psCreate(NULL, g_Vars.players[playernum]->prop, MP3_M1_BE_CAREFUL, -1, -1,
 					0, 0, PSTYPE_CHRTALK, NULL, -1, NULL, -1, -1, -1, -1);
 			}
 			// the big banner, in the event colour
 			hudmsgCreateWithFlags("Punishment inbound\n", HUDMSGTYPE_EVENT,
 					HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
-			modAlarmStartCivilianPunishment();
+			modAlarmStartCivilianPunishment(playernum);
 		}
 		return;
+	}
+}
+
+/** A death, and the player who caused it (-1 for none). What a kill earns goes to that player, whoever's turn it is. */
+void modRandomOnChrDeath(struct chrdata *chr, s32 playernum)
+{
+	const s32 prevplayernum = g_Vars.currentplayernum;
+	const bool other = modCoopIsOn() && modCoopIsPlayerNum(playernum) && playernum != prevplayernum;
+
+	if (other) {
+		setCurrentPlayerNum(playernum);
+	}
+
+	modRandomNoteChrDeath(chr, playernum);
+
+	if (other) {
+		setCurrentPlayerNum(prevplayernum);
 	}
 }
 
@@ -5200,11 +5248,11 @@ static bool modRandomCivilianTryEscapePads(struct chrdata *chr,
 		// The first two passes (minimum > 0) keep civilians from running at the
 		// player: the pad must not be nearer the player than the civilian is,
 		// nor lie in the player's direction (within about 70 degrees)
-		if (minimum > 0.0f && g_Vars.bond && g_Vars.bond->prop) {
-			const f32 px = g_Vars.bond->prop->pos.x - chr->prop->pos.x;
-			const f32 pz = g_Vars.bond->prop->pos.z - chr->prop->pos.z;
-			const f32 qx = pad.pos.x - g_Vars.bond->prop->pos.x;
-			const f32 qz = pad.pos.z - g_Vars.bond->prop->pos.z;
+		if (minimum > 0.0f && modCoopLead() && modCoopLead()->prop) {
+			const f32 px = modCoopLead()->prop->pos.x - chr->prop->pos.x;
+			const f32 pz = modCoopLead()->prop->pos.z - chr->prop->pos.z;
+			const f32 qx = pad.pos.x - modCoopLead()->prop->pos.x;
+			const f32 qz = pad.pos.z - modCoopLead()->prop->pos.z;
 			const f32 pl = sqrtf(px * px + pz * pz);
 			const f32 dl = sqrtf(dx * dx + dz * dz);
 
@@ -5255,8 +5303,8 @@ static void modRandomTickCivilians(void)
 	struct waypoint *waypoints = g_StageSetup.waypoints;
 	struct player *player = g_Vars.currentplayer;
 	s32 i;
-	if (!modRandomSequential() || g_ModRandomRunOver || g_InCutscene || lvIsPaused()
-			|| player != g_Vars.bond || !player || !player->prop || player->isdead
+	if (!modRandomSequential() || g_ModRandomRunOver || g_InCutscene || modCoopIsPaused()
+			|| player != modCoopLead() || !player || !player->prop || player->isdead
 			|| player->dostartnewlife || g_ModRandomSpawnPending || !waypoints) return;
 	if (g_ModRandomCivilianWaypoints < 0) {
 		g_ModRandomCivilianWaypoints = 0;
@@ -5672,7 +5720,7 @@ static void modRandomStartEveryoneHatesYou(void)
 {
 	if (g_ModRandomHated) return;
 	g_ModRandomHated = true;
-	hudmsgCreateWithFlags("Objective Failed, Everyone Hates You\n", HUDMSGTYPE_EVENT,
+	modCoopMessageAll("Objective Failed, Everyone Hates You\n", HUDMSGTYPE_EVENT,
 			HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
 	modAlarmQueueHateWave(MODRANDOM_HATE_WAVE_COUNT, TICKS(MODRANDOM_HATE_WAVE_TICKS));
 	sysLogPrintf(0, "randomizer: pacify target killed - everyone hates the player");
@@ -5720,7 +5768,7 @@ static const f32 g_ModRandomTargetSpacingV22[] = { 4500.0f, 3500.0f, 2500.0f, 18
 
 static void modRandomFacePlayerWhileWaiting(struct modrandomtarget *target, struct chrdata *chr)
 {
-	struct prop *player = g_Vars.bond->prop;
+	struct prop *player = chr->prop ? modCoopNearest(&chr->prop->pos)->prop : NULL;
 	if (!player || !chr->prop || !chr->model || chr->actiontype != ACT_STAND
 			|| chr->act_stand.prestand || chr->act_stand.flags
 			|| chr->ailist != ailistFindById(GAILIST_ROGUE_OBJECTIVE_WAIT)
@@ -5798,7 +5846,7 @@ static bool modRandomPadUsedByEarlier(const struct modrandomtarget *target, s32 
 
 static struct prop *modRandomSpawnRoundTarget(struct modrandomtarget *target, f32 minGapSquared, f32 maxGapSquared, bool authored)
 {
-	const struct coord *playerpos = &g_Vars.bond->prop->pos;
+	const struct coord *playerpos = &modCoopLead()->prop->pos;
 	s32 count = g_ModRandomNumTargets + g_ModRandomLists.numchrs;
 #ifndef PLATFORM_N64
 	s32 start = 0;
@@ -6226,7 +6274,7 @@ static void modRandomPlanObjectives(void)
 	g_ModRandomPlanPoolCount = 0;
 	g_ModRandomPlanToppedUp = false;
 
-	if (!wps || !g_ModRandomReached || !g_PadsFile || !g_Vars.bond || !g_Vars.bond->prop
+	if (!wps || !g_ModRandomReached || !g_PadsFile || !modCoopLead() || !modCoopLead()->prop
 			|| g_ModRandomNumTargets <= 0 || customLevelsIsMeridian(mainGetStageNum())) {
 		return;
 	}
@@ -6243,7 +6291,7 @@ static void modRandomPlanObjectives(void)
 		return;
 	}
 
-	start = g_Vars.bond->prop->pos;
+	start = modCoopLead()->prop->pos;
 	cands = malloc(MODRANDOM_PLAN_MAXPOOL * sizeof(*cands));
 	pos = malloc(num * sizeof(*pos));
 	dist = malloc((MODRANDOM_PLAN_MAXCANDS + 1) * (size_t)num * sizeof(*dist));
@@ -6343,7 +6391,7 @@ static void modRandomPlanObjectives(void)
 			}
 		}
 
-		startrooms[0] = g_Vars.bond->prop->rooms[0];
+		startrooms[0] = modCoopLead()->prop->rooms[0];
 		startrooms[1] = -1;
 		startwp = waypointFindClosestToPos(&start, startrooms);
 
@@ -6872,7 +6920,7 @@ static bool modRandomObjectiveSanity(const struct modrandomtarget *target, struc
 	f32 dx, dz;
 	s32 count;
 
-	if (!prop || !g_Vars.bond || !g_Vars.bond->prop || !g_StageSetup.waypoints || !g_StageSetup.waygroups
+	if (!prop || !modCoopLead() || !modCoopLead()->prop || !g_StageSetup.waypoints || !g_StageSetup.waygroups
 			|| customLevelsIsMeridian(mainGetStageNum())) {
 		return true; // nothing to check against
 	}
@@ -6898,7 +6946,7 @@ static bool modRandomObjectiveSanity(const struct modrandomtarget *target, struc
 		return false;
 	}
 
-	from = waypointFindClosestToPos(&g_Vars.bond->prop->pos, g_Vars.bond->prop->rooms);
+	from = waypointFindClosestToPos(&modCoopLead()->prop->pos, modCoopLead()->prop->rooms);
 
 	if (!from || from == to) {
 		return true;
@@ -6933,7 +6981,7 @@ static void modRandomDiscardProp(struct prop *prop)
  */
 static s32 modRandomPickReplacementPad(const struct modrandomtarget *target, s32 failedpad)
 {
-	const struct coord *playerpos = &g_Vars.bond->prop->pos;
+	const struct coord *playerpos = &modCoopLead()->prop->pos;
 	struct pad failed;
 	s32 best = -1;
 	f32 bestd = 1e30f;
@@ -7020,7 +7068,7 @@ static void modRandomRejectObjectivePad(struct modrandomtarget *target, s32 padn
 static struct prop *modRandomSpawnPlannedTarget(struct modrandomtarget *target, bool *blocked)
 {
 	const s32 padnum = target->plannedpad;
-	const struct coord *playerpos = &g_Vars.bond->prop->pos;
+	const struct coord *playerpos = &modCoopLead()->prop->pos;
 	struct pad candidate;
 	struct prop *prop;
 	bool authored;
@@ -7116,7 +7164,7 @@ void modRandomObjectiveTestRendered(struct chrdata *chr)
 
 static void modRandomObjectiveTestTick(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	struct chrdata *chr = chrFindByLiteralId(modRandomGetObjectiveTarget());
 
 	if (g_ModRandomObjectiveTestFrames >= 10) {
@@ -7195,9 +7243,9 @@ static void modRandomWatchActiveTarget(struct modrandomtarget *target, struct ch
 		}
 	}
 
-	if (logs < 40 && g_Vars.lvframe60 - lastlog60 >= TICKS(300) && g_Vars.bond && g_Vars.bond->prop) {
-		const f32 dx = chr->prop->pos.x - g_Vars.bond->prop->pos.x;
-		const f32 dz = chr->prop->pos.z - g_Vars.bond->prop->pos.z;
+	if (logs < 40 && g_Vars.lvframe60 - lastlog60 >= TICKS(300) && modCoopLead() && modCoopLead()->prop) {
+		const f32 dx = chr->prop->pos.x - modCoopLead()->prop->pos.x;
+		const f32 dz = chr->prop->pos.z - modCoopLead()->prop->pos.z;
 		lastlog60 = g_Vars.lvframe60;
 		logs++;
 		{
@@ -7222,7 +7270,7 @@ static void modRandomWatchActiveTarget(struct modrandomtarget *target, struct ch
 			sysLogPrintf(0, "randomizer: target %d where: floor %.0f (room %d, flags %04x), her y %.0f, rooms %d %d %d, player room %d y %.0f, player flags %08x",
 					g_ModRandomCleared + 1, floor, floorroom, fflags, chr->prop->pos.y,
 					chr->prop->rooms[0], chr->prop->rooms[1], chr->prop->rooms[2],
-					g_Vars.bond->prop->rooms[0], g_Vars.bond->prop->pos.y, (u32)g_Vars.bond->prop->flags);
+					modCoopLead()->prop->rooms[0], modCoopLead()->prop->pos.y, (u32)modCoopLead()->prop->flags);
 		}
 		sysLogPrintf(0, "randomizer: target %d watch: chr %d at %.0f %.0f %.0f room %d, %.0f from the player, enabled %d, chrflags %08x, hidden %08x, action %d, fadealpha %d, cloak %d/%d, onscreen flags %08x, model %s",
 				g_ModRandomCleared + 1, chr->chrnum, chr->prop->pos.x, chr->prop->pos.y, chr->prop->pos.z,
@@ -7238,7 +7286,7 @@ static void modRandomTickRounds(void)
 	struct modrandomtarget *target;
 	struct chrdata *chr;
 	if (!modRandomSequential() || !g_ModRandomNumTargets || g_ModRandomRunOver || g_ModRandomAlienWarActive
-			|| g_InCutscene || lvIsPaused() || g_Vars.currentplayer != g_Vars.bond
+			|| g_InCutscene || modCoopIsPaused() || g_Vars.currentplayer != modCoopLead()
 			|| g_Vars.currentplayer->isdead || g_Vars.currentplayer->dostartnewlife
 			|| g_ModRandomSpawnPending || g_Vars.lvframenum < 2) return;
 	modRandomCaptureRoundGuards();
@@ -7555,11 +7603,11 @@ static bool modRandomClimaxPickZone(s32 attempt, const s32 *failedPads)
 	s32 best = -1;
 	s32 tries;
 
-	if (!g_PadsFile || g_PadsFile->numpads <= 0 || !g_ModRandomReached || !g_Vars.bond || !g_Vars.bond->prop) {
+	if (!g_PadsFile || g_PadsFile->numpads <= 0 || !g_ModRandomReached || !modCoopLead() || !modCoopLead()->prop) {
 		return false;
 	}
 
-	from = g_Vars.bond->prop->pos;
+	from = modCoopLead()->prop->pos;
 	modRandomOpen(&rng, 0x434c4d58, attempt);
 
 	s32 candidates = 200;
@@ -7733,7 +7781,7 @@ static void modRandomClimaxWave(s32 wave)
 
 	// friends arrive at the zone itself
 	if (chrsGetNumFree() >= 4) {
-		RoomNum room = g_Vars.bond && g_Vars.bond->prop ? g_Vars.bond->prop->rooms[0] : 0;
+		RoomNum room = modCoopLead() && modCoopLead()->prop ? modCoopLead()->prop->rooms[0] : 0;
 		s32 zoneroom = -1;
 		s32 k;
 
@@ -7873,27 +7921,45 @@ static s32 modRandomClimaxArmCivilians(void)
 // guards and bodies by the time the phone is used, so a spawn can fail; the
 // request is kept and retried each tick (a failed spawn also marks a corpse to
 // be reaped, which frees a slot a moment later).
-static s32 g_ModRandomPhoneWanted;
-static s32 g_ModRandomPhoneGot;
-static s32 g_ModRandomPhoneTries;
-static s32 g_ModRandomAlienAllyWanted;
-static s32 g_ModRandomAlienAllyGot;
-static s32 g_ModRandomAlienAllyFaction;
-static s32 g_ModRandomAlienAllyTries;
+// Each player's calls are their own, and so are the Maians' and the Skedar's:
+// one made while another is still arriving no longer takes its place.
+struct modrandomcall {
+	s32 wanted;
+	s32 got;
+	s32 until60; // given up then: eight seconds from the call or the last one to arrive, at any frame rate
+};
+#define MODRANDOM_CALL_TICKS TICKS(8 * 60)
+static struct modrandomcall g_ModRandomPhoneCalls[MAX_PLAYERS];
+static struct modrandomcall g_ModRandomAlienCalls[MAX_PLAYERS][2]; // 0 Maian Backup, 1 Skedar Swarm
 
 // MOD: the allied Skedar swarm, claws only. The first few stay with the player;
 // the rest hunt the level's enemies (modRandomTickSwarmHunters).
 #define MODRANDOM_SWARM_SIZE      8
 #define MODRANDOM_SWARM_FOLLOWERS 3
 #define MODRANDOM_SWARM_LEASH     1500.0f // followers only go for enemies this near the player
-#define MODRANDOM_SWARM_MAXHUNTERS 24
+#define MODRANDOM_SWARM_MAXHUNTERS 64
 static s32 g_ModRandomSwarmHunters[MODRANDOM_SWARM_MAXHUNTERS];
-static bool g_ModRandomSwarmFollows[MODRANDOM_SWARM_MAXHUNTERS];
+static s8 g_ModRandomSwarmFollows[MODRANDOM_SWARM_MAXHUNTERS]; // the player followed + 1, 0: none
 static s32 g_ModRandomNumSwarmHunters;
+
+/** A friends' call's result, told to the player who made it. */
+static void modRandomTellCaller(s32 playernum, char *text)
+{
+	const s32 prevplayernum = g_Vars.currentplayernum;
+
+	if (modCoopIsOn() && playernum < PLAYERCOUNT()) {
+		setCurrentPlayerNum(playernum);
+	}
+
+	hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
+	setCurrentPlayerNum(prevplayernum);
+}
 
 void modRandomUseFriendPhone(void)
 {
-	if (g_ModRandomPhoneWanted > 0) {
+	struct modrandomcall *call = &g_ModRandomPhoneCalls[modCoopIsOn() ? g_Vars.currentplayernum : 0];
+
+	if (call->wanted > 0) {
 		hudmsgCreateWithFlags("Friend Phone: already calling\n", HUDMSGTYPE_DEFAULT,
 				HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		return;
@@ -7904,38 +7970,51 @@ void modRandomUseFriendPhone(void)
 		invRemoveItemByNum(WEAPON_TESTER);
 	}
 
-	g_ModRandomPhoneWanted = 3; // always three buddies
-	g_ModRandomPhoneGot = 0;
-	g_ModRandomPhoneTries = 0;
-	sysLogPrintf(0, "randomizer: friend phone used, %d wanted", g_ModRandomPhoneWanted);
+	call->wanted = 3; // always three buddies
+	call->got = 0;
+	call->until60 = g_Vars.lvframe60 + MODRANDOM_CALL_TICKS;
+	sysLogPrintf(0, "randomizer: friend phone used, %d wanted", call->wanted);
 }
 
 static void modRandomTickFriendPhone(void)
 {
 	char text[64];
 
-	if (g_ModRandomPhoneWanted <= 0 || !g_Vars.bond || g_Vars.currentplayer != g_Vars.bond || lvIsPaused()) {
+	if (!modCoopLead() || g_Vars.currentplayer != modCoopLead() || modCoopIsPaused()) {
 		return;
 	}
 
-	g_ModRandomMarkPhone = true;
-	g_ModRandomPhoneGot += modRandomSpawnAllies(1);
-	g_ModRandomMarkPhone = false;
-	g_ModRandomPhoneTries++;
+	for (s32 p = 0; p < MAX_PLAYERS; p++) {
+		struct modrandomcall *call = &g_ModRandomPhoneCalls[p];
 
-	if (g_ModRandomPhoneGot >= g_ModRandomPhoneWanted || g_ModRandomPhoneTries > 60 * 8) {
-		snprintf(text, sizeof(text), g_ModRandomPhoneGot ? "Friend Phone: %d partner%s on the way\n" : "Friend Phone: no one picked up\n",
-				g_ModRandomPhoneGot, g_ModRandomPhoneGot == 1 ? "" : "s");
-		hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
-		sysLogPrintf(0, "randomizer: friend phone: %d of %d after %d tries", g_ModRandomPhoneGot,
-				g_ModRandomPhoneWanted, g_ModRandomPhoneTries);
-		g_ModRandomPhoneWanted = 0;
+		if (call->wanted <= 0) {
+			continue;
+		}
+
+		g_ModRandomCaller = p;
+		g_ModRandomMarkPhone = true;
+		if (modRandomSpawnAllies(1)) {
+			call->got++;
+			call->until60 = g_Vars.lvframe60 + MODRANDOM_CALL_TICKS;
+		}
+		g_ModRandomMarkPhone = false;
+
+		if (call->got >= call->wanted || g_Vars.lvframe60 >= call->until60) {
+			if (call->got) {
+				snprintf(text, sizeof(text), "Friend Phone: %d partner%s on the way\n", call->got, call->got == 1 ? "" : "s");
+			} else {
+				snprintf(text, sizeof(text), "Friend Phone: no one picked up\n");
+			}
+			modRandomTellCaller(p, text);
+			sysLogPrintf(0, "randomizer: friend phone: %d of %d came", call->got, call->wanted);
+			call->wanted = 0;
+		}
 	}
 }
 
-static s32 modRandomSpawnAlienAllies(s32 count, s32 faction)
+static s32 modRandomSpawnAlienAllies(s32 count, s32 faction, s32 already)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modRandomCaller();
 	struct coord pos;
 	RoomNum rooms[8];
 	s32 spawned = 0, i;
@@ -7964,7 +8043,7 @@ static s32 modRandomSpawnAlienAllies(s32 count, s32 faction)
 			// MOD: nothing but claws. Each goes for the nearest enemy, the
 			// first few only for one near the player
 			if (g_ModRandomNumSwarmHunters < MODRANDOM_SWARM_MAXHUNTERS) {
-				g_ModRandomSwarmFollows[g_ModRandomNumSwarmHunters] = g_ModRandomAlienAllyGot + spawned < MODRANDOM_SWARM_FOLLOWERS;
+				g_ModRandomSwarmFollows[g_ModRandomNumSwarmHunters] = already + spawned < MODRANDOM_SWARM_FOLLOWERS ? g_ModRandomCaller + 1 : 0;
 				g_ModRandomSwarmHunters[g_ModRandomNumSwarmHunters++] = prop->chr->chrnum;
 				prop->chr->flags |= CHRFLAG0_AIVSAI;
 				prop->chr->chrflags |= CHRCFLAG_NOFRIENDLYFIRE | CHRCFLAG_PUSHABLE;
@@ -7984,22 +8063,31 @@ static s32 modRandomSpawnAlienAllies(s32 count, s32 faction)
 
 static void modRandomTickAlienAllies(void)
 {
-	if (g_ModRandomAlienAllyWanted <= 0 || !g_Vars.bond || g_Vars.currentplayer != g_Vars.bond || lvIsPaused()) return;
-	g_ModRandomAlienAllyGot += modRandomSpawnAlienAllies(1, g_ModRandomAlienAllyFaction);
-	g_ModRandomAlienAllyTries++;
-	if (g_ModRandomAlienAllyGot >= g_ModRandomAlienAllyWanted || g_ModRandomAlienAllyTries > TICKS(8 * 60)) {
-		char text[80];
-		snprintf(text, sizeof(text), g_ModRandomAlienAllyFaction == 1 ? "Maian Backup: %d of %d joined you\n" : "Skedar Swarm: %d of %d joined you\n",
-				g_ModRandomAlienAllyGot, g_ModRandomAlienAllyWanted);
-		hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
-		g_ModRandomAlienAllyWanted = 0;
+	if (!modCoopLead() || g_Vars.currentplayer != modCoopLead() || modCoopIsPaused()) return;
+	for (s32 p = 0; p < MAX_PLAYERS; p++) {
+		for (s32 f = 0; f < 2; f++) {
+			struct modrandomcall *call = &g_ModRandomAlienCalls[p][f];
+
+			if (call->wanted <= 0) continue;
+			g_ModRandomCaller = p;
+			if (modRandomSpawnAlienAllies(1, f + 1, call->got)) {
+				call->got++;
+				call->until60 = g_Vars.lvframe60 + MODRANDOM_CALL_TICKS;
+			}
+			if (call->got >= call->wanted || g_Vars.lvframe60 >= call->until60) {
+				char text[80];
+				snprintf(text, sizeof(text), "%s: %d of %d joined you\n", f == 0 ? "Maian Backup" : "Skedar Swarm", call->got, call->wanted);
+				modRandomTellCaller(p, text);
+				call->wanted = 0;
+			}
+		}
 	}
 }
 
 void modRandomUseArmCivs(void)
 {
 	modRandomClimaxArmCivilians();
-	g_ModRandomArmCivsNext = MODRANDOM_BASE_CIVILIANS;
+	g_ModRandomArmCivsNext += MODRANDOM_ARM_CIVS_EXTRA;
 	g_ModRandomArmCivsRetry60 = g_Vars.lvframe60;
 	g_ModRandomArmCivsUntil60 = g_Vars.lvframe60 + TICKS(15 * 60);
 
@@ -8013,19 +8101,30 @@ static s32 modRandomEventCountWaypoints(void);
 
 static void modRandomTickArmedCivArrivals(void)
 {
-	if (!g_ModRandomArmCivsUntil60 || g_ModRandomRunOver || !g_Vars.bond
-			|| g_Vars.currentplayer != g_Vars.bond || g_Vars.bond->isdead || lvIsPaused()
+	if (!g_ModRandomArmCivsUntil60 || g_ModRandomRunOver || !modCoopLead()
+			|| g_Vars.currentplayer != modCoopLead() || modCoopLead()->isdead || modCoopIsPaused()
 			|| g_InCutscene || g_Vars.lvframe60 < g_ModRandomArmCivsRetry60) return;
 
-	if (g_ModRandomArmCivsNext >= MODRANDOM_MAX_CIVILIANS
-			|| g_Vars.lvframe60 >= g_ModRandomArmCivsUntil60) {
+	// A slot for the next: one never used, or one whose civilian is dead or gone
+	s32 slot = -1;
+
+	for (s32 i = MODRANDOM_BASE_CIVILIANS; i < MODRANDOM_MAX_CIVILIANS && slot < 0; i++) {
+		const struct modrandomcivilian *c = &g_ModRandomCivilians[i];
+
+		if (c->chrnum < 0 || c->dead || !chrFindByLiteralId(c->chrnum)) slot = i;
+	}
+
+	if (g_ModRandomArmCivsNext <= 0 || g_Vars.lvframe60 >= g_ModRandomArmCivsUntil60) {
 		char text[64];
 		snprintf(text, sizeof(text), "Riot Button: %d of %d armed civilians arrived\n",
-			g_ModRandomArmCivsNext - MODRANDOM_BASE_CIVILIANS, MODRANDOM_ARM_CIVS_EXTRA);
+			g_ModRandomArmCivsGot, g_ModRandomArmCivsGot + g_ModRandomArmCivsNext);
 		hudmsgCreateWithFlags(text, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		g_ModRandomArmCivsUntil60 = 0;
+		g_ModRandomArmCivsNext = g_ModRandomArmCivsGot = 0;
 		return;
 	}
+
+	if (slot < 0) return; // as many as can be kept track of are up and about: when one falls
 
 	const s32 waypoints = modRandomEventCountWaypoints();
 	s32 configured = 0;
@@ -8050,7 +8149,8 @@ static void modRandomTickArmedCivArrivals(void)
 		if (room <= 0 || room >= g_Vars.roomcount || (g_ModRandomReached && !g_ModRandomReached[room])) continue;
 
 		bool used = false;
-		for (s32 i = MODRANDOM_BASE_CIVILIANS; i < g_ModRandomArmCivsNext; i++) {
+		for (s32 i = MODRANDOM_BASE_CIVILIANS; i < MODRANDOM_MAX_CIVILIANS; i++) {
+			if (g_ModRandomCivilians[i].chrnum < 0) continue;
 			const s32 previous = g_ModRandomCivilians[i].destinationPad;
 			if ((attempt < 44 && previous == padnum)
 					|| (attempt < 32 && modRandomPadRoom(previous) == room)) {
@@ -8060,15 +8160,18 @@ static void modRandomTickArmedCivArrivals(void)
 		}
 		if (used) continue;
 
-		const bool secretary = (g_ModRandomArmCivsNext & 1) != 0;
+		const bool secretary = (g_ModRandomArmCivsNext & 1) == 0;
 		s32 body = secretary ? BODY_SECRETARY : BODY_STEWARDESS;
 		s32 head = secretary ? HEAD_SECRETARY : HEAD_RANDOM;
 		modRandomNpcLook(MOD_MODEL_CIVILIAN, &body, &head);
 		struct prop *prop = modRandomSpawnRoundNpc(padnum, body, head, TEAM_ALLY);
 		if (!prop || !prop->chr) continue;
 
-		struct modrandomcivilian *civilian = &g_ModRandomCivilians[g_ModRandomArmCivsNext++];
+		struct modrandomcivilian *civilian = &g_ModRandomCivilians[slot];
+		memset(civilian, 0, sizeof(*civilian)); // (a dead one's slot: not dead any more)
 		civilian->chrnum = prop->chr->chrnum;
+		g_ModRandomArmCivsNext--;
+		g_ModRandomArmCivsGot++;
 		civilian->destinationPad = padnum;
 		modRandomArmCivilian(civilian, prop->chr);
 		modRandomDebugSpawn(prop->chr, MODDBG_CIV);
@@ -8085,7 +8188,7 @@ static void modRandomTickArmedCivArrivals(void)
  */
 static void modRandomUseMindMelt(void)
 {
-	struct chrdata *own = g_Vars.bond && g_Vars.bond->prop ? g_Vars.bond->prop->chr : NULL;
+	struct chrdata *own = modCoopLead() && modCoopLead()->prop ? modCoopLead()->prop->chr : NULL;
 	s32 melted = 0;
 	s32 i;
 
@@ -8093,7 +8196,7 @@ static void modRandomUseMindMelt(void)
 		struct chrdata *chr = &g_ChrSlots[i];
 
 		if (chr->chrnum < 0 || chr == own || chr->race != RACE_HUMAN || !chr->prop || !chr->model || chrIsDead(chr)
-				|| modRandomChrKnockedOut(chr) || chr->actiontype == ACT_DIE || chr->actiontype == ACT_DEAD
+				|| chr->prop->type == PROPTYPE_PLAYER || modRandomChrKnockedOut(chr) || chr->actiontype == ACT_DIE || chr->actiontype == ACT_DEAD
 				|| chr->actiontype == ACT_ARGH || chr->actiontype == ACT_PREARGH) {
 			continue;
 		}
@@ -8146,10 +8249,6 @@ static s32 g_ModRandomAlienInitialSkedars;
 static s32 g_ModRandomAlienNextMaian60;
 static s32 g_ModRandomAlienNextSkedar60;
 static s32 g_ModRandomAlienNextWinner60;
-static s32 g_ModRandomAlienAllyWanted;
-static s32 g_ModRandomAlienAllyGot;
-static s32 g_ModRandomAlienAllyFaction;
-static s32 g_ModRandomAlienAllyTries;
 static s32 g_ModRandomTerroristChrnum = -1;
 static void *g_ModRandomTerroristModel;
 
@@ -8283,7 +8382,7 @@ static void modRandomTickSurrendered(void)
 {
 	s32 i;
 
-	if (lvIsPaused()) {
+	if (modCoopIsPaused()) {
 		return;
 	}
 
@@ -9355,9 +9454,10 @@ static void modRandomTickPost(struct chrdata *chr, struct prop *player, struct p
 		RoomNum rooms[2] = { post->room, -1 };
 		bool arrived = arrayIntersects(rooms, chr->prop->rooms)
 			&& chrGetDistanceToPad(chr, post->pad) <= MODRANDOM_POST_ARRIVAL;
-		bool engage = chrGetSquaredDistanceToCoord(chr, &player->pos)
+		struct prop *near = modCoopNearest(&chr->prop->pos)->prop; // (co-op: whoever it runs into, not only its own)
+		bool engage = chrGetSquaredDistanceToCoord(chr, &near->pos)
 			<= MODRANDOM_SEEK_ENGAGE_DISTANCE * MODRANDOM_SEEK_ENGAGE_DISTANCE
-			&& chrHasLosToProp(chr, player);
+			&& chrHasLosToProp(chr, near);
 
 		if (!arrived && !engage && g_Vars.lvframe60 < post->deadline) {
 			if (chr->actiontype == ACT_GOPOS
@@ -9386,7 +9486,7 @@ static void modRandomTickPost(struct chrdata *chr, struct prop *player, struct p
 			g_ModRandomArrived[id] = 1;
 			g_ModRandomHold[id] = 0;
 			g_ModRandomDefCover[id] = 1;
-			modRandomTacticsDefend(chr, player, -1, true);
+			modRandomTacticsDefend(chr, near, -1, true);
 			return;
 		}
 
@@ -9442,7 +9542,8 @@ static void modRandomTacticsCharge(struct chrdata *chr, struct prop *playerprop)
 	chr->aioffset = 0;
 	chr->sleep = 0;
 	chr->alertness = 100;
-	chr->chrpreset1 = CHR_BOND;
+	chr->chrpreset1 = modCoopIsOn() ? CHR_P1P2 : CHR_BOND;
+	chr->p1p2 = playermgrGetPlayerNumByProp(playerprop);
 	chr->target = playerprop - g_Vars.props;
 	chrGoToProp(chr, playerprop, GOPOSFLAG_RUN);
 }
@@ -9459,14 +9560,14 @@ static bool modRandomIsHunterCategory(struct chrdata *chr)
 
 static void modRandomTickTactics(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	struct chrdata *own = player && player->prop ? player->prop->chr : NULL;
 	s32 count = 0;
 	struct chrdata *seen[8];
 	s32 numseen = 0;
 	s32 i;
 
-	if (!own || g_Vars.currentplayer != player || lvIsPaused() || g_InCutscene || player->isdead
+	if (!own || g_Vars.currentplayer != player || modCoopIsPaused() || g_InCutscene || player->isdead
 			|| g_Vars.lvframenum < 30 || (g_Vars.lvframe60 + 3) % 30 >= g_Vars.lvupdate60) {
 		return;
 	}
@@ -9476,10 +9577,8 @@ static void modRandomTickTactics(void)
 	}
 
 	struct chrdata *pool[g_NumChrSlots];
-	f32 dist[g_NumChrSlots];
 	struct chrdata *posted[g_NumChrSlots]; // hunters at a post or on the way to one
 	s32 numposted = 0;
-	const bool playerhidden = (own->hidden & (CHRHFLAG_CLOAKED | CHRHFLAG_UNTARGETABLE)) != 0;
 
 	s32 targetnum = modRandomGetObjectiveTarget();
 	struct chrdata *target = targetnum >= 0 ? chrFindByLiteralId(targetnum) : NULL;
@@ -9504,6 +9603,14 @@ static void modRandomTickTactics(void)
 
 		if (chr->chrnum < 0) {
 			continue;
+		}
+
+		if (chr->prop) {
+			if (modCoopIsOn() && chr->model && !modCoopHasSeek(chr) && modRandomIsHunterCategory(chr)) {
+				modCoopSetSeek(chr, modCoopRandomPlayerNum(), false); // an event's guard: a player of its own too
+			}
+
+			player = modCoopSeekPlayer(chr);
 		}
 
 		if (!modRandomTacticsEligible(chr, own)) {
@@ -9652,9 +9759,6 @@ static void modRandomTickTactics(void)
 		}
 
 		{
-			const f32 dx = chr->prop->pos.x - player->prop->pos.x;
-			const f32 dz = chr->prop->pos.z - player->prop->pos.z;
-
 			if (g_ModRandomRole[chr->chrnum & 1023] == TACTICS_WAIT_FOR_SIGHT) {
 				if (!chrHasLosToProp(chr, player->prop)) {
 					modRandomTacticsTakeCover(chr);
@@ -9669,9 +9773,7 @@ static void modRandomTickTactics(void)
 			u8 role = g_ModRandomRole[chr->chrnum & 1023];
 			if (punishment || role == TACTICS_ATTACKER || role == TACTICS_DEFENDER
 					|| g_ModRandomArrived[chr->chrnum & 1023] || modRandomTacticsEngaged(chr)) {
-				pool[count] = chr;
-				dist[count] = sqrtf(dx * dx + dz * dz);
-				count++;
+				pool[count++] = chr;
 			} else {
 				s32 k;
 
@@ -9695,11 +9797,21 @@ static void modRandomTickTactics(void)
 	// Hunters used to go to a post and wait there for the player to come within
 	// 10 m, so their attacker places stood empty. The nearest leave their posts
 	// to fill them, and run at the player; the rest hold the way as before.
-	if (!playerhidden) {
+	// Co-op: each player's places are filled from the hunters that seek them.
+	const s32 numplayers = modCoopPlayerCount();
+
+	for (s32 p = 0; p < numplayers; p++) {
+		struct player *victim = modCoopIsOn() ? g_Vars.players[p] : player;
 		s32 hunting = 0;
 
+		if (!victim || !victim->prop || !victim->prop->chr || victim->isdead
+				|| (victim->prop->chr->hidden & (CHRHFLAG_CLOAKED | CHRHFLAG_UNTARGETABLE))) {
+			continue;
+		}
+
 		for (i = 0; i < count; i++) {
-			if (modRandomIsHunterCategory(pool[i]) && g_ModRandomFlanker[pool[i]->chrnum & 1023] != pool[i]->model) {
+			if (modRandomIsHunterCategory(pool[i]) && g_ModRandomFlanker[pool[i]->chrnum & 1023] != pool[i]->model
+					&& modCoopSeekPlayer(pool[i]) == victim) {
 				hunting++;
 			}
 		}
@@ -9709,8 +9821,8 @@ static void modRandomTickTactics(void)
 			f32 bestdist = 0;
 
 			for (i = 0; i < numposted; i++) {
-				if (posted[i] && modRandomTacticsCanGiveOrder(posted[i])) {
-					const f32 d = chrGetSquaredDistanceToCoord(posted[i], &player->prop->pos);
+				if (posted[i] && modCoopSeekPlayer(posted[i]) == victim && modRandomTacticsCanGiveOrder(posted[i])) {
+					const f32 d = chrGetSquaredDistanceToCoord(posted[i], &victim->prop->pos);
 
 					if (best < 0 || d < bestdist) {
 						best = i;
@@ -9737,42 +9849,36 @@ static void modRandomTickTactics(void)
 			g_ModRandomDefCover[id] = 0;
 			g_ModRandomRole[id] = TACTICS_ATTACKER;
 			chrTryStop(chr);
-			modRandomTacticsCharge(chr, player->prop);
+			modRandomTacticsCharge(chr, victim->prop);
 
-			pool[count] = chr;
-			dist[count] = sqrtf(bestdist);
-			count++;
+			pool[count++] = chr;
 			hunting++;
 		}
 	}
 
-	// the nearest enemies attack: whoever is already attacking is let off a
-	// little distance, so two at the same range do not trade places every time
-	for (i = 0; i < count; i++) {
-		if (g_ModRandomRole[pool[i]->chrnum & 1023] == TACTICS_ATTACKER) {
-			dist[i] -= 150.0f;
-		}
-	}
-
 	{
-		bool chosen[g_NumChrSlots];
+		s8 chosen[g_NumChrSlots]; // the player whose attacker place it has, -1 for none
 
-		memset(chosen, 0, sizeof(chosen));
+		memset(chosen, -1, sizeof(chosen));
 
 		// flankers attack for good and do not use up one of the attacker slots
 		for (i = 0; i < count; i++) {
 			if (g_ModRandomFlanker[pool[i]->chrnum & 1023] == pool[i]->model) {
-				chosen[i] = true;
+				chosen[i] = modCoopIsOn() ? playermgrGetPlayerNumByProp(modCoopSeekPlayer(pool[i])->prop) : 0;
 			}
 		}
 
 		// three queues of their own: stage guards (4 attackers), hunters (5: reinforcement and
-		// event guards), punishment guards (6)
+		// event guards), punishment guards (6). Each player has their own of all three.
 		static const s32 limits[3] = { MODRANDOM_MAX_ATTACKERS, MODRANDOM_HUNTER_ATTACKERS, MODRANDOM_MAX_ATTACKERS + 2 };
 
 		for (s32 queue = 0; queue < 3; queue++) {
-			for (s32 attackers = 0; attackers < limits[queue]; attackers++) {
+			s32 attackers[MAX_PLAYERS] = { 0 };
+
+			while (true) {
 				s32 best = -1;
+				s32 bestplayer = -1;
+				f32 bestdist = 0;
 
 				for (i = 0; i < count; i++) {
 					const s32 id = pool[i]->chrnum & 1023;
@@ -9780,8 +9886,36 @@ static void modRandomTickTactics(void)
 					const s32 q = (pool[i]->hidden2 & CHRH2FLAG_PUNISHMENT) ? 2
 							: (cat == MODDBG_REINF || cat == MODDBG_EVENT) ? 1 : 0;
 
-					if (!chosen[i] && q == queue && !modRandomObjectiveGuardOf(pool[i]) && (best < 0 || dist[i] < dist[best])) {
-						best = i;
+					if (chosen[i] >= 0 || q != queue || modRandomObjectiveGuardOf(pool[i])) {
+						continue;
+					}
+
+					// the nearest player with a place free; a punishment guard only
+					// ever takes one against the player it was sent for
+					for (s32 p = 0; p < numplayers; p++) {
+						struct player *victim = modCoopIsOn() ? g_Vars.players[p] : player;
+
+						if (attackers[p] >= limits[queue] || !victim || !victim->prop
+								|| (modCoopIsOn() && (victim->isdead
+									|| (modCoopIsPunishing(pool[i]) && modCoopSeekPlayer(pool[i]) != victim)))) {
+							continue;
+						}
+
+						const f32 dx = pool[i]->prop->pos.x - victim->prop->pos.x;
+						const f32 dz = pool[i]->prop->pos.z - victim->prop->pos.z;
+						f32 d = sqrtf(dx * dx + dz * dz);
+
+						// whoever is already attacking is let off a little distance, so
+						// two at the same range do not trade places every time
+						if (g_ModRandomRole[id] == TACTICS_ATTACKER && (!modCoopIsOn() || pool[i]->p1p2 == p)) {
+							d -= 150.0f;
+						}
+
+						if (best < 0 || d < bestdist) {
+							best = i;
+							bestplayer = p;
+							bestdist = d;
+						}
 					}
 				}
 
@@ -9789,7 +9923,8 @@ static void modRandomTickTactics(void)
 					break;
 				}
 
-				chosen[best] = true;
+				chosen[best] = bestplayer;
+				attackers[bestplayer]++;
 			}
 		}
 
@@ -9798,7 +9933,10 @@ static void modRandomTickTactics(void)
 			s32 id = chr->chrnum & 1023;
 			u8 role = g_ModRandomRole[id];
 
-			if (chosen[i]) {
+			modCoopSetFight(chr, chosen[i]);
+			player = modCoopIsOn() && chosen[i] >= 0 ? g_Vars.players[chosen[i]] : modCoopSeekPlayer(chr);
+
+			if (chosen[i] >= 0) {
 				g_ModRandomRole[id] = TACTICS_ATTACKER;
 				g_ModRandomDefCover[id] = 0;
 				// only guards with a friendly NPC within 5 m flank
@@ -9819,6 +9957,8 @@ static void modRandomTickTactics(void)
 				}
 
 				bool waiting = chr->ailist == ailistFindById(GAILIST_IDLE);
+
+				const bool playerhidden = (player->prop->chr->hidden & (CHRHFLAG_CLOAKED | CHRHFLAG_UNTARGETABLE)) != 0;
 
 				if (modRandomIsHunterCategory(chr) && !playerhidden && chr->actiontype != ACT_GOPOS
 						&& chr->actiontype != ACT_RUNPOS && !chrHasLosToProp(chr, player->prop)
@@ -9856,6 +9996,7 @@ static void modRandomTickTactics(void)
 		}
 
 		chr->flags &= ~CHRFLAG0_CAN_FLANK;
+		player = modCoopSeekPlayer(chr);
 
 		if (g_ModRandomRole[chr->chrnum & 1023] != TACTICS_DEFENDER) {
 			s32 id = chr->chrnum & 1023;
@@ -9960,8 +10101,9 @@ static void modRandomEventReset(void)
 	g_ModRandomAlienFaction = g_ModRandomAlienWinner = 0;
 	g_ModRandomAlienPlayerTeam = 0;
 	g_ModRandomAlienNextMaian60 = g_ModRandomAlienNextSkedar60 = g_ModRandomAlienNextWinner60 = 0;
-	g_ModRandomAlienAllyWanted = g_ModRandomAlienAllyGot = g_ModRandomAlienAllyTries = 0;
-	g_ModRandomAlienAllyFaction = 0;
+	memset(g_ModRandomPhoneCalls, 0, sizeof(g_ModRandomPhoneCalls)); // a call is for the map it was made on
+	memset(g_ModRandomAlienCalls, 0, sizeof(g_ModRandomAlienCalls));
+	g_ModRandomCaller = 0;
 	g_ModRandomNumSwarmHunters = 0;
 	g_ModRandomEventLeft = g_ModRandomEventArrived = g_ModRandomEventTries = 0;
 	g_ModRandomEventNext60 = 0;
@@ -10012,8 +10154,8 @@ static bool modRandomEventWaypointOk(s32 w)
 	}
 
 	padUnpack(waypoints[w].padnum, PADFIELD_POS, &pad);
-	dx = pad.pos.x - g_Vars.bond->prop->pos.x;
-	dz = pad.pos.z - g_Vars.bond->prop->pos.z;
+	dx = pad.pos.x - modCoopLead()->prop->pos.x;
+	dz = pad.pos.z - modCoopLead()->prop->pos.z;
 
 	return dx * dx + dz * dz > 1200.0f * 1200.0f;
 }
@@ -10112,8 +10254,8 @@ static s32 modRandomEventConfigPad(bool squad)
 		}
 
 		padUnpack(padnum, PADFIELD_POS, &pad);
-		dx = pad.pos.x - g_Vars.bond->prop->pos.x;
-		dz = pad.pos.z - g_Vars.bond->prop->pos.z;
+		dx = pad.pos.x - modCoopLead()->prop->pos.x;
+		dz = pad.pos.z - modCoopLead()->prop->pos.z;
 
 		// (A small mission - Defection - has every Hunter spawn within 1200 of
 		// the player: the later attempts then settle for a shorter distance
@@ -10150,7 +10292,7 @@ s32 modRandomTestEventSpot(bool squad)
 
 		told = true;
 		sysLogPrintf(0, "spawnconfig: no event spot among %d Hunter spawns; the player is at %d,%d,%d", n,
-				(s32)g_Vars.bond->prop->pos.x, (s32)g_Vars.bond->prop->pos.y, (s32)g_Vars.bond->prop->pos.z);
+				(s32)modCoopLead()->prop->pos.x, (s32)modCoopLead()->prop->pos.y, (s32)modCoopLead()->prop->pos.z);
 
 		for (i = 0; i < n && i < 12; i++) {
 			struct pad p;
@@ -10340,14 +10482,18 @@ static s32 modRandomAlienSpawnBoss(s32 padnum, bool elvis)
 static s32 modRandomAlienLeader(void)
 {
 	s32 pads[64];
-	struct coord positions[ARRAYCOUNT(pads)];
 	s32 count = 0, i, j, tier;
 	s32 limit = 0;
 	struct waypoint *waypoints = g_StageSetup.waypoints;
 	bool elvis = g_ModRandomAlienFaction == 2;
 
-	// Prefer objective pads, then use any other valid spawner.
+	// Prefer objective pads, then use any other valid spawner. Each tier has the
+	// whole list to itself: the pads of one that failed are not kept (64 of them
+	// left no room for any fallback).
 	for (tier = 0; tier < 4; tier++) {
+		s32 first = 0;
+
+		count = 0;
 		switch (tier) {
 #ifndef PLATFORM_N64
 		case 0: limit = modSpawnConfigCount(MODSPAWN_OBJECTIVE); break;
@@ -10357,22 +10503,24 @@ static s32 modRandomAlienLeader(void)
 		case 3: limit = modRandomEventCountWaypoints(); break;
 		default: limit = 0; break;
 		}
+		// more of them than the list holds: begin somewhere else each time
+		if (limit > ARRAYCOUNT(pads)) {
+			first = rngRandom() % limit;
+		}
 		for (i = 0; i < limit && count < ARRAYCOUNT(pads); i++) {
-			struct pad pad;
+			const s32 at = (first + i) % limit;
 			s32 padnum;
 #ifndef PLATFORM_N64
 			if (tier == 0 || tier == 2) {
-				padnum = modSpawnConfigPad(tier == 0 ? MODSPAWN_OBJECTIVE : MODSPAWN_HUNTER, i);
+				padnum = modSpawnConfigPad(tier == 0 ? MODSPAWN_OBJECTIVE : MODSPAWN_HUNTER, at);
 			} else
 #endif
 			{
-				padnum = tier == 1 ? g_ModRandomTargets[i].padnum : waypoints[i].padnum;
+				padnum = tier == 1 ? g_ModRandomTargets[at].padnum : waypoints[at].padnum;
 			}
 			if (padnum < 0 || padnum == g_ModRandomSpawnPad || !modRandomPadCanSpawn(padnum)) continue;
 			for (j = 0; j < count && pads[j] != padnum; j++) {}
 			if (j < count) continue;
-			padUnpack(padnum, PADFIELD_POS, &pad);
-			positions[count] = pad.pos;
 			pads[count++] = padnum;
 		}
 
@@ -10384,19 +10532,12 @@ static s32 modRandomAlienLeader(void)
 			if (chrnum < 0) continue;
 			if (elvis) g_ModRandomAlienElvis = chrnum;
 			else g_ModRandomAlienKing = chrnum;
-			hudmsgCreateWithFlags(elvis ? "Kill Elvis!\n" : "Kill the Skedar King!\n",
+			modCoopMessageAll(elvis ? "Kill Elvis!\n" : "Kill the Skedar King!\n",
 				HUDMSGTYPE_EVENT, HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES | HUDMSGFLAG_OBJECTIVE);
 			rebuildTeams();
 			rebuildSquadrons();
 			return chrnum;
 		}
-		// Keep untried candidates and make room for the next fallback pool.
-		for (i = 0, j = 0; i < count; i++) {
-			if (pads[i] < 0) continue;
-			pads[j] = pads[i];
-			positions[j++] = positions[i];
-		}
-		count = j;
 	}
 	return -1;
 }
@@ -10423,24 +10564,22 @@ static void modRandomAlienWarFinish(s32 defeated, s32 playernum)
 				: g_ModRandomAlienWinner == 2 ? MODEVENT_TEAM_TERROR : TEAM_NONCOMBAT;
 		}
 	}
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-		g_Vars.bond->prop->chr->team = g_ModRandomAlienPlayerTeam;
-		if (g_ModRandomAlienFaction == 0 || g_ModRandomAlienFaction == g_ModRandomAlienWinner) {
-			g_Vars.bond->prop->chr->team |= g_ModRandomAlienWinner == 1 ? MODEVENT_TEAM_MAIAN : MODEVENT_TEAM_TERROR;
-		}
+	modCoopAddTeam(0, g_ModRandomAlienPlayerTeam);
+	if (g_ModRandomAlienFaction == 0 || g_ModRandomAlienFaction == g_ModRandomAlienWinner) {
+		modCoopAddTeam(0xff, g_ModRandomAlienWinner == 1 ? MODEVENT_TEAM_MAIAN : MODEVENT_TEAM_TERROR);
 	}
-	if (playernum == g_Vars.bondplayernum && g_ModRandomAlienFaction == g_ModRandomAlienWinner) {
+	if (modCoopIsPlayerNum(playernum) && g_ModRandomAlienFaction == g_ModRandomAlienWinner) {
 		modCareerAlienWarReward(g_ModRandomAlienWinner == 1);
 	}
 	rebuildTeams(); rebuildSquadrons();
 	// Anyone who is no longer the player's enemy stops attacking them: the war
 	// left Maians on the "search for the player" list with the player as target
 	// (and mid-burst), which kept them firing at a player they cannot hurt.
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-		struct chrdata *pchr = g_Vars.bond->prop->chr;
+	if (modCoopLead() && modCoopLead()->prop && modCoopLead()->prop->chr) {
+		struct chrdata *pchr = modCoopLead()->prop->chr;
 		for (i = 0; i < chrsGetNumSlots(); i++) {
 			struct chrdata *chr = &g_ChrSlots[i];
-			if (chr->chrnum < 0 || !chr->prop || !chr->model || chr == pchr || chrIsDead(chr)) continue;
+			if (chr->chrnum < 0 || !chr->prop || !chr->model || chr == pchr || chr->prop->type == PROPTYPE_PLAYER || chrIsDead(chr)) continue;
 			if (chr->team == TEAM_NONCOMBAT || chr->team == TEAM_ALLY || chrCompareTeams(chr, pchr, COMPARE_FRIENDS)) {
 				if (chr->target == pchr->chrnum || chr->actiontype == ACT_ATTACK) {
 					chrStopFiring(chr);
@@ -10456,7 +10595,7 @@ static void modRandomAlienWarFinish(s32 defeated, s32 playernum)
 		}
 	}
 	g_ModRandomAlienNextWinner60 = g_Vars.lvframe60 + MODRANDOM_ALIEN_SPAWN_INTERVAL;
-	hudmsgCreateWithFlags("Alien War over! Objective and guard reinforcements resumed.\n",
+	modCoopMessageAll("Alien War over! Objective and guard reinforcements resumed.\n",
 		HUDMSGTYPE_EVENT, HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES);
 }
 
@@ -10475,8 +10614,8 @@ static void modRandomTickAlienWave(s32 faction, s32 *next60)
 
 static void modRandomTickAlienWar(void)
 {
-	if (!g_ModRandomAlienWarOngoing || g_ModRandomRunOver || !g_Vars.bond || !g_Vars.bond->prop
-			|| g_Vars.bond->isdead || lvIsPaused() || g_InCutscene || g_Vars.currentplayer != g_Vars.bond) return;
+	if (!g_ModRandomAlienWarOngoing || g_ModRandomRunOver || !modCoopLead() || !modCoopLead()->prop
+			|| modCoopLead()->isdead || modCoopIsPaused() || g_InCutscene || g_Vars.currentplayer != modCoopLead()) return;
 
 	if (g_ModRandomAlienWarActive) {
 		if (g_ModRandomAlienFaction != 0 && !g_ModRandomAlienBossesSpawned && g_Vars.lvframe60 >= g_ModRandomAlienNextBoss60) {
@@ -10589,9 +10728,9 @@ void modRandomQueueEventOverlay(void)
 
 	struct player *player = g_Vars.currentplayer;
 	if ((g_ModRandomEventNotice240 <= 0 && !g_ModRandomEventEndQueued)
-			|| !player || player != g_Vars.bond
+			|| !player || player != modCoopLead()
 			|| player->isdead || player->dostartnewlife || player->mpmenuon || player->menuisactive
-			|| lvIsPaused() || g_InCutscene || g_Vars.in_cutscene || g_MainIsEndscreen
+			|| modCoopIsPaused() || g_InCutscene || g_Vars.in_cutscene || g_MainIsEndscreen
 			|| g_ModRandomRunOver || !modRandomIsOn() || !videoIsWindowVisible()) {
 		return;
 	}
@@ -10619,8 +10758,11 @@ void modRandomQueueEventOverlay(void)
 
 	const s32 oldscale = g_ScaleX;
 	g_ScaleX = g_ViRes == VIRES_HI ? 2 : 1;
-	const s32 center = (viGetViewLeft() + viGetViewWidth() / 2) / g_ScaleX;
-	const s32 top = viGetViewTop() + viGetViewHeight() / 4;
+	// in co-op the one banner is everyone's: across the middle of the whole
+	// screen, where the windows meet
+	const bool shared = modCoopIsOn();
+	const s32 center = (shared ? viGetWidth() / 2 : viGetViewLeft() + viGetViewWidth() / 2) / g_ScaleX;
+	const s32 top = shared ? viGetHeight() / 2 - 12 : viGetViewTop() + viGetViewHeight() / 4;
 	s32 y = top;
 	s32 width, height, descwidth = 0;
 
@@ -10641,7 +10783,11 @@ void modRandomQueueEventOverlay(void)
 	// left over from the scene put the scissor off to one side and cut the
 	// banner off (all of it on a wide enough screen).
 	gSPExtraGeometryModeEXT(gdl++, 0x00ffffff, G_ASPECT_CENTER_EXT);
-	gdl = bgScissorToViewport(gdl);
+	if (shared) {
+		gDPSetScissor(gdl++, G_SC_NON_INTERLACE, 0, 0, viGetWidth(), viGetHeight());
+	} else {
+		gdl = bgScissorToViewport(gdl);
+	}
 	textBackupAndResetBlends();
 	gdl = text0f153628(gdl);
 	s32 x = center - width / 2;
@@ -10768,26 +10914,32 @@ static void modRandomCloningStart(void)
 	g_ModRandomCloneCount = g_ModRandomCloneNext = g_ModRandomCloneTries = 0;
 	g_ModRandomCloneCivs = 0;
 
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr && !g_Vars.bond->isdead) {
-		struct chrdata *pc = g_Vars.bond->prop->chr;
+	for (s32 p = 0; p < PLAYERCOUNT(); p++) {
+		struct player *player = g_Vars.players[p];
+
+		if (!player || !player->prop || !player->prop->chr || player->isdead) {
+			continue;
+		}
+
+		struct chrdata *pc = player->prop->chr;
 		struct modrandomclone *c = &g_ModRandomClones[g_ModRandomCloneCount++];
 
 		modRandomCloneNote(c, pc, true);
-		c->angle = atan2f(-g_Vars.bond->bond2.unk00.x, g_Vars.bond->bond2.unk00.z);
+		c->angle = atan2f(-player->bond2.unk00.x, player->bond2.unk00.z);
 		// her own head and body, as the game dresses the player
 		{
 			const s32 previousPlayer = g_Vars.currentplayernum;
 			s32 body = c->body, head = c->head;
 
-			setCurrentPlayerNum(g_Vars.bondplayernum);
+			setCurrentPlayerNum(p);
 			playerChooseBodyAndHead(&body, &head, NULL);
+			c->gun[0] = bgunGetWeaponNum(HAND_RIGHT);
+			c->gun[1] = bgunGetWeaponNum(HAND_LEFT);
 			setCurrentPlayerNum(previousPlayer);
 			c->body = body;
 			c->head = head;
 		}
 		c->team = TEAM_ALLY;
-		c->gun[0] = bgunGetWeaponNum(HAND_RIGHT);
-		c->gun[1] = bgunGetWeaponNum(HAND_LEFT);
 
 		// MOD: the player gets MODRANDOM_CLONE_PLAYER_COUNT clones, not one
 		for (s32 extra = 1; extra < MODRANDOM_CLONE_PLAYER_COUNT; extra++) {
@@ -10799,7 +10951,7 @@ static void modRandomCloningStart(void)
 		struct chrdata *chr = &g_ChrSlots[i];
 
 		if (chr->chrnum < 0 || !chr->prop || chr->prop->type != PROPTYPE_CHR || !chr->model
-				|| chrIsDead(chr) || (g_Vars.bond && chr == g_Vars.bond->prop->chr)) {
+				|| chrIsDead(chr) || (modCoopLead() && chr == modCoopLead()->prop->chr)) {
 			continue;
 		}
 
@@ -10822,9 +10974,9 @@ static void modRandomTickCloning(void)
 {
 	s32 made = 0;
 
-	if (g_ModRandomCloneNext >= g_ModRandomCloneCount || g_ModRandomRunOver || !g_Vars.bond
-			|| !g_Vars.bond->prop || g_Vars.currentplayer != g_Vars.bond || g_Vars.bond->isdead
-			|| lvIsPaused() || g_InCutscene) {
+	if (g_ModRandomCloneNext >= g_ModRandomCloneCount || g_ModRandomRunOver || !modCoopLead()
+			|| !modCoopLead()->prop || g_Vars.currentplayer != modCoopLead() || modCoopLead()->isdead
+			|| modCoopIsPaused() || g_InCutscene) {
 		return;
 	}
 
@@ -10847,7 +10999,10 @@ static void modRandomTickCloning(void)
 				ailistFindById(ailist), SPAWNFLAG_ALLOWONSCREEN);
 
 		if (!prop || !prop->chr) {
-			if (++g_ModRandomCloneTries > 600) g_ModRandomCloneNext++; // give this one up
+			if (++g_ModRandomCloneTries > 600) {
+				g_ModRandomCloneNext++; // give this one up
+				g_ModRandomCloneTries = 0; // (the next has tries of its own)
+			}
 			break;
 		}
 
@@ -10955,10 +11110,10 @@ static void modRandomEventStart(s32 kind)
 		g_ModRandomAlienBossesSpawned = false;
 		g_ModRandomAlienElvis = g_ModRandomAlienKing = -1;
 		g_ModRandomAlienFaction = g_ModRandomAlienWinner = 0;
-		g_ModRandomAlienPlayerTeam = g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr
-			? g_Vars.bond->prop->chr->team : TEAM_ALLY;
-		if (g_Vars.bond && g_Vars.bond->prop && g_Vars.bond->prop->chr) {
-			g_Vars.bond->prop->chr->team |= MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR;
+		g_ModRandomAlienPlayerTeam = modCoopLead() && modCoopLead()->prop && modCoopLead()->prop->chr
+			? modCoopLead()->prop->chr->team : TEAM_ALLY;
+		if (modCoopLead() && modCoopLead()->prop && modCoopLead()->prop->chr) {
+			modCoopAddTeam(0xff, MODEVENT_TEAM_MAIAN | MODEVENT_TEAM_TERROR);
 		}
 		g_ModRandomAlienNextBoss60 = g_Vars.lvframe60;
 		g_ModRandomAlienInitialMaians = 20;
@@ -10990,6 +11145,13 @@ static void modRandomEventStart(s32 kind)
 	sysLogPrintf(0, "randomizer: special event %d", kind);
 }
 
+/** --coop-events-test: this one, now. */
+void modRandomTestEvent(s32 kind)
+{
+	g_ModRandomEventChoice = kind;
+	modRandomEventStart(kind);
+}
+
 /** An objective was completed: the mission's event comes after one of them. */
 static void modRandomEventObjectiveDone(void)
 {
@@ -11019,7 +11181,7 @@ static void modRandomTickSwarm(void)
 {
 	s32 i, j;
 
-	if (!g_ModRandomSwarmOn || lvIsPaused() || g_InCutscene) {
+	if (!g_ModRandomSwarmOn || modCoopIsPaused() || g_InCutscene) {
 		return;
 	}
 
@@ -11095,7 +11257,7 @@ static void modRandomPurgeSpawnCivilians(void)
 	const s32 want = MODRANDOM_PURGE_START_CIVS + MODRANDOM_PURGE_WAVE_CIVS * (elapsed / TICKS(MODRANDOM_PURGE_WAVE_TICKS));
 	s32 made = 0;
 
-	if (!waypoints || !g_Vars.bond || !g_Vars.bond->prop) {
+	if (!waypoints || !modCoopLead() || !modCoopLead()->prop) {
 		return;
 	}
 
@@ -11135,8 +11297,8 @@ static void modRandomPurgeSpawnCivilians(void)
 			if (room <= 0 || room >= g_Vars.roomcount || (g_ModRandomReached && !g_ModRandomReached[room])) continue;
 
 			padUnpack(padnum, PADFIELD_POS, &pad);
-			dx = pad.pos.x - g_Vars.bond->prop->pos.x;
-			dz = pad.pos.z - g_Vars.bond->prop->pos.z;
+			dx = pad.pos.x - modCoopLead()->prop->pos.x;
+			dz = pad.pos.z - modCoopLead()->prop->pos.z;
 			if (attempt < 40 && dx * dx + dz * dz < 700.0f * 700.0f) continue; // around the map, not on the player
 
 			body = (g_ModRandomPurgeSpawned & 1) ? BODY_SECRETARY : BODY_STEWARDESS;
@@ -11197,7 +11359,7 @@ static void modRandomTickPurge(void)
 	const bool over = g_Vars.lvframe60 >= (u32)g_ModRandomPurgeEnd60;
 	s32 i;
 
-	if (!g_ModRandomPurgeOn || lvIsPaused() || g_InCutscene
+	if (!g_ModRandomPurgeOn || modCoopIsPaused() || g_InCutscene
 			|| (g_Vars.lvframe60 + 7) % 30 >= g_Vars.lvupdate60) {
 		return;
 	}
@@ -11254,7 +11416,7 @@ static void modRandomTickBlasts(void)
 #endif
 	}
 
-	if (lvIsPaused()) {
+	if (modCoopIsPaused()) {
 		return;
 	}
 
@@ -11276,7 +11438,7 @@ static void modRandomTickDoors(void)
 	s16 propnums[MAX_ROOMPROPS];
 	s32 i;
 
-	if (!modRandomIsOn() || lvIsPaused() || g_InCutscene || g_Vars.lvframenum < 30
+	if (!modRandomIsOn() || modCoopIsPaused() || g_InCutscene || g_Vars.lvframenum < 30
 			|| (g_Vars.lvframe60 + 11) % 12 >= g_Vars.lvupdate60) {
 		return;
 	}
@@ -11337,8 +11499,8 @@ static void modRandomTickArmGuards(void)
 {
 	s32 i;
 
-	if (!modRandomIsOn() || lvIsPaused() || g_InCutscene || g_Vars.lvframenum < 20 || g_Vars.lvframe60 > TICKS(60 * 10)
-			|| (g_Vars.lvframe60 + 5) % 30 >= g_Vars.lvupdate60 || !g_Vars.bond || !g_Vars.bond->prop) {
+	if (!modRandomIsOn() || modCoopIsPaused() || g_InCutscene || g_Vars.lvframenum < 20 || g_Vars.lvframe60 > TICKS(60 * 10)
+			|| (g_Vars.lvframe60 + 5) % 30 >= g_Vars.lvupdate60 || !modCoopLead() || !modCoopLead()->prop) {
 		return;
 	}
 
@@ -11347,7 +11509,7 @@ static void modRandomTickArmGuards(void)
 		s32 wn, mn;
 
 		if (chr->chrnum < 0 || !chr->prop || !chr->model || chr->prop->type != PROPTYPE_CHR || chr->aibot
-				|| chr->race != RACE_HUMAN || chrIsDead(chr) || chr == g_Vars.bond->prop->chr
+				|| chr->race != RACE_HUMAN || chrIsDead(chr) || chr == modCoopLead()->prop->chr
 				|| (chr->team & (TEAM_ALLY | TEAM_NONCOMBAT | TEAM_00 | 0x6c))
 				|| chr->weapons_held[HAND_RIGHT] || chr->weapons_held[HAND_LEFT]
 				|| modRandomIsCivilianChr(chr) || g_ModRandomSurrendered[chr->chrnum & 1023]
@@ -11391,11 +11553,11 @@ static bool modRandomSpawnMrBlond(void)
 		chr->alertness = 100;
 		chr->ailist = ailistFindById(GAILIST_SEARCH_FOR_PLAYER);
 		chr->aishotlist = GAILIST_ALERTED;
-		chr->target = g_Vars.bond->prop - g_Vars.props;
+		chr->target = modCoopLead()->prop - g_Vars.props;
 		g_ModRandomEventGrant = true;
 		chrGiveWeaponWithAutoModel(chr, WEAPON_ROCKETLAUNCHER, 0);
 		g_ModRandomEventGrant = false;
-		chrGoToProp(chr, g_Vars.bond->prop, GOPOSFLAG_RUN);
+		chrGoToProp(chr, modCoopLead()->prop, GOPOSFLAG_RUN);
 		rebuildTeams();
 		rebuildSquadrons();
 		return true;
@@ -11414,7 +11576,7 @@ static void modRandomTickBlond(void)
 {
 	s32 i;
 
-	if (!g_Vars.bond || !g_Vars.bond->prop || g_Vars.lvframe60 % TICKS(5) != 0) {
+	if (!modCoopLead() || !modCoopLead()->prop || g_Vars.lvframe60 % TICKS(5) != 0) {
 		return;
 	}
 
@@ -11428,17 +11590,20 @@ static void modRandomTickBlond(void)
 			continue;
 		}
 
-		chr->target = g_Vars.bond->prop - g_Vars.props;
+		struct prop *playerprop = modCoopNearest(&chr->prop->pos)->prop;
+
+		chr->target = playerprop - g_Vars.props;
+		chr->p1p2 = playermgrGetPlayerNumByProp(playerprop);
 		dist = chrGetDistanceToTarget(chr);
 		inrange = dist < 9000.0f && chrHasLosToTarget(chr);
 
 		if (inrange) {
 			if (chr->actiontype != ACT_ATTACK) {
-				chrTryAttackStand(chr, ATTACKFLAG_AIMATBOND, 0);
+				chrTryAttackStand(chr, ATTACKFLAG_AIMATTARGET, 0);
 			}
 		} else if (chr->actiontype == ACT_ATTACK) {
 			chrStop(chr);
-			chrGoToProp(chr, g_Vars.bond->prop, GOPOSFLAG_RUN);
+			chrGoToProp(chr, playerprop, GOPOSFLAG_RUN);
 		}
 	}
 }
@@ -11489,12 +11654,12 @@ static s32 modRandomWarzonePads(struct modrandomwarzonepad *pads, bool ally)
 			separation = MIN(separation, dx * dx + dy * dy + dz * dz);
 		}
 
-		if (g_ModRandomBenchPerSide > 0 && g_Vars.bond && g_Vars.bond->prop) {
+		if (g_ModRandomBenchPerSide > 0 && modCoopLead() && modCoopLead()->prop) {
 			// MOD: bench - partners about 700 from the player, enemies about 2200, on the
 			// player's floor; the nearest to those distances come first
-			f32 bx = pad.pos.x - g_Vars.bond->prop->pos.x;
-			f32 by = pad.pos.y - g_Vars.bond->prop->pos.y;
-			f32 bz = pad.pos.z - g_Vars.bond->prop->pos.z;
+			f32 bx = pad.pos.x - modCoopLead()->prop->pos.x;
+			f32 by = pad.pos.y - modCoopLead()->prop->pos.y;
+			f32 bz = pad.pos.z - modCoopLead()->prop->pos.z;
 			f32 want = ally ? 700.0f : 2200.0f;
 			f32 off = bx * bx + bz * bz - want * want;
 
@@ -11737,7 +11902,7 @@ static void modRandomWarzoneFight(struct chrdata *chr, struct chrdata **opponent
 	bool canAttack = target && nearest <= MODRANDOM_WARZONE_RANGE_SQ && modRandomWarzoneTargetVisible(chr, target);
 
 	if (chr->team == TEAM_ENEMY) {
-		struct prop *player = g_Vars.bond->prop;
+		struct prop *player = modCoopLead()->prop;
 
 		if (chrGetSquaredDistanceToCoord(chr, &player->pos) <= MODRANDOM_WARZONE_RANGE_SQ
 				&& chrIsLookingAtPos(chr, &player->pos, 64) && modRandomWarzoneTargetVisible(chr, player)) {
@@ -11792,11 +11957,11 @@ static void modRandomWarzoneFight(struct chrdata *chr, struct chrdata **opponent
  */
 static void modRandomTickHated(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	bool changed = false;
 	s32 i;
 
-	if (!g_ModRandomHated || lvIsPaused() || g_InCutscene || g_ModRandomRunOver
+	if (!g_ModRandomHated || modCoopIsPaused() || g_InCutscene || g_ModRandomRunOver
 			|| !player || !player->prop || player->isdead || player->dostartnewlife
 			|| g_Vars.lvframe60 % 30 >= g_Vars.lvupdate60) { // twice a second
 		return;
@@ -11885,7 +12050,7 @@ static void modRandomTickHated(void)
 
 static void modRandomTickArmedCivs(void)
 {
-	if (lvIsPaused() || g_InCutscene || g_ModRandomRunOver) {
+	if (modCoopIsPaused() || g_InCutscene || g_ModRandomRunOver) {
 		return;
 	}
 
@@ -11936,11 +12101,11 @@ static void modRandomTickArmedCivs(void)
 		}
 
 		// hated: the player is an enemy of the Riot civs too, if nearer than any guard
-		if (g_ModRandomHated && g_Vars.bond && g_Vars.bond->prop && !g_Vars.bond->isdead) {
-			const f32 pdistance = chrGetSquaredDistanceToCoord(chr, &g_Vars.bond->prop->pos);
+		if (g_ModRandomHated && modCoopLead() && modCoopLead()->prop && !modCoopLead()->isdead) {
+			const f32 pdistance = chrGetSquaredDistanceToCoord(chr, &modCoopLead()->prop->pos);
 
 			if (pdistance < nearest) {
-				target = g_Vars.bond->prop;
+				target = modCoopLead()->prop;
 				nearest = pdistance;
 			}
 		}
@@ -11973,19 +12138,24 @@ static void modRandomTickArmedCivs(void)
  */
 static void modRandomTickSwarmHunters(void)
 {
-	if (g_ModRandomNumSwarmHunters <= 0 || lvIsPaused() || g_InCutscene || g_ModRandomRunOver) {
+	if (g_ModRandomNumSwarmHunters <= 0 || modCoopIsPaused() || g_InCutscene || g_ModRandomRunOver) {
 		return;
 	}
 
 	for (s32 h = 0; h < g_ModRandomNumSwarmHunters; h++) {
 		struct chrdata *chr = chrFindByLiteralId(g_ModRandomSwarmHunters[h]);
-		struct prop *home = g_ModRandomSwarmFollows[h] && g_Vars.bond ? g_Vars.bond->prop : NULL;
+		struct prop *home = NULL;
 		struct prop *target = NULL;
 		f32 nearest = FLT_MAX;
 
 		if (!chr || !chr->prop || !chr->model || chrIsDead(chr) || chr->team != TEAM_ALLY
 				|| (g_Vars.lvframe60 + chr->chrnum) % 12 >= g_Vars.lvupdate60 || !modRandomTacticsCanGiveOrder(chr)) {
 			continue;
+		}
+
+		if (g_ModRandomSwarmFollows[h]) {
+			g_ModRandomCaller = g_ModRandomSwarmFollows[h] - 1; // whoever called them
+			home = modRandomCaller() ? modRandomCaller()->prop : NULL;
 		}
 
 		if (chr->ailist != ailistFindById(GAILIST_IDLE)) {
@@ -12025,7 +12195,7 @@ static void modRandomTickSwarmHunters(void)
 						chrTryStop(chr);
 					}
 				} else if (away > 350.0f * 350.0f && (chr->actiontype != ACT_GOPOS
-						|| chrGetSquaredDistanceToCoord(g_Vars.bond->prop->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f)) {
+						|| chrGetSquaredDistanceToCoord(modCoopLead()->prop->chr, &chr->act_gopos.endpos) > 250.0f * 250.0f)) {
 					chrGoToProp(chr, home, GOPOSFLAG_RUN);
 				}
 			}
@@ -12318,7 +12488,7 @@ static void modRandomTickGrenadeWarn(void)
 	s32 j;
 	s32 spoke = 0;
 
-	if (!g_Vars.bond || !g_Vars.bond->prop || (g_Vars.lvframe60 + 1) % 6 >= g_Vars.lvupdate60) {
+	if (!modCoopLead() || !modCoopLead()->prop || (g_Vars.lvframe60 + 1) % 6 >= g_Vars.lvupdate60) {
 		return;
 	}
 
@@ -12378,9 +12548,9 @@ static void modRandomTickObjectiveGuards(void)
 	struct chrdata *chr;
 	s32 body, head, wn, mn, p;
 
-	if (!modRandomIsOn() || !modRandomSequential() || g_ModRandomRunOver || g_InCutscene || lvIsPaused() || !g_PadsFile
-			|| !g_ModRandomReached || !g_Vars.bond || !g_Vars.bond->prop || g_Vars.bond->isdead
-			|| g_Vars.currentplayer != g_Vars.bond || g_ModRandomCleared >= g_ModRandomNumTargets) {
+	if (!modRandomIsOn() || !modRandomSequential() || g_ModRandomRunOver || g_InCutscene || modCoopIsPaused() || !g_PadsFile
+			|| !g_ModRandomReached || !modCoopLead() || !modCoopLead()->prop || modCoopLead()->isdead
+			|| g_Vars.currentplayer != modCoopLead() || g_ModRandomCleared >= g_ModRandomNumTargets) {
 		return;
 	}
 
@@ -12471,8 +12641,8 @@ static void modRandomTickObjectiveGuards(void)
 static void modRandomTickEvent(void)
 {
 	AIP_TIME(AIP_MODOTHER, modRandomTickObjectiveGuards());
-	if (g_Vars.bond && g_Vars.bond->prop && g_Vars.currentplayer == g_Vars.bond
-			&& !g_Vars.bond->isdead && !g_ModRandomRunOver && !g_InCutscene && !lvIsPaused()) {
+	if (modCoopLead() && modCoopLead()->prop && g_Vars.currentplayer == modCoopLead()
+			&& !modCoopLead()->isdead && !g_ModRandomRunOver && !g_InCutscene && !modCoopIsPaused()) {
 		AIP_TIME(AIP_EVENTS, modRandomTickNewEvents());
 	}
 	AIP_TIME(AIP_ALIENWAR, modRandomTickAlienWar());
@@ -12493,8 +12663,8 @@ static void modRandomTickEvent(void)
 
 	if (g_ModRandomEventKind == MODEVENT_ALIEN_WAR || g_ModRandomEventKind == MODEVENT_NONE
 			|| g_ModRandomEventLeft <= 0 || g_ModRandomRunOver
-			|| !g_Vars.bond || !g_Vars.bond->prop || g_Vars.currentplayer != g_Vars.bond
-			|| g_Vars.bond->isdead || lvIsPaused() || g_InCutscene || g_Vars.lvframe60 < g_ModRandomEventNext60) {
+			|| !modCoopLead() || !modCoopLead()->prop || g_Vars.currentplayer != modCoopLead()
+			|| modCoopLead()->isdead || modCoopIsPaused() || g_InCutscene || g_Vars.lvframe60 < g_ModRandomEventNext60) {
 		return;
 	}
 
@@ -12529,10 +12699,10 @@ static void modRandomTickEvent(void)
 // Every objective done is worth a quarter of a shield, once.
 static void modRandomTickObjectiveShield(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	s32 i;
 
-	if (!player || g_Vars.currentplayer != player || player->isdead || g_InCutscene || lvIsPaused()) {
+	if (!player || g_Vars.currentplayer != player || player->isdead || g_InCutscene || modCoopIsPaused()) {
 		return;
 	}
 
@@ -12540,14 +12710,23 @@ static void modRandomTickObjectiveShield(void)
 		if (!(g_ModRandomShieldPaid & (1u << i)) && objectiveCheck(i) == OBJECTIVE_COMPLETE) {
 			g_ModRandomShieldPaid |= 1u << i;
 			modRandomEventObjectiveDone();
-			playerAddBonusShield(0.25f);
+
+			for (s32 p = 0; p < PLAYERCOUNT(); p++) {
+				if (g_Vars.players[p] == player || (modCoopIsOn() && !g_Vars.players[p]->isdead)) {
+					const s32 prevplayernum = g_Vars.currentplayernum;
+
+					setCurrentPlayerNum(p);
+					playerAddBonusShield(0.25f);
+					setCurrentPlayerNum(prevplayernum);
+				}
+			}
 		}
 	}
 }
 
 static void modRandomTickObjectiveBanner(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	s32 i;
 
 	if (!modRandomIsOn() || modRunIsOn() || modRandomIsEndless() || g_ModRandomRunOver
@@ -12555,7 +12734,7 @@ static void modRandomTickObjectiveBanner(void)
 #ifndef PLATFORM_N64
 			|| g_ModRandomEventNotice240 > 0
 #endif
-			|| g_InCutscene || g_Vars.in_cutscene || lvIsPaused() || !player
+			|| g_InCutscene || g_Vars.in_cutscene || modCoopIsPaused() || !player
 			|| g_Vars.currentplayer != player || player->mpmenuon || player->isdead
 			|| player->dostartnewlife || g_ModRandomSpawnPending || g_Vars.lvframenum < 10) {
 		return;
@@ -12569,7 +12748,7 @@ static void modRandomTickObjectiveBanner(void)
 
 			char text[MODRANDOM_TEXTLEN + 2];
 			snprintf(text, sizeof(text), "%s\n", g_ModRandomObjText[i]);
-			hudmsgCreateWithFlags(text, HUDMSGTYPE_EVENT,
+			modCoopMessageAll(text, HUDMSGTYPE_EVENT,
 				HUDMSGFLAG_DELAY | HUDMSGFLAG_ALLOWDUPES | HUDMSGFLAG_OBJECTIVE);
 			g_ModRandomAnnouncedObjective = i;
 			return;
@@ -12583,7 +12762,7 @@ static void modRandomTickObjectiveBanner(void)
 
 static void modRandomTickSpawnClear(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	struct chrdata *own = player && player->prop ? player->prop->chr : NULL;
 	s32 i;
 
@@ -12603,6 +12782,7 @@ static void modRandomTickSpawnClear(void)
 			continue;
 		}
 
+		player = modCoopNearest(&prop->pos);
 		dx = prop->pos.x - player->prop->pos.x;
 		dy = prop->pos.y - player->prop->pos.y;
 		dz = prop->pos.z - player->prop->pos.z;
@@ -12629,7 +12809,7 @@ static void modRandomTickSpawnClear(void)
 
 static void modRandomTickSafeStart(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 	struct chrdata *own = player && player->prop ? player->prop->chr : NULL;
 	static s32 turned;
 	s32 i;
@@ -12658,6 +12838,7 @@ static void modRandomTickSafeStart(void)
 			continue;
 		}
 
+		player = modCoopNearest(&prop->pos);
 		dx = player->prop->pos.x - prop->pos.x;
 		dy = player->prop->pos.y - prop->pos.y;
 		dz = player->prop->pos.z - prop->pos.z;
@@ -12682,13 +12863,26 @@ static void modRandomTickSafeStart(void)
 	}
 }
 
+/** The current player calls aliens in: added to what is still to come of a call before it. */
+static void modRandomCallAliens(s32 which, s32 count)
+{
+	struct modrandomcall *call = &g_ModRandomAlienCalls[modCoopIsOn() ? g_Vars.currentplayernum : 0][which];
+
+	if (call->wanted <= 0) {
+		call->got = 0;
+	}
+
+	call->wanted = call->wanted > 0 ? call->wanted + count : count;
+	call->until60 = g_Vars.lvframe60 + MODRANDOM_CALL_TICKS;
+}
+
 static void modRandomTickSpentItem(void)
 {
 	modRandomTickEvent();
 	modRandomTickSpawnClear();
 	modRandomTickSafeStart();
 
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopIsOn() ? g_Vars.currentplayer : g_Vars.bond;
 
 	modRandomTickFriendPhone();
 	modRandomTickAlienAllies();
@@ -12716,16 +12910,12 @@ static void modRandomTickSpentItem(void)
 	if (player->devicesactive & DEVICE_MAIANBACKUP) {
 		player->devicesactive &= ~DEVICE_MAIANBACKUP;
 		invRemoveItemByNum(WEAPON_DISGUISE40);
-		g_ModRandomAlienAllyFaction = 1;
-		g_ModRandomAlienAllyWanted = 6;
-		g_ModRandomAlienAllyGot = g_ModRandomAlienAllyTries = 0;
+		modRandomCallAliens(0, 6);
 	}
 	if (player->devicesactive & DEVICE_SKEDARSWARM) {
 		player->devicesactive &= ~DEVICE_SKEDARSWARM;
 		invRemoveItemByNum(WEAPON_DISGUISE41);
-		g_ModRandomAlienAllyFaction = 2;
-		g_ModRandomAlienAllyWanted = MODRANDOM_SWARM_SIZE;
-		g_ModRandomAlienAllyGot = g_ModRandomAlienAllyTries = 0;
+		modRandomCallAliens(1, MODRANDOM_SWARM_SIZE);
 	}
 }
 
@@ -12851,10 +13041,10 @@ void modRandomAlienItemsSet(bool enabled)
 /** The climax: once the last target is down, find the computer and activate it. */
 static void modRandomTickClimax(void)
 {
-	struct player *player = g_Vars.bond;
+	struct player *player = modCoopLead();
 
 	if (g_ModRandomClimaxSlot < 0 || g_ModRandomClimaxDone || g_ModRandomRunOver || g_ModRandomAlienWarActive
-			|| g_InCutscene || lvIsPaused() || g_Vars.currentplayer != g_Vars.bond
+			|| g_InCutscene || modCoopIsPaused() || g_Vars.currentplayer != modCoopLead()
 			|| !player || !player->prop || player->isdead || player->dostartnewlife
 			|| g_ModRandomSpawnPending || g_Vars.lvframenum < 2) {
 		return;
@@ -12944,7 +13134,7 @@ static void modRandomTickGuaranteed(void)
 	s32 i;
 
 	if (n <= 0 || g_ModRandomGuaranteedTicks < 0 || g_InCutscene || g_Vars.lvframenum < 3
-			|| g_Vars.currentplayer != g_Vars.bond || !g_Vars.bond || !g_Vars.bond->prop) {
+			|| g_Vars.currentplayer != modCoopLead() || !modCoopLead() || !modCoopLead()->prop) {
 		return;
 	}
 
@@ -13105,7 +13295,7 @@ void modRandomTick(void)
 			}
 		}
 
-		if (modRandomIsOn() && lastframe != 0 && g_Vars.lvframenum > 90 && !lvIsPaused() && logged < 150
+		if (modRandomIsOn() && lastframe != 0 && g_Vars.lvframenum > 90 && !modCoopIsPaused() && logged < 150
 				&& now - lastframe > 20000u && now - lastframe < 2000000u) {
 			logged++;
 			sysLogPrintf(0, "perf: slow frame %d ms (stage 0x%02x, frame %d): %d live and %d dead chrs animated, "
@@ -13300,15 +13490,17 @@ void modRandomTick(void)
 				pl->gunctrl.gunmemowner, pl->gunctrl.gunmemnew, pl->gunctrl.gunmemtype, pl->gunctrl.gunlocktimer,
 				pl->gunctrl.masterloadstate, pl->gunctrl.gunloadstate,
 				pl->hands[HAND_RIGHT].loadedammo[0], pl->hands[HAND_RIGHT].inuse,
-				pl->haschrbody, g_Vars.lockscreen, lvIsPaused());
+				pl->haschrbody, g_Vars.lockscreen, modCoopIsPaused());
 	}
 #endif
+
+	modCoopTick();
 
 	if (modCareerIsOn()) {
 		modCareerTick();
 	}
 
-	if (modRunIsArenaMission() && !g_InCutscene && g_Vars.currentplayer == g_Vars.bond) {
+	if (modRunIsArenaMission() && !g_InCutscene && g_Vars.currentplayer == modCoopLead()) {
 		const s32 guardlimit = modRandomArenaGuardLimit();
 		for (s32 id = 1000; id < 1000 + guardlimit; id++) {
 			struct chrdata *chr = chrFindByLiteralId(id);
@@ -13320,7 +13512,7 @@ void modRandomTick(void)
 		}
 	}
 	if (modRandomIsOn() && !g_InCutscene && g_Vars.lvframenum >= 2
-			&& g_Vars.currentplayer == g_Vars.bond) {
+			&& g_Vars.currentplayer == modCoopLead()) {
 		s32 i;
 		for (i = 0; i < g_ModRandomNumPatrols; i++) {
 			struct modrandompatrol *patrol = &g_ModRandomPatrols[i];
@@ -13355,14 +13547,14 @@ void modRandomTick(void)
 	// is complete. Endless and Randomizer Run have their own completion rules.
 	if (modRandomIsOn() && !modRandomIsEndless() && !modRunIsOn()
 			&& modRandomGetVersion() >= 8 && !g_ModRandomRunOver && !g_ModRandomAlienWarActive
-			&& g_ModRandomNumObjectives > 0 && g_Vars.currentplayer == g_Vars.bond
+			&& g_ModRandomNumObjectives > 0 && g_Vars.currentplayer == modCoopLead()
 			&& !g_InCutscene && !g_Vars.currentplayer->isdead
 			&& modRandomAllObjectivesComplete()) {
 		if (g_ModRandomEndDelay60 == 0) {
 			// Leave the completed level playable briefly so the final kill,
 			// boon and guard reaction are visible before the results screen.
 			g_ModRandomEndDelay60 = g_Vars.lvframe60 + TICKS(300);
-			hudmsgCreateWithFlags("Mission complete. Extracting in 5 seconds...\n",
+			modCoopMessageAll("Mission complete. Extracting in 5 seconds...\n",
 				HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_ALLOWDUPES);
 		} else if (g_Vars.lvframe60 >= g_ModRandomEndDelay60
 #ifndef PLATFORM_N64
@@ -13406,7 +13598,7 @@ static void modRandomTickEndless(void)
 		return;
 	}
 
-	if (player != g_Vars.bond || g_InCutscene) {
+	if (player != modCoopLead() || g_InCutscene) {
 		return;
 	}
 
@@ -13622,7 +13814,7 @@ bool modRandomTakeSpawn(struct coord *pos, RoomNum *rooms, f32 *angle)
 	struct pad pad;
 
 	if (!g_ModRandomSpawnPending || !modRandomIsOn() || g_ModRandomSpawnPad < 0
-			|| g_Vars.currentplayer != g_Vars.bond) {
+			|| g_Vars.currentplayer != modCoopLead()) {
 		return false;
 	}
 
@@ -13647,6 +13839,10 @@ bool modRandomTakeSpawn(struct coord *pos, RoomNum *rooms, f32 *angle)
 	*angle = atan2f(pad.look.x, pad.look.z);
 
 	modRandomSpawnClear(pos, rooms, *angle);
+
+	// A player's turn runs the other way round from a pad's look (playerReset() does
+	// this for the stage's own starts): without it, one who should look left looks right.
+	*angle = M_BADTAU - *angle;
 
 #ifndef PLATFORM_N64
 	if (modSpawnConfigIsPadOfKind(MODSPAWN_ESCAPE, g_ModRandomSpawnPad)) {

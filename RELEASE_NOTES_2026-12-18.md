@@ -1,35 +1,51 @@
-# Perfect Rogue: changes since build 24
+# Perfect Rogue: changes since build 25
+
+## Local co-op, 2 to 4 players
+- On the Perfect Rogue or Gauntlet page, other controllers press **START** to join the lobby. Each player gets their own menu.
+- Boons, stats and end screens are per player. Hunter waves grow with the number of players, and each hunter picks one player to chase.
+- A dead player comes back after ten seconds, near a teammate, by taking half of the others' health.
+- Punishment waves go after whoever killed the civilian.
+
+## Players
+- **Player Model:** choose your character. In co-op you start as the usual co-op partner.
+- **Gameplay Helpers**, set per player:
+  - **Objective Path:** translucent arrows on the ground that lead to the target.
+  - **Highlight Allies:** allies tinted green.
+  - **Highlight Objectives:** yellow to kill, blue to pacify.
+  - **Guns Start Loaded (Cheat):** a gun you pick up for the first time has a full clip.
+- **Weapon wheel:** more pages, so you can click through every gun you carry.
+- The next and previous weapon buttons skip grenades, mines and throwing knives.
+
+## Menu
+- Picking Perfect Rogue starts its own music (Alien Conflict) and background.
 
 ## Combat
-- **Hunters attack.** Up to five at a time now leave their posts and run at you, and the next one is sent when one falls. A hunter that loses sight of you comes looking.
-- **Punishment guards** arrive on time after a civilian is killed instead of trickling in, and regular hunter waves no longer stop while they do.
-- **Mercy rule:** four shots of a burst can now hurt you (was two).
+- **All NPCs shoot equally well.** Hunters are no better than guards, and the pistol and shotgun accuracy bonuses are gone. Civilians still miss 40% more.
+- Each Gauntlet accuracy step now adds 40% of the base accuracy (was 30%).
+- A guard firing two guns at once is 40% less accurate.
+- **NPCs can no longer shoot you through walls and corners**, and their tracers stop at the wall.
+- **Mercy rule** now depends on difficulty: one burst can hurt you up to 8 times on Agent, 6 on Special Agent and 4 on Perfect Agent. It also covers your shield.
 
-## Permanent boons
-- The second set is now:
-  - **Akimbo SMG Master:** pick up a second SMG of the same kind to dual wield it.
-  - **Grenade Master:** start every mission with 8 grenades.
-  - **Vampire Knives:** every knife kill gives you shield, on top of the knife headshot bonus.
-- Free Riot Button, Second Friend Phone, Free Skedar Swarm and Free Maian Backup are no longer permanent boons.
-- **Skedar Swarm** brings four fewer Skedar, and they fight with claws only.
-- **Maian Backup** Maians carry Callisto NTGs.
+## New permanent boon
+- **Neutron Dropper** (second set): start every mission with 3 N-Bombs.
 
-## Objectives
-- **Always the full number.** A map with few guard posts, such as the Combat Simulator G5 Building, no longer cuts the number of objectives.
-- **dataDyne Defection:** objectives go one way through the building, up or down, and so does the final laptop.
+## Maps
+- **Egyptian:** new default spawns.
+- Spawning laptops no longer start you facing a wall.
 
 ## Fixes
-- Fixed a crash at the start of Area 51 Escape.
-- Walking through a level's original mission-complete zone no longer stops you picking up weapons (Chicago and every other map).
-- NPCs no longer get stuck on open swinging doors.
-- Closing the game during a benchmark no longer leaves its reinforcement limit in your settings.
+- Calls for the Friend Phone, Maian Backup and Skedar Swarm no longer replace one another.
+- A second Riot Button in one mission works properly.
+- Endless points to the right target.
+- Grenades and rockets no longer vanish when many explosions are going off.
+- A rocket's direct hit now counts for whoever fired it.
+- Streets is on by default, as Perfect Gauntlet needs it.
+- Settings and spawn layouts are saved more safely, so a failed save keeps your old file.
+- Controller fixes, including unplugging and replugging.
+- More fixes for crashes and map generation.
 
-## Effects
-- Area 51 Rescue and Escape: the blinding light glare is gone.
-- Dismembered stumps have a textured wound in the character's blood colour.
-
-If hunters rarely show up, check that Max Reinforcements is not set to 1 (the default is 32): older builds could leave it there after a benchmark.
+If you played build 25, your Gauntlet accuracy step may still be saved as 30%. You can change it in the Gauntlet settings.
 
 Voice packs and custom models are not included.
 
-Everything else is as in build 24: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-24
+Everything else is as in build 25: https://github.com/austinwgriffith/PerfectRogue/releases/tag/build-25

@@ -13,6 +13,7 @@
 #include "game/endscreen.h"
 #include "game/playermgr.h"
 #include "game/lv.h"
+#include "game/modcoop.h"
 #include "game/music.h"
 #include "game/mplayer/ingame.h"
 #include "game/modcareer.h"
@@ -321,8 +322,10 @@ void menuTick(void)
 				}
 			}
 
-			mpCalculateLockIfLastWinnerOrLoser();
-			challengePerformSanityChecks();
+			if (!modCoopLobbyIsOpen()) {
+				mpCalculateLockIfLastWinnerOrLoser();
+				challengePerformSanityChecks();
+			}
 		}
 
 		for (i = 0; i < MAX_PLAYERS; i++) {
@@ -339,6 +342,7 @@ void menuTick(void)
 
 #ifndef PLATFORM_N64
 		menuUpdateSoloPlayer();
+		modCoopLobbyTick();
 #endif
 
 		for (i = 0; i < MAX_PLAYERS; i++) {
@@ -416,6 +420,9 @@ void menuTick(void)
 							} else {
 								menuPushRootDialog(&g_MpQuickGoMenuDialog, MENUROOT_MPSETUP);
 							}
+						} else if (g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE) {
+							// the Perfect Rogue lobby: opened below
+							g_Vars.waitingtojoin[i] = true;
 						} else {
 							// Joining from advanced setup
 							g_MpNumJoined++;
@@ -423,7 +430,17 @@ void menuTick(void)
 						}
 					}
 
-					if ((buttons & START_BUTTON) == 0) {
+					if (g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE) {
+						if (g_Vars.waitingtojoin[i] && i > 0 && g_Menus[0].curdialog) {
+							g_Vars.waitingtojoin[i] = false;
+							g_MpNumJoined++;
+							g_Menus[i].playernum = i;
+							menuPushRootDialog(&g_CoopLobbyDialog, MENUROOT_MPSETUP);
+							modCoopLobbyJoined(i); // their options first
+							func0f0f8300();
+							sndStart(var80095200, SFX_EXPLOSION_809A, 0, -1, -1, -1, -1, -1);
+						}
+					} else if ((buttons & START_BUTTON) == 0) {
 						if (buttons & B_BUTTON) {
 							// No dialog open and pressing B -> no longer
 							// waiting to join
@@ -451,7 +468,7 @@ void menuTick(void)
 							}
 						}
 					}
-				} else {
+				} else if (!modCoopJoinTick(i)) {
 					g_Vars.mpsetupmenu = 0;
 					g_Vars.waitingtojoin[i] = false;
 				}
@@ -472,7 +489,9 @@ void menuTick(void)
 						}
 
 						if (playernum >= 0) {
-							if (g_Vars.coopplayernum >= 0) {
+							if (modCoopIsOn()) {
+								randomMenuSummaryReopen(playernum);
+							} else if (g_Vars.coopplayernum >= 0) {
 								s32 prevplayernum = g_Vars.currentplayernum;
 								setCurrentPlayerNum(playernum);
 								endscreenPushCoop();
@@ -491,7 +510,7 @@ void menuTick(void)
 			}
 		}
 
-		if (sp340 &&
+		if (sp340 && (!modCoopLobbyIsOpen() || (g_MpNumJoined >= 2 && modCareerPoolNumPicked() > 0)) &&
 				(g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU)) {
 			func0f0f820c(NULL, -5);
 		}
@@ -527,7 +546,10 @@ void menuTick(void)
 	if ((g_MenuData.isdialogopen || g_MenuData.prevmenuroot != -1) && isdialogopen == false) {
 		if ((g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU)
 				&& g_MenuData.prevmenuroot == -1) {
-			if (g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL) {
+			if (g_Vars.mpsetupmenu == MPSETUPMENU_GENERAL || g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE) {
+				if (g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE) {
+					modCoopLobbyLeft();
+				}
 				g_MenuData.prevmenuroot = MENUROOT_MAINMENU;
 				g_MenuData.prevmenudialog = IS4MB() ? &g_CiMenuViaPauseMenuDialog : &g_CiMenuViaPcMenuDialog;
 			} else if (IS4MB()) {
@@ -540,7 +562,10 @@ void menuTick(void)
 		}
 
 		if (g_MenuData.prevmenuroot != -1) {
-			if (g_MenuData.prevmenuroot == -5) {
+			if (g_MenuData.prevmenuroot == -5 && g_Vars.mpsetupmenu == MPSETUPMENU_ROGUE) {
+				// everyone in the Perfect Rogue lobby is ready
+				modCoopLobbyStart();
+			} else if (g_MenuData.prevmenuroot == -5) {
 				// Match is beginning
 				mpStartMatch();
 				menuStop();
@@ -607,6 +632,7 @@ void menuTick(void)
 			} else {
 				bool startmusic = false;
 				menuPushRootDialog(g_MenuData.prevmenudialog, g_MenuData.prevmenuroot);
+				modCoopLobbyClosed();
 				isdialogopen = true;
 
 				if (g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU) {
@@ -660,6 +686,19 @@ void menuTick(void)
 			case MENUROOT_MPPAUSE:
 				break;
 			case MENUROOT_MPENDSCREEN:
+				if (modCoopIsOn() && modCareerLeaveToGauntletPage()) {
+					// a Perfect Random Gauntlet's closing screen: back to
+					// the Institute, where the Gauntlet page is opened
+					g_Vars.mplayerisrunning = false;
+					g_Vars.normmplayerisrunning = false;
+					g_Vars.lvmpbotlevel = 0;
+					titleSetNextStage(STAGE_CITRAINING);
+					setNumPlayers(1);
+					titleSetNextMode(TITLEMODE_SKIP);
+					mainChangeToStage(STAGE_CITRAINING);
+					break;
+				}
+
 				if (g_Vars.normmplayerisrunning) {
 					var80087260 = 3;
 				} else if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
@@ -721,6 +760,9 @@ void menuTick(void)
 	}
 
 	menuCountDialogs();
+#ifndef PLATFORM_N64
+	modRogueMenuTick();
+#endif
 
 	if (g_MenuData.count == 0) {
 		if (g_MenuData.nextbg != 255) {

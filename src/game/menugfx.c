@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "game/modcoop.h"
 #include "game/modrules.h"
 #include "constants.h"
 #include "game/game_006900.h"
@@ -1621,6 +1622,85 @@ Gfx *menugfxRenderBgCone(Gfx *gdl)
 	}
 
 	gdl = func0f0d4c80(gdl);
+
+	return gdl;
+}
+
+/**
+ * MOD: Perfect Rogue's variation of the cones above: a slow
+ * violet tunnel, and in it four blades of light for each player, in a colour of
+ * their own, which turn against the player before's. A player's fade in as they
+ * join and burn brighter once they are ready.
+ *
+ * (Every turn is a whole number of turns in 20 seconds, so nothing jumps when
+ * the clock they go by starts over.)
+ */
+Gfx *menugfxRenderBgRogue(Gfx *gdl, bool open)
+{
+	static const u32 colours[MAX_PLAYERS] = { 0x00a0ff00, 0xff007000, 0x30ff4000, 0xffa00000 };
+	static const f32 turns[MAX_PLAYERS] = { 1.0f, -1.0f, 2.0f, -2.0f };
+	static f32 strength[MAX_PLAYERS];
+	static f32 fade; // of the whole of it, as the pages open and close
+	const f32 step = M_TAU / 24.0f;
+	const f32 clock = M_TAU * g_20SecIntervalFrac;
+	const s32 prevx = g_MenuProjectFromX;
+	const s32 prevy = g_MenuProjectFromY;
+	s32 i;
+	s32 j;
+
+	fade += ((open ? 1.0f : 0.0f) - fade) * MIN(1.0f, 0.08f * g_Vars.diffframe60f);
+
+	if (fade < 0.01f) {
+		fade = 0.0f;
+		return gdl;
+	}
+
+	gdl = func0f0d4a3c(gdl, 0);
+
+	var8009de90 = -100000;
+	var8009de94 = 100000;
+
+	// the far end drifts about, so the tunnel bends
+	g_MenuProjectFromX = 34.0f * sinf(clock);
+	g_MenuProjectFromY = 22.0f * sinf(clock * 2.0f);
+
+	for (i = 0; i < 8; i++) {
+		const f32 angle = clock + i * M_TAU / 8.0f;
+		const u32 bright = 0x50 + (u32) (0x30 * sinf(clock * 3.0f + i * M_TAU / 4.0f));
+		const u32 colour = (bright << 24) | (bright << 8) * 2 | (u32) (0x6f * fade);
+
+		gdl = menugfxDrawPlane(gdl,
+				160 + (s32) (600.0f * sinf(angle)), 120 + (s32) (600.0f * cosf(angle)),
+				160 + (s32) (600.0f * sinf(angle + M_TAU / 8.0f)), 120 + (s32) (600.0f * cosf(angle + M_TAU / 8.0f)),
+				colour, 0x20005000 | (u32) (0x6f * fade), MENUPLANE_08);
+	}
+
+	for (i = 0; i < MAX_PLAYERS; i++) {
+		const f32 want = g_Menus[i].curdialog == NULL ? 0.0f : modCoopLobbyIsReady(i) ? 1.0f : 0.55f;
+		const f32 radius = 420.0f - i * 60.0f;
+		u32 alpha;
+
+		strength[i] += (want - strength[i]) * MIN(1.0f, 0.05f * g_Vars.diffframe60f);
+		alpha = fade * strength[i] * (175.0f + 50.0f * sinf(clock * 8.0f + i * M_TAU / 4.0f));
+
+		if (alpha < 2) {
+			continue;
+		}
+
+		for (j = 0; j < 4; j++) {
+			const f32 angle = clock * turns[i] + j * M_TAU / 4.0f + i * M_TAU / 16.0f;
+
+			gdl = menugfxDrawPlane(gdl,
+					160 + (s32) (radius * sinf(angle)), 120 + (s32) (radius * cosf(angle)),
+					160 + (s32) (radius * sinf(angle + step)), 120 + (s32) (radius * cosf(angle + step)),
+					colours[i] | alpha, colours[i] | alpha / 5, i & 1 ? MENUPLANE_09 : MENUPLANE_08);
+		}
+	}
+
+	gdl = func0f0d4c80(gdl);
+
+	g_MenuProjectFromX = prevx;
+	g_MenuProjectFromY = prevy;
 
 	return gdl;
 }

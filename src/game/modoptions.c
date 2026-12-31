@@ -14,6 +14,7 @@
 #endif
 #include "game/modrandom.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/modrun.h"
 #include "lib/rng.h"
 
@@ -509,13 +510,14 @@ s32 modGetRandomMaxGuards(void)
 
 s32 modGetRandomSpawnSeconds(void)
 {
+	if (g_CoopBench > 0) return g_CoopBenchWave > 0 ? 5 : 1; // --coop-bench
 	return g_ModOptions.randomspawnseconds < 1 ? 1 : (g_ModOptions.randomspawnseconds > 60 ? 60 : g_ModOptions.randomspawnseconds);
 }
 
 bool modAreMissionDoorsUnlocked(void)
 {
 	return STAGE_IS_LEVEL(g_Vars.stagenum) && g_Vars.stagenum != STAGE_CITRAINING
-		&& !g_Vars.mplayerisrunning && !g_Vars.normmplayerisrunning;
+		&& (!g_Vars.mplayerisrunning || modCoopIsOn()) && !g_Vars.normmplayerisrunning;
 }
 
 s32 modGetRandomRespawnPercent(void)
@@ -525,11 +527,13 @@ s32 modGetRandomRespawnPercent(void)
 
 s32 modGetRandomSpawnCount(void)
 {
+	if (g_CoopBench > 0) return g_CoopBenchWave > 0 ? g_CoopBenchWave : MODRANDOM_MAX_WAVE; // --coop-bench
 	s32 count = g_ModOptions.randomspawncount < 1 ? 1 : (g_ModOptions.randomspawncount > MODRANDOM_MAX_WAVE ? MODRANDOM_MAX_WAVE : g_ModOptions.randomspawncount);
 	if (modCareerIsOn()) {
 		count = MODCAREER_BASE_WAVE_SIZE;
 	}
 	count += modCareerExtraWaveGuards();
+	count *= modCoopPlayerCount(); // co-op: a wave for each player
 	return count > MODRANDOM_MAX_WAVE ? MODRANDOM_MAX_WAVE : count;
 }
 
@@ -794,8 +798,11 @@ bool modIsGuardsAlertedOn(void)
  */
 s32 modGetAlertedGuards(void)
 {
+	if (g_CoopBench > 0) {
+		return 32 * g_CoopBench; // --coop-bench: the shipped limit, whatever the setting
+	}
 	if (modRandomHasReinforcements()) {
-		return modGetRandomMaxGuards(); // bound live reinforcements and reserve their pools at stage load (32 unless the setting is raised)
+		return MIN(MODALARM_GUARDS_MAX, modGetRandomMaxGuards() * modCoopPlayerCount()); // bound live reinforcements and reserve their pools at stage load (32 unless the setting is raised)
 	}
 #ifndef PLATFORM_N64
 	if (modRunIsOn()) {

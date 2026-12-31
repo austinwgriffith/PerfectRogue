@@ -3209,6 +3209,7 @@ s32 modweaponsMpHidden(s32 mpweaponnum);
 #define MPSETUPMENU_ADVSETUP 1
 #define MPSETUPMENU_GENERAL  2
 #define MPSETUPMENU_QUICKGO  3
+#define MPSETUPMENU_ROGUE    4 // MOD: the Perfect Rogue co-op lobby (modcoop.c)
 
 #define MPTEAM_0 0
 #define MPTEAM_1 1

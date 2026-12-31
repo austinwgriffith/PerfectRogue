@@ -34,6 +34,8 @@
 #endif
 
 #ifndef PLATFORM_N64
+#include <string.h>
+#include "gelevels.h"
 extern s32 g_RoomShinyAlphaFloor; // MOD: shiny alpha fix (port/src/video.c)
 #endif
 #include "platform.h"
@@ -112,6 +114,20 @@ struct light *roomGetLight(s32 roomnum, s32 lightnum)
 {
 	return (struct light *)&g_BgLightsFileData[(g_Rooms[roomnum].lightindex + lightnum) * 0x22];
 }
+
+#ifndef PLATFORM_N64
+// GoldenEye Control's mine junction, visible from the cable passage (85).
+static bool roomIsControlJunction(s32 roomnum)
+{
+	if (roomnum != 80 || g_Rooms[roomnum].lightop != LIGHTOP_NONE
+			|| (g_Rooms[roomnum].flags & ROOMFLAG_LIGHTSOFF)) {
+		return false;
+	}
+
+	const char *level = gelevelsName(g_Vars.stagenum);
+	return level && strcmp(level, "Control") == 0;
+}
+#endif
 
 u8 roomGetFinalBrightness(s32 roomnum)
 {
@@ -1485,6 +1501,14 @@ void roomsTickLighting(void)
 						sum = 255;
 					}
 
+#ifndef PLATFORM_N64
+					// A zero transfer total must not black out a locally lit junction.
+					// Resolve this before props and the background sample the light.
+					if (sum == 0 && g_Rooms[i].br_settled_local > g_Rooms[i].br_base
+							&& roomIsControlJunction(i)) {
+						sum = g_Rooms[i].br_settled_local;
+					}
+#endif
 					g_Rooms[i].br_settled_regional = sum;
 					g_Rooms[i].flags |= ROOMFLAG_BRIGHTNESS_CALCED;
 					g_Rooms[i].flags |= ROOMFLAG_NEEDRESHADE;
@@ -1649,6 +1673,15 @@ void roomHighlight(s32 roomnum)
 		}
 
 		br_settled_regional = roomGetSettledRegionalBrightnessForPlayer(roomnum);
+#ifndef PLATFORM_N64
+		// At full brightness the baked colours can be bound directly.
+		if (br_settled_regional == 255 && g_Rooms[roomnum].br_flash == 0
+				&& !USINGDEVICE(DEVICE_NIGHTVISION) && !USINGDEVICE(DEVICE_IRSCANNER)
+				&& roomIsControlJunction(roomnum)) {
+			g_Rooms[roomnum].colours = g_Rooms[roomnum].gfxdata->colours;
+			return;
+		}
+#endif
 		numcolours = g_Rooms[roomnum].gfxdata->numcolours;
 		dst = gfxAllocateColours(numcolours);
 		g_Rooms[roomnum].colours = dst;

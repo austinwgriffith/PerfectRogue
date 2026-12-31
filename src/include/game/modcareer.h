@@ -49,6 +49,14 @@ s32 modCareerStartMissionNumber(s32 option); // the mission an option starts at
 bool modCareerStartOptionUnlocked(s32 option);
 bool modCareerStartMissionUnlocked(void);
 extern s32 g_ModAchvLevel[MODACHV_COUNT];
+extern s32 g_ModAchvLevelCoop[MODACHV_COUNT]; // co-op's own
+extern s32 g_ModCareerBestCoop;
+s32 *modAchvLevels(void); // co-op's own when it is co-op's menu or Gauntlet
+struct prop;
+s32 modCareerMe(void);               // the player the Gauntlet's own things are those of
+s32 modCareerActAs(s32 playernum);   // ...for a while: returns what to put back
+bool modCareerPropHasPerm(struct prop *prop, s32 perm);
+bool modCareerWindowsPending(void);
 const char *modAchvName(s32 index);
 const char *modAchvDescription(s32 index);
 extern s32 g_ModCareerHideUnfunMaps;
@@ -146,10 +154,12 @@ enum {
 	MODCAREER_PERM_AKIMBO_SMG, // Akimbo SMG Master: a second SMG of a kind picked up goes in the other hand
 	MODCAREER_PERM_GRENADES,   // Grenade Master: 8 grenades at the start of every mission
 	MODCAREER_PERM_VAMPIRE,    // Vampire Knives: every combat knife kill gives shield
+	MODCAREER_PERM_NBOMBS,     // Neutron Dropper: 3 N-Bombs at the start of every mission
 	MODCAREER_PERM_COUNT
 };
 #define MODCAREER_PERM_FIRST_REFRESH MODCAREER_PERM_AKIMBO_SMG
 #define MODCAREER_VAMPIRE_SHIELD 0.1f // a knife kill, on top of the 10% a thrown knife to the head gives
+#define MODCAREER_DROPPER_NBOMBS 3    // Neutron Dropper
 #define MODCAREER_MASTER_GRENADES 8   // Grenade Master: in place of the usual 3
 bool modCareerPermPending(void);       // a permanent pick is owed before the mission is played
 s32 modCareerPermCount(void);          // how many are on offer

@@ -4,6 +4,7 @@
 #ifdef PD_PHYSICS
 #include "game/cheats.h" // MOD: Deadly Punch
 #endif
+#include "game/activemenu.h"
 #include "game/chraction.h"
 #include "game/game_006900.h"
 #include "game/bondgun.h"
@@ -482,6 +483,16 @@ void amGetSlotDetails(s32 slot, u32 *flags, char *label)
 	case 0: // Weapon screen
 		if (slot == 4) {
 			strcpy(label, langGet(L_MISC_170)); // "Weapon"
+#ifndef PLATFORM_N64
+			if (amHasWeaponPages() && g_AmMenus[g_AmIndex].numweaponpages > 1) {
+				if (PLAYERCOUNT() > 1) { // (there is no room for the word beside long names)
+					sprintf(label, "%d/%d", g_AmMenus[g_AmIndex].weaponpage + 1, g_AmMenus[g_AmIndex].numweaponpages);
+				} else {
+					sprintf(label, "%.*s %d/%d", (int)MIN(strcspn(langGet(L_MISC_170), "\r\n"), 16), langGet(L_MISC_170),
+							g_AmMenus[g_AmIndex].weaponpage + 1, g_AmMenus[g_AmIndex].numweaponpages);
+				}
+			}
+#endif
 			return;
 		}
 
@@ -757,6 +768,96 @@ void amChangeScreen(s32 step)
 	g_AmMenus[g_AmIndex].slotwidth = amCalculateSlotWidth();
 }
 
+#ifndef PLATFORM_N64
+s32 g_AmTestHold = 0;
+s32 g_AmTestClick = 0;
+
+/**
+ * MOD: weapon pages - in a mission the weapon screen shows eight weapons at a
+ * time, and the fire button goes to the next eight and round to the first again.
+ * (Stock showed eight and never the rest, and the button went to the gun's
+ * functions, which have buttons of their own.) Combat Simulator matches, with six
+ * weapons at most and the simulants' orders on that button, are as they were.
+ */
+bool amHasWeaponPages(void)
+{
+	return !g_Vars.normmplayerisrunning && !g_AmMenus[g_AmIndex].grenades && g_AmMenus[g_AmIndex].screenindex == 0;
+}
+
+/** Whether the menu shows a thing at all: the same rule as the first page's. */
+static bool amShowsWeapon(s32 weaponnum)
+{
+	return ((weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_DISGUISE41)
+			|| weaponnum == WEAPON_TESTER || weaponnum == WEAPON_PRESIDENTSCANNER
+			|| weaponnum == WEAPON_COMMSRIDER || weaponnum == WEAPON_PSYCHOSIS_KNIFE
+#ifdef PD_MODS
+			|| modweaponIsExtra(weaponnum)
+#endif
+			|| weaponnum == WEAPON_SUICIDEPILL
+			|| weaponnum == WEAPON_SUITCASE)
+		&& !(PLAYER_EXTCFG().hidethrowables && weaponHasFlag(weaponnum, WEAPONFLAG_THROWABLE));
+}
+
+/** The first page is made: the weapons it had no room for are the others. */
+static void amAssignWeaponPage(void)
+{
+	struct activemenu *am = &g_AmMenus[g_AmIndex];
+	const s32 numitems = invGetCount();
+	u8 rest[256];
+	s32 numrest = 0;
+	s32 i;
+	s32 j;
+
+	am->numweaponpages = 1;
+
+	if (g_Vars.normmplayerisrunning) {
+		am->weaponpage = 0;
+		return;
+	}
+
+	for (i = 0; i < numitems && i < 0xff; i++) {
+		bool shown = false;
+
+		for (j = 0; j < ARRAYCOUNT(am->invindexes); j++) {
+			shown = shown || am->invindexes[j] == i;
+		}
+
+		if (!shown && amShowsWeapon(invGetWeaponNumByIndex(i))) {
+			rest[numrest++] = i;
+		}
+	}
+
+	am->numweaponpages += (numrest + ARRAYCOUNT(am->invindexes) - 1) / ARRAYCOUNT(am->invindexes);
+
+	if (am->weaponpage >= am->numweaponpages) {
+		am->weaponpage = am->numweaponpages - 1;
+	}
+
+	if (am->weaponpage > 0) {
+		for (i = 0; i < ARRAYCOUNT(am->invindexes); i++) {
+			const s32 index = (am->weaponpage - 1) * ARRAYCOUNT(am->invindexes) + i;
+
+			am->invindexes[g_AmMapping[i]] = index < numrest ? rest[index] : 0xff;
+		}
+	}
+}
+
+void amNextWeaponPage(void)
+{
+	struct activemenu *am = &g_AmMenus[g_AmIndex];
+
+	if (am->numweaponpages > 1) {
+		am->weaponpage = (am->weaponpage + 1) % am->numweaponpages;
+		amAssignWeaponSlots();
+		amChangeScreen(0);
+
+		// the mouse back in the middle: letting go now changes nothing
+		am->mousex = 0;
+		am->mousey = 0;
+	}
+}
+#endif
+
 void amAssignWeaponSlots(void)
 {
 	s32 numitems = invGetCount();
@@ -858,6 +959,10 @@ void amAssignWeaponSlots(void)
 			}
 		}
 	}
+
+#ifndef PLATFORM_N64
+	amAssignWeaponPage();
+#endif
 }
 
 void amOpen(void)
@@ -866,6 +971,7 @@ void amOpen(void)
 		g_AmIndex = g_Vars.currentplayernum;
 #ifndef PLATFORM_N64
 		g_AmMenus[g_AmIndex].grenades = false;
+		g_AmMenus[g_AmIndex].weaponpage = 0;
 #endif
 		g_Vars.currentplayer->activemenumode = AMMODE_VIEW;
 		g_PlayersWithControl[g_Vars.currentplayernum] = false;

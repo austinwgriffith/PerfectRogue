@@ -6208,6 +6208,121 @@ bool bgSeeThroughBetween(struct coord *from, RoomNum *fromrooms, struct coord *t
 }
 #endif
 
+#ifndef PLATFORM_N64
+// whether the segment passes through a room's box, to not load a room that can't matter
+static bool bgSegmentTouchesRoom(const struct coord *from, const struct coord *to, s32 roomnum)
+{
+	f32 enter = 0.0f;
+	f32 leave = 1.0f;
+
+	for (s32 axis = 0; axis < 3; axis++) {
+		const f32 start = from->f[axis];
+		const f32 delta = to->f[axis] - start;
+		const f32 lo = g_Rooms[roomnum].bbmin[axis] - 1.0f;
+		const f32 hi = g_Rooms[roomnum].bbmax[axis] + 1.0f;
+
+		if (fabsf(delta) < 0.001f) {
+			if (start < lo || start > hi) {
+				return false;
+			}
+		} else {
+			const f32 a = (lo - start) / delta;
+			const f32 b = (hi - start) / delta;
+
+			enter = MAX(enter, MIN(a, b));
+			leave = MIN(leave, MAX(a, b));
+		}
+	}
+
+	return enter <= leave;
+}
+
+/**
+ * MOD: NPC shots - the first wall, floor or ceiling that is drawn between two
+ * points. NPC bullets are tested against the collision (geo), which has gaps
+ * and sits inside the drawn corners, so they and their tracers went through
+ * what the player sees. Glass and cut-out textures (railings, grates, fences)
+ * don't count: the collision and bgSeeThroughBetween() decide those.
+ */
+bool bgDrawnWallBetween(struct coord *from, RoomNum *fromrooms, struct coord *to, struct coord *where)
+{
+	RoomNum endrooms[8];
+	RoomNum rooms[32];
+	struct coord dir;
+	struct coord end = *to;
+	bool found = false;
+	f32 len;
+
+	dir.x = to->x - from->x;
+	dir.y = to->y - from->y;
+	dir.z = to->z - from->z;
+	len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+
+	if (len < 8.0f) {
+		return false;
+	}
+
+	dir.x /= len;
+	dir.y /= len;
+	dir.z /= len;
+
+	// a miss with nothing in the collision ends far outside the level
+	if (len > 10000.0f) {
+		len = 10000.0f;
+		end.x = from->x + dir.x * len;
+		end.y = from->y + dir.y * len;
+		end.z = from->z + dir.z * len;
+	}
+
+	portal00018148(from, &end, fromrooms, endrooms, rooms, ARRAYCOUNT(rooms) - 1);
+
+	for (s32 r = 0; rooms[r] != -1; r++) {
+		const s32 roomnum = rooms[r];
+		struct coord start = *from;
+		struct hitthing hit;
+
+		if (roomnum <= 0 || roomnum >= g_Vars.roomcount || !bgSegmentTouchesRoom(from, &end, roomnum)) {
+			continue;
+		}
+
+		if (!g_Rooms[roomnum].loaded240) {
+			bgLoadRoom(roomnum);
+		}
+
+		for (s32 i = 0; i < 8 && bgTestHitInRoom(&start, &end, roomnum, &hit); i++) {
+			const f32 along = (hit.pos.x - from->x) * dir.x + (hit.pos.y - from->y) * dir.y
+					+ (hit.pos.z - from->z) * dir.z;
+			const s32 texturenum = hit.texturenum;
+
+			if (along < 0.0f || along > len) {
+				break;
+			}
+
+			// within 4 units of either end is what the gun or the target rests against
+			if (along > 4.0f && along < len - 4.0f
+					&& !bgHitIsSeeThrough(&hit)
+					&& !(texturenum >= 0 && texturenum < NUM_TEXTURES
+						&& (g_Textures[texturenum].surfacetype == SURFACETYPE_GLASS
+							|| g_Textures[texturenum].surfacetype == SURFACETYPE_GLASSXLU
+							|| bgTextureIsCutout(texturenum)))) {
+				// nearer than any found so far, so only look up to here from now on
+				end = hit.pos;
+				len = along;
+				*where = hit.pos;
+				found = true;
+				break;
+			}
+
+			start.x = hit.pos.x + dir.x * 2.0f;
+			start.y = hit.pos.y + dir.y * 2.0f;
+			start.z = hit.pos.z + dir.z * 2.0f;
+		}
+	}
+
+	return found;
+}
+#endif
+
 /**
  * MOD: a player's shot against the rooms' drawing. GoldenEye's Facility has
  * railings that are drawn (so bgTestHitInRoom() hits them) but whose collision

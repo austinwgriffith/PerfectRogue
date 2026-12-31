@@ -31,6 +31,7 @@ Gfx *menugfxDrawDialogChevron(Gfx *gdl, s32 x, s32 y, s32 arg2, s32 arg3, u32 co
 Gfx *menugfxDrawCheckbox(Gfx *gdl, s32 x, s32 y, s32 size, bool fill, u32 bordercolour, u32 fillcolour);
 Gfx *menugfxRenderBgFailure(Gfx *gdl);
 Gfx *menugfxRenderBgCone(Gfx *gdl);
+Gfx *menugfxRenderBgRogue(Gfx *gdl, bool open);
 Gfx *menugfxRenderBgFailureCopy(Gfx *gdl);
 void menugfxFreeParticles(void);
 u32 menugfxGetParticleArraySize(void);

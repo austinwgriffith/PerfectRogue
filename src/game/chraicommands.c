@@ -13,6 +13,7 @@
 #include "game/chraction.h"
 #include "game/chrai.h"
 #include "game/chraicommands.h"
+#include "game/modcoop.h"
 #include "game/debug.h"
 #include "game/dlights.h"
 #include "game/playerreset.h"
@@ -7203,7 +7204,9 @@ bool aiSayQuip(void)
 		playernum = playermgrGetPlayerNumByProp(chr->prop);
 
 		if (g_Vars.coopplayernum >= 0 && g_Vars.players[playernum]->isdead) {
-			if (playernum == g_Vars.bondplayernum) {
+			if (modCoopIsOn()) {
+				playernum = modCoopNextAlive(playernum);
+			} else if (playernum == g_Vars.bondplayernum) {
 				playernum = g_Vars.coopplayernum;
 			} else {
 				playernum = g_Vars.bondplayernum;
@@ -9160,7 +9163,7 @@ bool aiClearInventory(void)
 	for (playernum = 0; playernum < PLAYERCOUNT(); playernum++) {
 		setCurrentPlayerNum(playernum);
 
-		if (g_Vars.currentplayer == g_Vars.bond || g_Vars.currentplayer == g_Vars.coop) {
+		if (modCoopIsOn() || g_Vars.currentplayer == g_Vars.bond || g_Vars.currentplayer == g_Vars.coop) {
 			invClear();
 #if VERSION >= VERSION_NTSC_1_0
 			g_Vars.currentplayer->devicesactive = 0;
@@ -9307,7 +9310,11 @@ bool aiToggleP1P2(void)
 	if (g_Vars.coopplayernum >= 0) {
 		struct chrdata *chr = chrFindById(g_Vars.chrdata, cmd[2]);
 
-		if (chr) {
+		if (chr && modCoopIsOn()) {
+			if (!modCoopKeepsPlayer(chr)) {
+				chr->p1p2 = modCoopNextAlive(chr->p1p2);
+			}
+		} else if (chr) {
 			if (chr->p1p2 == g_Vars.bondplayernum && !g_Vars.coop->isdead) {
 				chr->p1p2 = g_Vars.coopplayernum;
 			} else if (!g_Vars.bond->isdead) {
@@ -9335,7 +9342,11 @@ bool aiChrSetP1P2(void)
 		if (chr1 && chr2 && chr2->prop && chr2->prop->type == PROPTYPE_PLAYER) {
 			u32 playernum = playermgrGetPlayerNumByProp(chr2->prop);
 
-			if (!g_Vars.players[playernum]->isdead) {
+			if (modCoopIsOn()) {
+				if (!g_Vars.players[playernum]->isdead && !modCoopKeepsPlayer(chr1)) {
+					chr1->p1p2 = playernum;
+				}
+			} else if (!g_Vars.players[playernum]->isdead) {
 				if (chr2->prop == g_Vars.coop->prop) {
 					chr1->p1p2 = g_Vars.coopplayernum;
 				} else {

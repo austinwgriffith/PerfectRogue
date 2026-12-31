@@ -16,6 +16,7 @@
 #include "game/modoptions.h"
 #include "game/modrandom.h"
 #include "game/modcareer.h"
+#include "game/modcoop.h"
 #include "game/modrun.h"
 #include "game/modcustommodel.h" // MOD: custom models
 #include "game/modbounds.h"
@@ -784,10 +785,7 @@ static void modRunEnterStage(s32 stagenum)
 	g_MissionConfig.stagenum = stagenum;
 	g_MissionConfig.difficulty = modGetRunDifficulty();
 
-	g_Vars.bondplayernum = 0;
-	g_Vars.coopplayernum = -1;
-	g_Vars.antiplayernum = -1;
-	setNumPlayers(1);
+	modCoopSetupPlayers();
 
 	g_MpTrackSwitchDue = true; // MOD: gauntlet music - each map draws its own track
 	titleSetNextStage(stagenum);
@@ -821,7 +819,7 @@ void modRunStart(void)
 	modSpawnEditClear();
 #endif
 	g_ModRunArenaMission = false;
-	g_ModRunSeed = g_ModOptions.randomseed ? (u32)g_ModOptions.randomseed : rngRandom();
+	g_ModRunSeed = g_ModOptions.randomseed ? g_ModOptions.randomseed : rngRandom();
 
 	if (g_ModRunSeed == 0) {
 		g_ModRunSeed = 1;
@@ -882,7 +880,7 @@ void modRunStartArenaMission(s32 stagenum)
 	modRunStop();
 	modRandomArmMission();
 	g_ModRunArenaMission = true;
-	g_ModRunSeed = g_ModOptions.randomseed ? (u32)g_ModOptions.randomseed : rngRandom();
+	g_ModRunSeed = g_ModOptions.randomseed ? g_ModOptions.randomseed : rngRandom();
 	if (g_ModRunSeed == 0) g_ModRunSeed = 1;
 	g_ModRunHop = 0;
 	g_ModRunScore = 0;
@@ -909,7 +907,7 @@ bool modRunStartEditorMission(s32 stagenum)
 	modSpawnEditClear();
 	modRunStop();
 	modRandomArmMission();
-	g_ModRunSeed = g_ModOptions.randomseed ? (u32)g_ModOptions.randomseed : rngRandom();
+	g_ModRunSeed = g_ModOptions.randomseed ? g_ModOptions.randomseed : rngRandom();
 	if (g_ModRunSeed == 0) g_ModRunSeed = 1;
 	g_ModRunHop = 0;
 	g_ModRunScore = 0;
@@ -1664,6 +1662,10 @@ bool modRunTakeSpawn(struct coord *pos, RoomNum *rooms, f32 *angle)
 	// off a door or a wall standing on the pad, on a converted level
 	modRandomSpawnClear(pos, rooms, *angle);
 
+	// A player's turn runs the other way round from a pad's look (playerReset() does
+	// this for the stage's own starts): without it, one who should look left looks right.
+	*angle = M_BADTAU - *angle;
+
 	g_ModRunLandPos = *pos;
 	g_ModRunLandPosSet = true;
 
@@ -1931,7 +1933,9 @@ void modRunRestoreInventory(void)
 	// hands out a kit): the same kit a run's first landing gets, given here
 	// because this is before playerReset() puts g_DefaultWeapons in the hands.
 	if (modRunIsArenaMission() && !modRunIsOn()) {
-		modRunGiveStartingKit();
+		if (!modCoopIsOn()) { // (a co-op player's new life keeps what they had)
+			modRunGiveStartingKit();
+		}
 		return;
 	}
 
@@ -2010,7 +2014,9 @@ static void modRunSnapshotKit(void)
 	g_ModRunCarry.hands[HAND_RIGHT] = bgunGetWeaponNum(HAND_RIGHT);
 
 	for (i = 0; i < (s32)ARRAYCOUNT(g_ModRunCarry.ammo); i++) {
-		g_ModRunCarry.ammo[i] = player->ammoheldarr[i];
+		// (and the rounds in the guns put away: those are not in the reserve)
+		g_ModRunCarry.ammo[i] = MIN(player->ammoheldarr[i] + bgunGetPutAwayAmmoCount(i),
+				MAX(player->ammoheldarr[i], bgunGetCapacityByAmmotype(i)));
 	}
 
 	for (i = 0; i < count && g_ModRunCarry.numweapons < (s32)ARRAYCOUNT(g_ModRunCarry.weapons); i++) {
@@ -3473,6 +3479,18 @@ void modRunTick(void)
 	if (g_DecalTestCount > 0) {
 		modDecalTestTick();
 	}
+
+	// --mercy-test: the mercy rule, played (modstress.c)
+	modMercyTestTick();
+
+	// --coop-test: a co-op Gauntlet, checked (modcoop.c)
+	modCoopTestTick();
+	modCoopLobbyTestTick();
+	modCoopEventsTestTick();
+	modGuideTestTick();
+	modWheelTestTick();
+	modHelpersTestTick();
+	modCoopBenchTick();
 
 	// --random-run: begin a run as soon as there is a level to leave, so that
 	// a headless run can be driven without pressing anything. A menu cannot

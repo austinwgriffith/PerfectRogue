@@ -40,3 +40,19 @@ bench-shipped-2 | --selftest-bench 80 --bench-decals 1
 bench-stock-2 | --selftest-bench 80 --bench-decals 2
 atomic-shots | --boot-stage 0xf5 --stage-shots source/test/atomic-shots.txt
 decals-million | --selftest-decals 1000000
+coop-2-players | --coop-test 2
+coop-solo-unchanged | --coop-test 1
+coop-4-players | --coop-test 4
+coop-lobby-2 | --coop-lobby-test 3
+coop-lobby-gap | --coop-lobby-test 5
+coop-lobby-4 | --coop-lobby-test 15
+coop-events | --coop-events-test 3
+guide-arrows | --guide-test 2 --guide-stage 0x1f
+guide-arrows-mission | --guide-test 1 --boot-stage 0x30 --random-mission
+weapon-pages | --wheel-test 2
+weapon-pages-solo | --wheel-test 1
+gameplay-helpers | --helpers-test 2
+gameplay-helpers-solo | --helpers-test 1
+laptops-defection | --boot-stage 0x30 --random-mission --audit-laptops
+laptops-air-base | --boot-stage 0x29 --random-mission --audit-laptops
+laptops-egyptian | --boot-stage 0x63 --random-mission --audit-laptops

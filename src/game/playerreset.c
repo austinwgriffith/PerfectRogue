@@ -4,10 +4,12 @@
 #include "game/modrun.h"
 #include "game/modrandom.h"
 #include "game/modspawnedit.h"
+#include "game/modstress.h"
 #include "game/bondmove.h"
 #include "game/cheats.h"
 #include "game/inv.h"
 #include "game/playerreset.h"
+#include "game/modcoop.h"
 #include "game/chr.h"
 #include "game/body.h"
 #include "game/prop.h"
@@ -188,7 +190,7 @@ void playerReset(void)
 						sysLogPrintf(LOG_WARNING, "MP: more than %d spawn points, pad %d left out", MAX_SPAWNPOINTS, cmd->param1);
 					} else
 #endif
-					g_SpawnPoints[g_NumSpawnPoints++] = cmd->param1;
+					g_SpawnPoints[g_NumSpawnPoints++] = modMercyTestIsOn() ? MERCYTEST_PLAYERPAD : cmd->param1;
 				}
 				cmd = (struct cmd32 *)((uintptr_t)cmd + 12);
 				break;
@@ -485,6 +487,8 @@ void playerReset(void)
 
 	if (modRandomTakeSpawn(&pos, rooms, &turnanglerad)) {
 		// Perfect Random places the player before the first gameplay tick.
+	} else if (modCoopTakeSpawn(&pos, rooms, &turnanglerad)) {
+		// ...and in co-op the others beside them.
 	} else if (g_NumSpawnPoints > 0) {
 		if (g_Vars.coopplayernum >= 0) {
 			turnanglerad = M_BADTAU - scenarioChooseSpawnLocation(30, &pos, rooms, g_Vars.currentplayer->prop);

@@ -2,6 +2,7 @@
 #include <n_libaudio.h>
 #include "constants.h"
 #include "game/music.h"
+#include "game/modcoop.h"
 #include "game/zbuf.h"
 #include "game/stagemusic.h"
 #include "bss.h"
@@ -1064,7 +1065,7 @@ void musicTick(void)
 		if (g_MusicDeathTimer240 > 0
 				&& (g_Vars.normmplayerisrunning
 					|| (g_Vars.antiplayernum >= 0 && !g_Vars.bond->isdead)
-					|| (g_Vars.coopplayernum >= 0 && (!g_Vars.bond->isdead || !g_Vars.coop->isdead)))) {
+					|| (g_Vars.coopplayernum >= 0 && (modCoopIsOn() ? modCoopNumAlive() > 0 : !g_Vars.bond->isdead || !g_Vars.coop->isdead)))) {
 			// Someone is dying in MP, or anti is dying, or *one* person is dying in coop
 			g_MusicSilenceTimer60 = 0;
 			g_MusicDeathTimer240 -= g_Vars.lvupdate240;

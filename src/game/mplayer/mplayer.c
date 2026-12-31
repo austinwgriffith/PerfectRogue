@@ -15,6 +15,8 @@
 #include "game/playermgr.h"
 #include "game/game_1531a0.h"
 #include "game/lv.h"
+#include "game/modcoop.h"
+#include "game/modcareer.h"
 #include "game/music.h"
 #include "game/options.h"
 #include "game/mplayer/setup.h"
@@ -344,7 +346,9 @@ void mpReset(void)
 		g_Vars.lvmpbotlevel = true;
 	}
 
-	if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
+	if (modCoopIsOn()) {
+		modCoopLoadPlayerConfigs();
+	} else if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
 		struct mpplayerconfig tmp;
 
 		tmp = g_PlayerConfigsArray[MAX_PLAYERS];
@@ -1789,13 +1793,20 @@ Gfx *mpRenderModalText(Gfx *gdl)
 	}
 #endif
 
-	if (g_MpSetup.paused == MPPAUSEMODE_PAUSED) {
+	if (g_MpSetup.paused == MPPAUSEMODE_PAUSED && modCoopIsOn()
+			&& g_Menus[g_Vars.currentplayerstats->mpindex].curdialog) {
+		// Perfect Rogue co-op: not over the window this player is reading
+	} else if (g_MpSetup.paused == MPPAUSEMODE_PAUSED) {
 		s32 red = (s32) ((1.0f - g_20SecIntervalFrac) * 20.0f * 255.0f) % 255;
 		s32 stack2;
 
 		gdl = text0f153628(gdl);
 
 		strcpy(text, langGet(L_MPWEAPONS_040)); // "Paused"
+
+		if (modCoopIsOn() && modCareerWindowsPending()) {
+			strcpy(text, "Waiting...\n"); // (for a teammate who is still picking or reading)
+		}
 
 		x = viGetViewLeft() + viGetViewWidth() / 2;
 
@@ -1852,7 +1863,7 @@ Gfx *mpRenderModalText(Gfx *gdl)
 			&& g_Vars.currentplayer->isdead
 			&& g_Vars.currentplayer->redbloodfinished
 			&& g_Vars.currentplayer->deathanimfinished
-			&& !(g_Vars.coopplayernum >= 0 && ((g_Vars.bond->isdead && g_Vars.coop->isdead) || !g_Vars.currentplayer->coopcanrestart || g_InCutscene))
+			&& !(g_Vars.coopplayernum >= 0 && ((modCoopIsOn() ? modCoopNumAlive() == 0 : g_Vars.bond->isdead && g_Vars.coop->isdead) || !g_Vars.currentplayer->coopcanrestart || g_InCutscene))
 			&& !(g_Vars.antiplayernum >= 0 && ((g_Vars.currentplayer != g_Vars.anti || g_InCutscene)))
 #ifndef PLATFORM_N64
 			// MOD: combat simulator extras - out of lives: no "Press START" (the screen stays
@@ -1864,6 +1875,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 		gdl = text0f153628(gdl);
 
 		strcpy(text, langGet(L_MPWEAPONS_039));
+
+		if (modCoopIsOn() && g_Vars.currentplayer->deadtimer > 0) {
+			strcpy(text, "Respawn in\n"); // (the seconds are drawn under it)
+		}
 
 		x = viGetViewLeft() + viGetViewWidth() / 2;
 

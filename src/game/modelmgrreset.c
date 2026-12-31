@@ -29,10 +29,17 @@
 #define NUMTYPE3() (IS4MB() ? 0 : 20)
 #define NUMSPARE() (IS4MB() ? 40 : 60)
 
+#ifndef PLATFORM_N64
+void modelmgrResetOverflow(void); // modelmgr.c
+#endif
+
 void modelmgrReset(void)
 {
 	g_MaxAnims = 0;
 	g_MaxModels = 0;
+#ifndef PLATFORM_N64
+	modelmgrResetOverflow();
+#endif
 }
 
 void modelmgrSetLvResetting(bool value)
@@ -139,6 +146,10 @@ void modelmgrAllocateSlots(s32 numobjs, s32 numchrs)
 
 		ptr += rwdata3sizeeach;
 	}
+
+#ifndef PLATFORM_N64
+	modelmgrResetOverflow();
+#endif
 
 	for (i = 0; i < g_MaxModels; i++) {
 		g_ModelSlots[i].definition = NULL;
