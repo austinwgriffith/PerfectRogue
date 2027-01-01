@@ -43,7 +43,10 @@
 #endif
 
 u32 g_OsMemSize = 0;
-s32 g_OsMemSizeMb = 16;
+// MOD: was 16, the stock game's; a long Gauntlet mission filled that and crashed. It is the
+// least Game.MemorySize takes too, so a pd.ini that still says 16 is raised when it is read
+#define MEMORYSIZE_MIN 128
+s32 g_OsMemSizeMb = MEMORYSIZE_MIN;
 u8 g_Is4Mb = 0;
 s8 g_Resetting = false;
 OSSched g_Sched;
@@ -93,7 +96,8 @@ static void gameInit(void)
 {
 	// MOD: headroom for unlimited decals and ragdoll corpses (EXTRA_MEMP_MB,
 	// video.h) and the 4x audio heap (snd.c)
-	osMemSize = (g_OsMemSizeMb + EXTRA_MEMP_MB + 4) * 1024 * 1024;
+	// --test-memory MB: less than the setting allows, to test a full stage pool (memp.c)
+	osMemSize = (sysArgGetInt("--test-memory", g_OsMemSizeMb) + EXTRA_MEMP_MB + 4) * 1024 * 1024;
 
 	for (s32 i = 0; i < MAX_PLAYERS; ++i) {
 		struct extplayerconfig *cfg = g_PlayerExtCfg + i;
@@ -424,7 +428,7 @@ int32_t g_AlternateFemaleGuards = 0;
 
 PD_CONSTRUCTOR static void gameConfigInit(void)
 {
-	configRegisterInt("Game.MemorySize", &g_OsMemSizeMb, 4, 2048);
+	configRegisterInt("Game.MemorySize", &g_OsMemSizeMb, MEMORYSIZE_MIN, 2048);
 	configRegisterInt("Game.CenterHUD", &g_HudCenter, 0, 2);
 	configRegisterInt("Game.MenuMouseControl", &g_MenuMouseControl, 0, 1);
 	configRegisterFloat("Game.ScreenShakeIntensity", &g_ViShakeIntensityMult, 0.f, 10.f);

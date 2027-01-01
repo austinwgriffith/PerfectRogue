@@ -2177,13 +2177,11 @@ static s32 modAlarmOwnHead(s32 bodynum)
  */
 static struct modeldef *modAlarmLoadHead(s32 headnum, s32 bodynum)
 {
-	struct modeldef *modeldef = modeldefLoadHead(headnum);
+	struct modeldef *modeldef = bodyGetSharedHead(headnum, bodynum); // MOD: shared with every other NPC too
 
 	if (modeldef == NULL) {
 		return NULL;
 	}
-
-	bodyCalculateHeadOffset(modeldef, headnum, bodynum);
 
 	g_ModAlarmHeads[g_ModAlarmNumHeads].bodynum = bodynum;
 	g_ModAlarmHeads[g_ModAlarmNumHeads].headnum = headnum;

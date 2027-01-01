@@ -31,6 +31,7 @@ void bodiesReset(s32 stagenum)
 		g_HeadsAndBodies[i].modeldef = NULL;
 	}
 
+	bodyResetSharedHeads(); // MOD: the heads NPCs share
 	customModelStageReset(); // MOD: custom models' per-stage caches
 
 	var80062c80 = rngRandom() % g_NumBondBodies;

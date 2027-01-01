@@ -178,6 +178,61 @@ bool bodyLoad(s32 bodynum)
 	return false;
 }
 
+/**
+ * MOD: the heads NPCs share, one for each head and body worn together.
+ *
+ * A head is offset to sit on its body, so it can't be shared between bodies,
+ * but everyone with the same two can: the head's nodes hang from that one
+ * body's headspot and what is an NPC's own is in its model's rwdata. (Hunters
+ * did this from the start, modalarm.c. Every other spawn loaded another copy,
+ * about 20 KB, kept until the stage ended.)
+ */
+#define BODY_MAXSHAREDHEADS 512
+
+static struct {
+	s32 headnum;
+	s32 bodynum;
+	struct modeldef *modeldef;
+} g_BodySharedHeads[BODY_MAXSHAREDHEADS];
+static s32 g_BodyNumSharedHeads = 0;
+
+void bodyResetSharedHeads(void)
+{
+	g_BodyNumSharedHeads = 0;
+}
+
+struct modeldef *bodyGetSharedHead(s32 headnum, s32 bodynum)
+{
+	struct modeldef *modeldef;
+	s32 i;
+
+	for (i = 0; i < g_BodyNumSharedHeads; i++) {
+		if (g_BodySharedHeads[i].headnum == headnum && g_BodySharedHeads[i].bodynum == bodynum) {
+			return g_BodySharedHeads[i].modeldef;
+		}
+	}
+
+	bodyLoad(bodynum); // (a custom body's neck is only known once it is loaded)
+	modeldef = modeldefLoadHead(headnum);
+
+	if (modeldef == NULL) {
+		return NULL;
+	}
+
+	g_FileInfo[g_HeadsAndBodies[headnum].filenum].loadedsize = 0;
+	bodyCalculateHeadOffset(modeldef, headnum, bodynum);
+
+	// (a full table: this one is not shared, as they all used to be)
+	if (g_BodyNumSharedHeads < BODY_MAXSHAREDHEADS) {
+		g_BodySharedHeads[g_BodyNumSharedHeads].headnum = headnum;
+		g_BodySharedHeads[g_BodyNumSharedHeads].bodynum = bodynum;
+		g_BodySharedHeads[g_BodyNumSharedHeads].modeldef = modeldef;
+		g_BodyNumSharedHeads++;
+	}
+
+	return modeldef;
+}
+
 struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeldef, struct modeldef *headmodeldef, bool sunglasses, struct model *model, bool isplayer, u8 varyheight)
 {
 	f32 scale = g_HeadsAndBodies[bodynum].scale * 0.10000001f;
@@ -258,7 +313,13 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 						bool bankfit = modHeadsGetFit(headnum, NULL, NULL)
 								&& g_HeadsAndBodies[headnum].type != g_HeadsAndBodies[bodynum].type;
 
-						if ((ownhead || customneck || bankfit) && !IS4MB()) {
+						if ((ownhead || customneck || bankfit) && !IS4MB()
+								&& !isplayer && modRandomHasReinforcements()) {
+							headmodeldef = bodyGetSharedHead(headnum, bodynum); // MOD
+							if (!customneck && !bankfit) {
+								g_HeadsAndBodies[headnum].modeldef = headmodeldef;
+							}
+						} else if ((ownhead || customneck || bankfit) && !IS4MB()) {
 							headmodeldef = modeldefLoadHead(headnum);
 							if (!customneck && !bankfit) {
 								g_HeadsAndBodies[headnum].modeldef = headmodeldef;

@@ -88,8 +88,8 @@ s32 modRandomModelPreset(void);
  * takes what MEMPOOL_STAGE can carry at stage load and no more, and past that
  * point bodies are simply not kept and fade the way they always did. So a small
  * Game.MemorySize costs bodies, never a match. 64MB carries the full five
- * hundred alongside eighty simulants; a pd.ini written by an older build still
- * says 16 and wants raising by hand.
+ * hundred alongside eighty simulants; the setting is at least 128 now, whatever
+ * an older build's pd.ini says (main.c).
  *
  * The cap that costs nothing to raise still costs frames to fill. Five hundred
  * bodies on Temple runs at 16fps where sixty is normal - they are eighty

@@ -744,6 +744,8 @@ struct cmobj {
 	s32 numpos, cappos;
 	s32 *tris;     // per tri: v0 v1 v2 mat joint
 	s32 numtris, captris;
+	s32 *ownlod[CM_LODS];   // the file's own detail levels ("lf1"/"lf2" lines), as tris
+	s32 numownlod[CM_LODS], capownlod[CM_LODS];
 	char matnames[CM_MAXMATS][64];
 	f32 matrgb[CM_MAXMATS][3];
 	s32 nummats;
@@ -1090,7 +1092,15 @@ static bool cmLoadObj(struct cmobj *obj, const char *path)
 			char name[CM_PATHLEN] = "";
 			sscanf(line + 6, "%255s", name);
 			cmLoadMtl(obj, path, name);
-		} else if (line[0] == 'f' && (line[1] == ' ' || line[1] == '\t')) {
+		} else if ((line[0] == 'f' && (line[1] == ' ' || line[1] == '\t'))
+				|| (line[0] == 'l' && line[1] == 'f' && line[2] >= '1' && line[2] < '1' + CM_LODS
+					&& (line[3] == ' ' || line[3] == '\t'))) {
+			// lf1, lf2 <v/vt ...>: a face of the model's own detail level (near, far),
+			// drawn instead of one the game works out. Older builds skip these lines
+			const s32 lod = line[0] == 'l' ? line[2] - '1' : -1;
+			s32 **tris = lod >= 0 ? &obj->ownlod[lod] : &obj->tris;
+			s32 *numtris = lod >= 0 ? &obj->numownlod[lod] : &obj->numtris;
+			s32 *captris = lod >= 0 ? &obj->capownlod[lod] : &obj->captris;
 			s32 idx[32];
 			s32 uvi[32];
 			s32 n = 0;
@@ -1098,7 +1108,7 @@ static bool cmLoadObj(struct cmobj *obj, const char *path)
 			char *tsave = NULL;
 			s32 i;
 
-			for (tok = cmTok(line + 2, " \t", &tsave); tok && n < 32; tok = cmTok(NULL, " \t", &tsave)) {
+			for (tok = cmTok(line + (lod >= 0 ? 4 : 2), " \t", &tsave); tok && n < 32; tok = cmTok(NULL, " \t", &tsave)) {
 				const char *sl = strchr(tok, '/');
 				idx[n] = cmParseIndex(tok, obj->numpos);
 				uvi[n] = (sl && sl[1] && sl[1] != '/') ? cmParseIndex(sl + 1, obj->numuv) : -1;
@@ -1119,20 +1129,20 @@ static bool cmLoadObj(struct cmobj *obj, const char *path)
 					continue;
 				}
 
-				if (obj->numtris == obj->captris) {
-					obj->captris = obj->captris ? obj->captris * 2 : 1024;
-					obj->tris = realloc(obj->tris, obj->captris * CM_TRI * sizeof(s32));
+				if (*numtris == *captris) {
+					*captris = *captris ? *captris * 2 : 1024;
+					*tris = realloc(*tris, *captris * CM_TRI * sizeof(s32));
 				}
 
-				obj->tris[obj->numtris * CM_TRI + 0] = idx[0];
-				obj->tris[obj->numtris * CM_TRI + 1] = idx[i];
-				obj->tris[obj->numtris * CM_TRI + 2] = idx[i + 1];
-				obj->tris[obj->numtris * CM_TRI + 3] = curmat;
-				obj->tris[obj->numtris * CM_TRI + 4] = curjoint;
-				obj->tris[obj->numtris * CM_TRI + 5] = uvi[0];
-				obj->tris[obj->numtris * CM_TRI + 6] = uvi[i];
-				obj->tris[obj->numtris * CM_TRI + 7] = uvi[i + 1];
-				obj->numtris++;
+				(*tris)[*numtris * CM_TRI + 0] = idx[0];
+				(*tris)[*numtris * CM_TRI + 1] = idx[i];
+				(*tris)[*numtris * CM_TRI + 2] = idx[i + 1];
+				(*tris)[*numtris * CM_TRI + 3] = curmat;
+				(*tris)[*numtris * CM_TRI + 4] = curjoint;
+				(*tris)[*numtris * CM_TRI + 5] = uvi[0];
+				(*tris)[*numtris * CM_TRI + 6] = uvi[i];
+				(*tris)[*numtris * CM_TRI + 7] = uvi[i + 1];
+				(*numtris)++;
 			}
 		}
 	}
@@ -1153,6 +1163,9 @@ static void cmFreeObj(struct cmobj *obj)
 	free(obj->uv);
 	free(obj->vj);
 	free(obj->tris);
+	for (s32 l = 0; l < CM_LODS; l++) {
+		free(obj->ownlod[l]);
+	}
 	memset(obj, 0, sizeof(*obj));
 }
 
@@ -2347,6 +2360,30 @@ static bool cmLodTriLists(const char *file, struct cmobj *obj, struct cmlodlevel
 
 	memset(levels, 0, sizeof(struct cmlodlevel) * CM_LODS);
 
+	// The file has its own levels: those, as they are
+	for (l = 0; l < CM_LODS && obj->numownlod[l] > 0; l++);
+
+	if (l == CM_LODS) {
+		for (l = 0; l < CM_LODS; l++) {
+			levels[l].tris = malloc(obj->numownlod[l] * CM_TRI * sizeof(s32));
+			levels[l].uv = malloc((obj->numuv + 1) * 2 * sizeof(f32));
+
+			if (!levels[l].tris || !levels[l].uv) {
+				goto fail;
+			}
+
+			memcpy(levels[l].tris, obj->ownlod[l], obj->numownlod[l] * CM_TRI * sizeof(s32));
+			if (obj->numuv > 0) {
+				memcpy(levels[l].uv, obj->uv, obj->numuv * 2 * sizeof(f32));
+			}
+			levels[l].numtris = obj->numownlod[l];
+			levels[l].numuv = obj->numuv;
+		}
+
+		*cached = true;
+		return true;
+	}
+
 	for (i = 0; i < CM_MAXMATS; i++) {
 		uvfree[i] = i >= obj->nummats || !obj->mattex[i] || obj->mattex[i]->wrap;
 	}
@@ -2480,11 +2517,11 @@ static void cmBuildLods(struct cmmesh *mesh, struct cmobj *obj, const f32 *norma
 	} else if (mesh->lodlevels == 1) {
 		sysLogPrintf(LOG_NOTE, "customModel: detail levels for %s: %d tris, then %d from %d m (no far level: it barely saves more); %s in %d ms",
 				mesh->file, fulltris, mesh->lodtris[0], g_ModelLodNear / 100,
-				cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
+				obj->numownlod[0] > 0 && cached ? "the file's own" : cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
 	} else {
 		sysLogPrintf(LOG_NOTE, "customModel: detail levels for %s: %d tris, then %d from %d m, %d from %d m; %s in %d ms",
 				mesh->file, fulltris, mesh->lodtris[0], g_ModelLodNear / 100, mesh->lodtris[1], g_ModelLodFar / 100,
-				cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
+				obj->numownlod[0] > 0 && cached ? "the file's own" : cached ? "read from the cache" : "worked out", (s32) ((sysGetMicroseconds() - start) / 1000));
 	}
 
 	for (l = 0; l < CM_LODS; l++) {

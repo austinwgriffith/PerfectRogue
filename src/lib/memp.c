@@ -63,6 +63,68 @@ struct memorypool {
 struct memorypool g_MempOnboardPools[9];
 struct memorypool g_MempExpansionPools[9];
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: what the stage pool has no room for comes from the system's memory.
+ *
+ * Most callers don't check what they are given, so a full pool was a crash: a
+ * long Gauntlet mission loads models and skin colours for every guard that
+ * arrives, and none of it is freed before the stage ends. These blocks live as
+ * long as the stage pool's own do, and are freed when it is next reset.
+ */
+#define MEMP_OVERFLOW_MAX (512 * 1024 * 1024)
+
+struct mempoverflow {
+	struct mempoverflow *next;
+	u64 pad; // the block after this stays 16 byte aligned
+};
+
+static struct mempoverflow *g_MempOverflow = NULL;
+static u32 g_MempOverflowBytes = 0;
+static u32 g_MempOverflowLogged = 0;
+
+static void *mempAllocOverflow(u32 size)
+{
+	struct mempoverflow *block;
+
+	// (a pool that is off refuses allocations, as before)
+	if (g_MempOnboardPools[MEMPOOL_STAGE].leftpos == 0
+			|| size > MEMP_OVERFLOW_MAX - g_MempOverflowBytes) {
+		return NULL;
+	}
+
+	block = sysMemZeroAlloc(sizeof(struct mempoverflow) + size);
+
+	if (block == NULL) {
+		return NULL;
+	}
+
+	block->next = g_MempOverflow;
+	g_MempOverflow = block;
+	g_MempOverflowBytes += size;
+
+	// the first one, then once every 4 MB
+	if (g_MempOverflowLogged == 0 || g_MempOverflowBytes >= g_MempOverflowLogged + 4 * 1024 * 1024) {
+		sysLogPrintf(LOG_WARNING, "memp: the stage pool is full, %u KB taken from the system so far", g_MempOverflowBytes / 1024 + 1);
+		g_MempOverflowLogged = g_MempOverflowBytes;
+	}
+
+	return block + 1;
+}
+
+static void mempFreeOverflow(void)
+{
+	while (g_MempOverflow) {
+		struct mempoverflow *block = g_MempOverflow;
+		g_MempOverflow = block->next;
+		sysMemFree(block);
+	}
+
+	g_MempOverflowBytes = 0;
+	g_MempOverflowLogged = 0;
+}
+#endif
+
 void mempInit(void)
 {
 	// empty
@@ -207,13 +269,13 @@ void *mempAllocFromBank(struct memorypool *pool, u32 size, u8 poolnum)
 		return allocation;
 	}
 
+	// (MOD: not logged here: once the first bank was full this was a line in pd.log for every
+	// allocation, 35000 in one Gauntlet. mempAllocOverflow() says when both are)
 	if (pool->leftpos > pool->rightpos) {
-		sysLogPrintf(LOG_NOTE, "#warning: memory pool %x is full. Req: %d\n", pool, size);
 		return 0;
 	}
 
 	if (pool->leftpos + size > pool->rightpos) {
-		sysLogPrintf(LOG_NOTE, "#warning: memory pool %x is full. Req: %d\n", pool, size);
 		return 0;
 	}
 
@@ -238,6 +300,12 @@ void *mempAlloc(u32 len, u8 pool)
 	if (allocation) {
 		return allocation;
 	}
+
+#ifndef PLATFORM_N64
+	if (pool == MEMPOOL_STAGE) {
+		return mempAllocOverflow(len);
+	}
+#endif
 
 #if VERSION < VERSION_NTSC_1_0
 #ifdef DEBUG
@@ -360,6 +428,12 @@ void mempResetPool(u8 pool)
 	videoRenderSync(); // MOD: render thread - done drawing from it first
 #endif
 
+#ifndef PLATFORM_N64
+	if (pool == MEMPOOL_STAGE) {
+		mempFreeOverflow();
+	}
+#endif
+
 	if (pool == MEMPOOL_STAGE) {
 		g_MempOnboardPools[MEMPOOL_STAGE].start = g_MempOnboardPools[MEMPOOL_PERMANENT].leftpos;
 		g_MempOnboardPools[MEMPOOL_PERMANENT].rightpos = g_MempOnboardPools[MEMPOOL_PERMANENT].leftpos;
@@ -430,6 +504,12 @@ void *mempAllocFromRight(u32 len, u8 pool)
 	if (allocation) {
 		return allocation;
 	}
+
+#ifndef PLATFORM_N64
+	if (pool == MEMPOOL_STAGE) {
+		return mempAllocOverflow(len);
+	}
+#endif
 
 	return allocation;
 }

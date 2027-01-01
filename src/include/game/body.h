@@ -19,6 +19,8 @@ bool bodyInitSpecialChr(struct chrdata *chr, s32 bodynum);
 s32 bodyFemaleGuardLook(s32 key, s32 bodynum, s32 *headnum);
 void bodyAllocateChr(s32 stagenum, struct packedchr *packed, s32 cmdindex);
 struct prop *bodyAllocateEyespy(struct pad *pad, RoomNum room);
+struct modeldef *bodyGetSharedHead(s32 headnum, s32 bodynum);
+void bodyResetSharedHeads(void);
 void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bodynum);
 
 #ifndef PLATFORM_N64

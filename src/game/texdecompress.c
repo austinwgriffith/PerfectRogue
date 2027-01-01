@@ -2483,7 +2483,11 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 			// only other option is a crash. GBI commands contain texture IDs
 			// instead of pointers, and they must be replaced with pointers.
 			if (usingsharedpool) {
+#ifdef PLATFORM_N64
 				freebytes = mempGetPoolFree(MEMPOOL_STAGE, MEMBANK_ONBOARD) + mempGetPoolFree(MEMPOOL_STAGE, MEMBANK_EXPANSION);
+#else
+				freebytes = 0x10000; // MOD: what the stage pool can't hold comes from the system's memory (memp.c)
+#endif
 			} else {
 				freebytes = texGetPoolFreeBytes(pool);
 			}
